@@ -24,7 +24,7 @@ namespace Xiaolu.Desktop {
         DataGridView syncGrid;Label syncMessage;string syncState="stopped",lastSyncRows="";
         internal MainForm(EventWaitHandle wakeEvent,bool test=false){
             wake=wakeEvent;testMode=test;Preferences=Settings.Load();CurrentPalette=Palette.Find(Preferences.Theme);Backend=new ResolveBackend(Preferences);
-            Text="小鹿的妙妙工具箱 · 独立版 6.1.5";Icon=Icon.ExtractAssociatedIcon(Application.ExecutablePath);Font=new Font("Microsoft YaHei UI",10);
+            Text="小鹿的妙妙工具箱 · 独立版 6.1.6";Icon=Icon.ExtractAssociatedIcon(Application.ExecutablePath);Font=new Font("Microsoft YaHei UI",10);
             Size=new Size(1360,880);MinimumSize=new Size(1100,720);StartPosition=FormStartPosition.CenterScreen;AutoScaleMode=AutoScaleMode.Dpi;
             BuildShell();BuildHome();BuildResolveModule();BuildTimelines();BuildSync();BuildJianying();BuildSettings();SelectResolveView("时间线");Navigate("首页");ApplyTheme();
             Backend.Progress+=data=>Dispatch(()=>{
@@ -153,7 +153,8 @@ namespace Xiaolu.Desktop {
                 if(id!=CurrentId){polling=false;await RefreshCatalog(false);return;}
                 UpdateStatus(state);UpdateSync(Data.Get(state,"sync"));string exportProgress=Data.Text(state,"exportProgress");if(exportProgress!="")SetStatus(exportProgress.Replace('\n',' '));
             }catch(Exception error){
-                Backend.Reset();if(CurrentId!="")ApplySnapshot(Data.Map("connected",false,"projectId","","projectName","","timelines",new object[0],"folders",new object[0],"presets",new object[0],"sync",Data.Map("state","stopped","message","达芬奇连接中断，同步已停止","rows",new object[0])));
+                if(error is BackendCommandException){homeState.Text=error.Message;SetStatus("达芬奇暂时无法响应，稍后重试："+error.Message);return;}
+                Backend.Reset("poll failure: "+error.GetType().Name+": "+error.Message);if(CurrentId!="")ApplySnapshot(Data.Map("connected",false,"projectId","","projectName","","timelines",new object[0],"folders",new object[0],"presets",new object[0],"sync",Data.Map("state","paused","message","连接中断，等待重新连接后恢复本次自动同步","rows",new object[0])));
                 connectionLabel.Text="未连接达芬奇";homeState.Text=error.Message;
             }
             finally{polling=false;}

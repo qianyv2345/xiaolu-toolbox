@@ -42,14 +42,17 @@ namespace Xiaolu.Desktop {
         internal void Save(){Directory.CreateDirectory(Folder);string tmp=FilePath+".tmp";File.WriteAllText(tmp,Data.Serialize(Data.Map("theme",Theme,"lastDirectory",LastDirectory,"runtime",RuntimePath,"projects",Projects)),new UTF8Encoding(false));if(File.Exists(FilePath))File.Replace(tmp,FilePath,null);else File.Move(tmp,FilePath);}
         internal object Project(string id){object value;return Projects.TryGetValue(id,out value)?value:Data.Map();}
     }
+    internal sealed class BackendCommandException:InvalidOperationException {
+        internal BackendCommandException(string message):base(message){}
+    }
     internal sealed class ResolveBackend:IDisposable {
         internal static readonly string Root=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"XiaoluToolbox","6.0");
         internal static readonly string Payload=Path.Combine(Root,"payload"),Logs=Path.Combine(Root,"logs");
         internal string LogFile;string logStem;Process worker;StreamWriter input;readonly SemaphoreSlim gate=new SemaphoreSlim(1,1);
         readonly Dictionary<string,TaskCompletionSource<object>> pending=new Dictionary<string,TaskCompletionSource<object>>();
-        readonly Settings settings;bool disposed;DateTime nextCleanup;
+        readonly Settings settings;readonly SyncRecovery recovery;int generation;bool disposed;DateTime nextCleanup;
         internal event Action<object> Progress;internal event Action<string> Disconnected;
-        internal ResolveBackend(Settings preferences){settings=preferences;}
+        internal ResolveBackend(Settings preferences){settings=preferences;recovery=new SyncRecovery(Send,()=>generation,WriteLog);}
         internal static void Extract(){
             Directory.CreateDirectory(Payload);Directory.CreateDirectory(Logs);
             foreach(string name in new[]{"bootstrap.lua","bridge.lua","core.lua","json.lua","BatchMediaCopy.ps1","toolbox-icon.ico"}){
@@ -68,7 +71,7 @@ namespace Xiaolu.Desktop {
             return candidates.FirstOrDefault(File.Exists);
         }
         void WriteLog(string line){
-            if(line==null)return;if(line.Length>16000)line=line.Substring(0,16000);
+            if(line==null||logStem==null)return;line=DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss.fff")+" "+line;if(line.Length>16000)line=line.Substring(0,16000);
             try{lock(pending){LogFile=LogStore.Append(LogFile,logStem,line);if(DateTime.UtcNow>=nextCleanup){LogStore.Cleanup(new[]{Logs},LogFile,DateTime.Now);nextCleanup=DateTime.UtcNow.AddHours(1);}}}catch{}
         }
         void Start(){
@@ -86,10 +89,12 @@ namespace Xiaolu.Desktop {
             child.OutputDataReceived+=(s,e)=>ReadLine(e.Data);child.ErrorDataReceived+=(s,e)=>WriteLog(e.Data);
             child.Exited+=(s,e)=>{
                 if(worker!=child)return;
-                lock(pending){foreach(var completion in pending.Values)completion.TrySetException(new IOException("达芬奇连接进程已结束，同步已停止。"));pending.Clear();}
+                try{WriteLog("WORKER exited pid="+child.Id+" code="+child.ExitCode);}catch{}
+                TaskCompletionSource<object>[] waiting;lock(pending){waiting=pending.Values.ToArray();pending.Clear();}
+                foreach(var completion in waiting)completion.TrySetException(new IOException("达芬奇连接进程已结束，正在重新连接。"));
                 if(Disconnected!=null)Disconnected("达芬奇连接已断开");
             };
-            child.Start();input=new StreamWriter(child.StandardInput.BaseStream,new UTF8Encoding(false)){AutoFlush=true};child.BeginOutputReadLine();child.BeginErrorReadLine();
+            child.Start();generation++;WriteLog("WORKER started pid="+child.Id+" generation="+generation);input=new StreamWriter(child.StandardInput.BaseStream,new UTF8Encoding(false)){AutoFlush=true};child.BeginOutputReadLine();child.BeginErrorReadLine();
         }
         void ReadLine(string line){
             if(line==null)return;
@@ -100,22 +105,33 @@ namespace Xiaolu.Desktop {
                 if(type!="response")return;
                 TaskCompletionSource<object> completion;lock(pending){if(!pending.TryGetValue(Data.Text(data,"id"),out completion))return;pending.Remove(Data.Text(data,"id"));}
                 if(Data.Bool(data,"ok"))completion.TrySetResult(Data.Get(data,"data"));
-                else {string error=Data.Text(data,"error");WriteLog(error);completion.TrySetException(new InvalidOperationException(error));}
+                else {string error=Data.Text(data,"error");WriteLog("COMMAND rejected id="+Data.Text(data,"id")+" "+error);completion.TrySetException(new BackendCommandException(error));}
             }catch(Exception error){WriteLog(error.Message);}
         }
         internal async Task<object> Call(string action,string projectId,object args=null){
-            await gate.WaitAsync();string id=Guid.NewGuid().ToString("N");
+            await gate.WaitAsync();
             try{
-                Start();var completion=new TaskCompletionSource<object>();lock(pending)pending[id]=completion;
-                input.WriteLine(Data.Serialize(Data.Map("id",id,"action",action,"projectId",projectId??"","args",args??Data.Map())));
-                int timeout=(action=="tick"||action=="snapshot")?30000:30*60*1000;
-                var finished=await Task.WhenAny(completion.Task,Task.Delay(timeout));
-                if(finished!=completion.Task){StopProcess();throw new TimeoutException("达芬奇连接超时，连接进程已停止，请重新连接。");}
-                return await completion.Task;
-            }finally{lock(pending)pending.Remove(id);gate.Release();}
+                if(action=="sync_stop")recovery.Cancel(projectId);
+                Start();return await recovery.Execute(action,projectId??"",args??Data.Map());
+            }finally{gate.Release();}
         }
-        void StopProcess(){var child=worker;worker=null;if(child==null)return;try{if(!child.HasExited)child.Kill();}catch{}child.Dispose();}
-        internal void Reset(){StopProcess();}
+        async Task<object> Send(string action,string projectId,object args){
+            string id=Guid.NewGuid().ToString("N");var elapsed=Stopwatch.StartNew();
+            try{
+                var completion=new TaskCompletionSource<object>();lock(pending)pending[id]=completion;
+                if(action!="tick")WriteLog("REQUEST action="+action+" id="+id);
+                input.WriteLine(Data.Serialize(Data.Map("id",id,"action",action,"projectId",projectId??"","args",args??Data.Map())));
+                int timeout=(action=="tick"||action=="snapshot")?120000:30*60*1000;
+                var finished=await Task.WhenAny(completion.Task,Task.Delay(timeout));
+                if(finished!=completion.Task){StopProcess("timeout action="+action+" id="+id+" elapsedMs="+elapsed.ElapsedMilliseconds);throw new TimeoutException("达芬奇连接超时，正在重新连接；本次运行的自动同步将在原项目恢复。");}
+                var result=await completion.Task;
+                if(action!="tick"||elapsed.ElapsedMilliseconds>5000)WriteLog("RESPONSE action="+action+" id="+id+" elapsedMs="+elapsed.ElapsedMilliseconds);
+                return result;
+            }catch(Exception error){WriteLog("REQUEST failed action="+action+" id="+id+" elapsedMs="+elapsed.ElapsedMilliseconds+" "+error.GetType().Name+": "+error.Message);throw;}
+            finally{lock(pending)pending.Remove(id);}
+        }
+        void StopProcess(string reason="shutdown"){var child=worker;worker=null;if(child==null)return;WriteLog("WORKER stopping reason="+reason);try{if(!child.HasExited){child.Kill();if(!child.WaitForExit(5000))WriteLog("WORKER exit wait expired");}}catch(Exception error){WriteLog("WORKER stop failed: "+error.Message);}child.Dispose();}
+        internal void Reset(string reason){StopProcess(reason);}
         internal async Task Stop(){if(worker==null||worker.HasExited)return;try{await Call("exit","");}finally{StopProcess();}}
         public void Dispose(){disposed=true;StopProcess();}
     }

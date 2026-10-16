@@ -37,7 +37,8 @@ local function makeProject(name,id)
 end
 local a=makeProject('同名项目','a-'..root);local b=makeProject('同名项目','b-'..root);active=a
 local t1=a.timeline('0000');local t2=a.timeline('10');b.timeline('另一个项目')
-local resolve={GetProjectManager=function() return {GetCurrentProject=function() return active end} end};bmd={scriptapp=function() return resolve end}
+local failProjectRead=false
+local resolve={GetProjectManager=function() return {GetCurrentProject=function() if failProjectRead then failProjectRead=false;error('temporary project API failure') end;return active end} end};bmd={scriptapp=function() return resolve end}
 local checks,responses=0,{}
 local originalPrint=print
 print=function(text)
@@ -64,6 +65,9 @@ request('tick',{},function(r) check(imports==3 and wrongImports==0,'recursive Un
 request('tick',{},function(r) check(r.ok and r.data.paused==1 and r.data.projectId==b.id,'same-name project pauses') end)
 request('rename',{ids=ids,options={mode=3,sort=3,start=500,digits=0,prefix='',suffix=''}},function(r) check(not r.ok and t1.name=='293','cross-project mutation guard');active=a end)
 request('tick',{},function(r) check(r.ok and r.data.sync.state=='running' and imports==3,'return resumes without duplicates') end)
+request('tick',{},function(r) failProjectRead=true end)
+request('tick',{},function(r) check(not r.ok,'temporary project API failure is reported') end)
+request('tick',{},function(r) check(r.ok and r.data.sync.state=='running' and imports==3,'retry preserves sync after temporary project API failure') end)
 request('sync_stop',{},function(r) check(r.ok and r.data.sync.state=='stopped','manual stop');active=b end)
 request('tick',{},function(r) active=a end)
 request('tick',{},function(r) check(r.ok and r.data.sync.state=='stopped','manual stop is not resurrected');active=nil end)

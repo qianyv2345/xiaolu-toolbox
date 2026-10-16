@@ -1,0 +1,15 @@
+from pathlib import Path
+import subprocess
+
+root = Path(__file__).resolve().parents[1]
+output = root / 'work' / 'sync-recovery-tests.exe'
+output.parent.mkdir(parents=True, exist_ok=True)
+compiler = r'C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe'
+subprocess.run([
+    compiler, '/nologo', '/target:exe', '/platform:x64', '/main:SyncRecoverySpec',
+    '/reference:System.Windows.Forms.dll', '/reference:System.Drawing.dll',
+    '/reference:System.Web.Extensions.dll', f'/out:{output}',
+    *map(str, sorted((root / 'src/desktop').glob('*.cs'))),
+    str(root / 'tests/SyncRecoverySpec.cs'),
+], check=True)
+subprocess.run([str(output)], check=True, cwd=root)
