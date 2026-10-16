@@ -1,0 +1,1186 @@
+-- Windows / DaVinci Resolve Studio. Run from Workspace > Scripts > Utility.
+-- Shared Resolve operations; mutations are invoked by explicit bridge commands.
+local M = {}
+local ffi = require('ffi')
+pcall(ffi.cdef, [[
+int MultiByteToWideChar(unsigned int, unsigned long, const char*, int, wchar_t*, int);
+void* CreateFileW(const wchar_t*, unsigned long, unsigned long, void*, unsigned long, unsigned long, void*);
+int WriteFile(void*, const void*, unsigned long, unsigned long*, void*);
+int ReadFile(void*, void*, unsigned long, unsigned long*, void*);
+int CloseHandle(void*);
+int DeleteFileW(const wchar_t*);
+unsigned long GetLastError(void);
+]])
+local win = ffi.load('kernel32')
+local invalid = ffi.cast('void*', -1)
+local function wide(s)
+    local n = win.MultiByteToWideChar(65001, 8, s, #s, nil, 0)
+    assert(n > 0, '路径不是有效 UTF-8')
+    local out = ffi.new('wchar_t[?]', n + 1)
+    assert(win.MultiByteToWideChar(65001, 8, s, #s, out, n) == n)
+    return out
+end
+local function winpath(s)
+    s = s:gsub('/', '\\')
+    if s:sub(1,4) == '\\\\?\\' then return wide(s) end
+    if s:sub(1,2) == '\\\\' then return wide('\\\\?\\UNC\\' .. s:sub(3)) end
+    if s:match('^%a:\\') then return wide('\\\\?\\' .. s) end
+    error('请选择绝对路径的输出文件夹')
+end
+function M.basename(name)
+    local s = tostring(name):gsub('[%z\1-\31<>:"/\\|?*]', '_'):gsub('[ %.]+$', '')
+    if s == '' then s = '未命名时间线' end
+    local head = (s:match('^[^.]+') or s):upper()
+    if head == 'CON' or head == 'PRN' or head == 'AUX' or head == 'NUL'
+       or head:match('^COM[1-9]$') or head:match('^LPT[1-9]$') then s = '_' .. s end
+    return s
+end
+function M.fps(value)
+    local s = tostring(value or '')
+    local a,b = s:match('(%d+)%s*/%s*(%d+)')
+    local f = a and tonumber(a)/tonumber(b) or tonumber(s:match('%d+%.?%d*'))
+    assert(f and f > 0 and f < 1000, '无法读取时间线帧率：' .. s)
+    local rates = {{23.976,24000/1001},{29.97,30000/1001},{47.952,48000/1001},
+                   {59.94,60000/1001},{95.904,96000/1001},{119.88,120000/1001}}
+    for _,r in ipairs(rates) do if math.abs(f-r[1]) < 0.0005 then return r[2] end end
+    return f
+end
+function M.timestamp(frame, fps)
+    local ms = math.floor(frame * 1000 / fps + 0.5)
+    assert(ms >= 0, '字幕时间不能为负数')
+    local h = math.floor(ms/3600000)
+    local m = math.floor(ms/60000)%60
+    local s = math.floor(ms/1000)%60
+    return string.format('%02d:%02d:%02d,%03d', h,m,s,ms%1000)
+end
+function M.is_blank(text)
+    -- Detect placeholders only; never trim or rewrite a non-empty subtitle.
+    local visible=text:gsub('%s','')
+    for _,space in ipairs({'\194\160','\227\128\128','\226\128\139','\239\187\191'}) do
+        visible=visible:gsub(space,'')
+    end
+    return visible==''
+end
+function M.srt(timeline, track, keepBlank)
+    assert(track <= timeline:GetTrackCount('subtitle'), '该时间线没有指定字幕轨')
+    local fps = M.fps(timeline:GetSetting('timelineFrameRate'))
+    local origin = assert(tonumber(timeline:GetStartFrame()), '无法读取时间线起点')
+    local cues, skipped, kept = {}, 0, 0
+    for _, item in ipairs(timeline:GetItemListInTrack('subtitle', track) or {}) do
+        local text = item:GetName()
+        assert(type(text) == 'string', '无法读取字幕文字')
+        local blank = M.is_blank(text)
+        if blank and not keepBlank then
+            skipped = skipped + 1
+        else
+        local start = assert(tonumber(item:GetStart()), '无法读取字幕起点') - origin
+        local finish = assert(tonumber(item:GetEnd()), '无法读取字幕终点') - origin
+        assert(start >= 0 and finish > start, '存在无效字幕起止时间')
+        if blank then
+            -- SRT readers often discard truly empty cue bodies. U+200B is an
+            -- explicitly documented invisible placeholder, never a visible label.
+            text = "\226\128\139"
+            kept = kept + 1
+        end
+        -- Preserve non-empty text, punctuation and explicit line breaks.
+        text = text:gsub('\r\n','\n'):gsub('\r','\n')
+        assert(not text:match('\n[ \t]*\n'), '字幕含空白行，无法无损表示为标准 SRT')
+        assert(text:sub(1,1) ~= '\n' and text:sub(-1) ~= '\n', '字幕首尾含空行，请先检查该字幕')
+        cues[#cues+1] = {start=start, finish=finish, text=text, order=#cues+1}
+        end
+    end
+    table.sort(cues, function(a,b)
+        if a.start == b.start then return a.order < b.order end
+        return a.start < b.start
+    end)
+    local out = {}
+    for i,cue in ipairs(cues) do
+        local a,b = M.timestamp(cue.start,fps), M.timestamp(cue.finish,fps)
+        assert(a ~= b, '字幕时长小于 SRT 毫秒精度')
+        out[#out+1] = i .. '\r\n' .. a .. ' --> ' .. b .. '\r\n'
+            .. cue.text:gsub('\n','\r\n') .. '\r\n\r\n'
+    end
+    return table.concat(out), #cues, skipped, kept
+end
+-- CREATE_NEW makes overwriting impossible, including case-insensitive collisions.
+function M.write_new(path, data)
+    local p = winpath(path)
+    local h = win.CreateFileW(p, 0xC0000000, 0, nil, 1, 0x80, nil)
+    if h == invalid then
+        local code = tonumber(win.GetLastError())
+        if code == 80 or code == 183 then return false, 'exists' end
+        error('无法创建文件（Windows ' .. code .. '）：' .. path)
+    end
+    local written = ffi.new('unsigned long[1]')
+    local ok = win.WriteFile(h, data, #data, written, nil) ~= 0 and tonumber(written[0]) == #data
+    local closed = win.CloseHandle(h) ~= 0
+    if not ok or not closed then win.DeleteFileW(p); error('文件写入失败：' .. path) end
+    -- Read back bytes before reporting success.
+    local rh = win.CreateFileW(p, 0x80000000, 1, nil, 3, 0x80, nil)
+    if rh == invalid then error('文件已写入，但回读失败：' .. path) end
+    local buffer = ffi.new('char[?]', #data + 1)
+    local count = ffi.new('unsigned long[1]')
+    local read = win.ReadFile(rh, buffer, #data + 1, count, nil) ~= 0
+    win.CloseHandle(rh)
+    assert(read and tonumber(count[0]) == #data and ffi.string(buffer,#data) == data,
+           '文件回读校验失败：' .. path)
+    return true
+end
+pcall(ffi.cdef, [[
+int CreateDirectoryW(const wchar_t*, void*);
+void* ShellExecuteW(void*, const wchar_t*, const wchar_t*, const wchar_t*, const wchar_t*, int);
+]])
+local shell = ffi.load('shell32')
+local scriptdir = debug.getinfo(1,'S').source:sub(2):match('^(.*)[/\\]')
+function M.json(value)
+    if type(value)=='string' then
+        return '"' .. value:gsub('[%z\1-\31\\"]', function(c)
+            if c=='"' then return '\\"' end
+            if c=='\\' then return '\\\\' end
+            return string.format('\\u%04x', c:byte())
+        end) .. '"'
+    end
+    if type(value)=='number' or type(value)=='boolean' then return tostring(value) end
+    if type(value)=='table' then
+        local out={}
+        if #value>0 or next(value)==nil then
+            for _,v in ipairs(value) do out[#out+1]=M.json(v) end
+            return '[' .. table.concat(out,',') .. ']'
+        end
+        for k,v in pairs(value) do out[#out+1]=M.json(k)..':'..M.json(v) end
+        return '{' .. table.concat(out,',') .. '}'
+    end
+    error('不支持的清单类型')
+end
+function M.media(timeline)
+    local files,issues={},{}
+    for _,kind in ipairs({'video','audio'}) do
+        for track=1,timeline:GetTrackCount(kind) do
+            for _,item in ipairs(timeline:GetItemListInTrack(kind,track) or {}) do
+                local name=item:GetName() or '未命名片段'
+                local ok,path,reason=pcall(function()
+                    local media=item:GetMediaPoolItem()
+                    if not media then return nil,'无源文件入口：可能为标题、生成器或复合内容' end
+                    local props=media:GetClipProperty() or {}
+                    local source=props['File Path']
+                    if type(source)~='string' or source=='' then
+                        return nil,'没有可复制的源路径：复合/多机位/嵌套内容需用原生媒体管理检查'
+                    end
+                    local ext=source:lower():match('%.([^.]+)$') or ''
+                    local still={exr=true,dpx=true,cin=true,png=true,jpg=true,jpeg=true,tif=true,tiff=true,bmp=true}
+                    if source:match('%[%d+%-%d+%]') or source:match('%%0?%d*d') or source:find('##',1,true)
+                       or (still[ext] and (tonumber(props['Frames']) or 0)>1) then
+                        return nil,'检测到图像序列，未按单帧复制；请用原生媒体管理导出整段序列'
+                    end
+                    return source
+                end)
+                if ok and path then
+                    files[#files+1]={source=path,clip=name,track=kind..' '..track}
+                else
+                    issues[#issues+1]={clip=name,track=kind..' '..track,reason=ok and reason or tostring(path)}
+                end
+            end
+        end
+    end
+    return {name=timeline:GetName(),files=files,issues=issues}
+end
+
+pcall(ffi.cdef, [[
+unsigned long GetFileAttributesW(const wchar_t*);
+int MoveFileW(const wchar_t*, const wchar_t*);
+int GetFileSizeEx(void*, int64_t*);
+]])
+local bit=require('bit')
+function M.exists(path)
+    local attr=tonumber(win.GetFileAttributesW(winpath(path)))
+    if attr~=4294967295 then return true,bit.band(attr,16)~=0 end
+    local code=tonumber(win.GetLastError())
+    assert(code==2 or code==3, '无法检查路径，Windows '..code..'：'..path)
+    return false,false
+end
+function M.read_text(path)
+    local h=win.CreateFileW(winpath(path),0x80000000,7,nil,3,0x80,nil)
+    assert(h~=invalid,'无法读取文件：'..path)
+    local size=ffi.new('int64_t[1]')
+    local ok=win.GetFileSizeEx(h,size)~=0
+    if not ok or tonumber(size[0])>16777216 then win.CloseHandle(h); error('报告文件读取失败或过大') end
+    local n=tonumber(size[0]); local buf=ffi.new('char[?]',n+1); local count=ffi.new('unsigned long[1]')
+    ok=win.ReadFile(h,buf,n,count,nil)~=0
+    win.CloseHandle(h)
+    assert(ok and tonumber(count[0])==n,'报告暂时不可读，请稍后重试')
+    return ffi.string(buf,n):gsub('^\239\187\191','')
+end
+
+local progressCursors={}
+function M.read_progress(job)
+    local cursor=progressCursors[job] or 0
+    for index=cursor+1,cursor+10000 do
+        local path=job..'\\progress_'..string.format('%08d',index)..'.txt'
+        if not M.exists(path) then break end
+        cursor=index
+    end
+    progressCursors[job]=cursor
+    if cursor>0 then return M.read_text(job..'\\progress_'..string.format('%08d',cursor)..'.txt') end
+    return M.read_text(job..'\\进度.txt')
+end
+
+function M.validate(options)
+    local count=0
+    for _,key in ipairs({'drt','srt','media'}) do
+        if options[key] then
+            local path=options[key..'Dir']
+            assert(type(path)=='string' and path~='','请为 '..key..' 选择输出目录')
+            local exists,isdir=M.exists(path)
+            assert(exists and isdir,'输出目录不存在：'..path)
+            count=count+1
+        end
+    end
+    assert(count>0,'请至少勾选一项导出内容')
+end
+local function join(folder,name) return folder:gsub('[\\/]+$','')..'\\'..name end
+function M.job(root)
+    for i=1,999 do
+        local path=join(root,'_导出报告_'..os.date('%Y%m%d_%H%M%S')..'_'..i)
+        if win.CreateDirectoryW(winpath(path),nil)~=0 then return path end
+        local code=tonumber(win.GetLastError()); assert(code==183,'无法创建报告目录，Windows '..code)
+    end
+    error('无法创建报告目录')
+end
+function M.reserve(name,options)
+    local base=M.basename(name)
+    for i=1,10000 do
+        local stem=base..(i==1 and '' or '__'..i)
+        local paths={}
+        local occupied=false
+        for _,key in ipairs({'drt','srt','media'}) do
+            if options[key] then
+                paths[key]=join(options[key..'Dir'],stem..(key=='media' and '' or '.'..key))
+                if M.exists(paths[key]) then occupied=true end
+            end
+        end
+        if not occupied then
+            if options.media then
+                if win.CreateDirectoryW(winpath(paths.media),nil)~=0 then return stem,paths end
+                local code=tonumber(win.GetLastError()); assert(code==183,'创建素材文件夹失败，Windows '..code)
+            else return stem,paths end
+        end
+    end
+    error('同名导出数量过多')
+end
+function M.drt(timeline,resolve,stage,destination)
+    assert(resolve.EXPORT_DRT~=nil,'当前版本不提供 DRT 导出接口')
+    assert(timeline:Export(stage,resolve.EXPORT_DRT)==true,'达芬奇 DRT 导出接口返回失败')
+    local h=win.CreateFileW(winpath(stage),0x80000000,1,nil,3,0x80,nil)
+    assert(h~=invalid,'DRT 接口返回成功，但没有找到文件')
+    local size=ffi.new('int64_t[1]')
+    local ok=win.GetFileSizeEx(h,size)~=0 and size[0]>0
+    win.CloseHandle(h)
+    assert(ok,'DRT 导出文件为空')
+    assert(win.MoveFileW(winpath(stage),winpath(destination))~=0,
+        'DRT 已生成，但无法移入目标目录；暂存文件：'..stage)
+    return '已导出'
+end
+
+-- Match timeline MediaPoolItems by identity, never by their display names.
+local function identity(object)
+    if not object then return nil end
+    local ok,id=pcall(function() return object:GetUniqueId() end)
+    if ok and type(id)=='string' and id~='' then return 'unique:'..id end
+    ok,id=pcall(function() return object:GetMediaId() end)
+    if ok and type(id)=='string' and id~='' then return 'media:'..id end
+end
+function M.catalog(project)
+    local locations, warnings = {}, {}
+    local function walk(folder,parts)
+        local path=table.concat(parts,' / ')
+        for _,clip in ipairs(folder:GetClipList() or {}) do
+            local id=identity(clip)
+            if id then
+                if locations[id] then locations[id].ambiguous=true
+                else locations[id]={path=path,folder=folder} end
+            end
+        end
+        for _,child in ipairs(folder:GetSubFolderList() or {}) do
+            local nextparts={}; for _,p in ipairs(parts) do nextparts[#nextparts+1]=p end
+            nextparts[#nextparts+1]=child:GetName()
+            walk(child,nextparts)
+        end
+    end
+    local ok,err=pcall(function()
+        local folder=assert(project:GetMediaPool():GetRootFolder(),'无法读取媒体池根目录')
+        walk(folder,{folder:GetName()})
+    end)
+    if not ok then warnings[#warnings+1]='部分文件夹读取失败：'..tostring(err) end
+    local entries={}
+    for index=1,project:GetTimelineCount() do
+        local timeline=project:GetTimelineByIndex(index)
+        local name=timeline:GetName()
+        local got,media=pcall(function() return timeline:GetMediaPoolItem() end)
+        local location=got and locations[identity(media)] or nil
+        local known=location and not location.ambiguous
+        local entry={timeline=timeline,index=index,name=name,timelineId=identity(timeline) or '',
+            sourceFolder=known and location.path or '未识别（按编号区分）',
+            sourceFolderObject=known and location.folder or nil,
+            outputName=M.basename(name)}
+        entries[#entries+1]=entry
+    end
+    return entries,warnings
+end
+
+function M.prepare(timeline,options,resolve,job,index,entry)
+    local stem,paths=M.reserve(entry and entry.outputName or timeline:GetName(),options)
+    local plan={name=timeline:GetName(),outputName=stem,sourceFolder=entry and entry.sourceFolder or '',
+        timelineIndex=entry and entry.index or index,timelineId=entry and entry.timelineId or '',folder=paths.media or '',
+        files={},issues={},exports={}}
+    if options.drt then
+        local ok,message=pcall(M.drt,timeline,resolve,join(job,'timeline_'..index..'.drt'),paths.drt)
+        plan.exports.drt={status=ok and 'ok' or 'failed',path=paths.drt,message=tostring(message)}
+    end
+    if options.srt then
+        local mode=options.keepBlank and '保留空字幕' or '去除空字幕'
+        local ok,data,count,skipped,kept=pcall(M.srt,timeline,options.track,options.keepBlank)
+        if not ok then
+            plan.exports.srt={status='failed',path=paths.srt,message=tostring(data),mode=mode}
+        elseif count==0 then
+            plan.exports.srt={status='skipped',path='',message='没有有效字幕，未生成 SRT；跳过 '..skipped..' 条空白占位',skipped=skipped,kept=kept,count=0,mode=mode}
+        else
+            local wrote,result=pcall(M.write_new,paths.srt,data)
+            plan.exports.srt={status=(wrote and result) and 'ok' or 'failed',path=paths.srt,
+                message=(wrote and result) and ('已导出 '..count..' 条；保留 '..kept..' 条空白占位；去除 '..skipped..' 条空白占位')
+                    or (wrote and '同名文件已存在，未覆盖' or tostring(result)),count=count,skipped=skipped,kept=kept,mode=mode}
+        end
+    end
+    if options.media then
+        local ok,media=pcall(M.media,timeline)
+        if ok then plan.files=media.files; plan.issues=media.issues
+        else plan.issues={{clip=timeline:GetName(),track='',reason='素材清单读取失败：'..tostring(media)}} end
+    end
+    return plan
+end
+function M.start_worker(plans,options,job)
+    assert(scriptdir,'无法定位复制组件，请重新安装完整工具包')
+    local helper=join(scriptdir,'BatchMediaCopy.ps1')
+    assert(M.exists(helper),'缺少 BatchMediaCopy.ps1，请完整安装新版')
+    local manifest=join(job,'任务.json')
+    local data={schema=3,output=options.media and options.mediaDir or '',copyMedia=options.media,timelines=plans}
+    assert(M.write_new(manifest,M.json(data)))
+    assert(M.write_new(join(job,'进度.txt'),'时间线和字幕处理完毕，正在启动素材复制及结果汇总…'))
+    local args='-NoProfile -ExecutionPolicy Bypass -File "'..helper..'" -Manifest "'..manifest..'"'
+    local exe=(os.getenv('WINDIR') or 'C:\\Windows')..'\\System32\\WindowsPowerShell\\v1.0\\powershell.exe'
+    local result=shell.ShellExecuteW(nil,wide('open'),wide(exe),wide(args),nil,0)
+    assert(tonumber(ffi.cast('intptr_t',result))>32,'无法启动复制组件；时间线与字幕结果已保存在任务清单')
+end
+
+function M.render_presets(project)
+    local names,seen={},{}
+    for key,value in pairs(project:GetRenderPresetList() or {}) do
+        local name=type(value)=='string' and value or
+            (type(value)=='table' and (value.Name or value.name or value.PresetName)) or
+            (type(key)=='string' and key or nil)
+        if type(name)=='string' and name~='' and name~='__flags' and not seen[name] then names[#names+1]=name; seen[name]=true end
+    end
+    table.sort(names); return names
+end
+function M.queue_render(project,entries,preset,target,onResult)
+    assert(not project:IsRenderingInProgress(),'正在渲染，请等待渲染结束后再添加任务')
+    assert(#entries>0,'请至少勾选一条时间线')
+    local found=false
+    for _,name in ipairs(M.render_presets(project)) do if name==preset then found=true end end
+    assert(found,'请选择现有渲染预设；预设已变更时请刷新预设')
+    if target and target~='' then
+        local exists,isdir=M.exists(target); assert(exists and isdir,'渲染输出目录不存在：'..target)
+    end
+    local original=project:GetCurrentTimeline()
+    local results={}
+    local ok,err=pcall(function()
+        for _,entry in ipairs(entries) do
+            local result={name=entry.name,sourceFolder=entry.sourceFolder,timelineId=entry.timelineId,
+                timelineIndex=entry.index,preset=preset,status='failed'}
+            local added,message=pcall(function()
+                assert(project:SetCurrentTimeline(entry.timeline)==true,'无法切换到该时间线')
+                assert(project:LoadRenderPreset(preset)==true,'无法加载渲染预设')
+                local settings={CustomName=entry.name,SelectAllFrames=true}
+                if target and target~='' then settings.TargetDir=target end
+                assert(project:SetRenderSettings(settings)==true,'无法设置渲染文件名/范围')
+                local id=project:AddRenderJob()
+                assert(type(id)=='string' and id~='','添加渲染任务失败，请检查预设和输出目录')
+                result.jobId=id
+                local verified,list=pcall(function() return project:GetRenderJobList() end)
+                assert(verified and type(list)=='table','任务已添加，但无法读取队列确认；任务 ID：'..id)
+                for _,job in pairs(list) do
+                    if type(job)=='table' and (job.JobId==id or job.JobID==id or job.jobId==id) then return id end
+                end
+                error('任务已添加，但队列中未能确认；任务 ID：'..id)
+            end)
+            result.status=added and 'ok' or (result.jobId and 'unverified' or 'failed')
+            result.message=added and ('已加入渲染列表：'..preset) or tostring(message)
+            results[#results+1]=result
+            if onResult then onResult(entry,result) end
+        end
+    end)
+    local restored,restoreError=true,nil
+    if original then
+        local call,value=pcall(function() return project:SetCurrentTimeline(original) end)
+        restored=call and value==true; if not restored then restoreError='无法恢复原来的当前时间线' end
+    end
+    if not ok then error(tostring(err)..(restoreError and '；'..restoreError or '')) end
+    return results,restoreError
+end
+
+
+function M.render_validate(project,entries,configs)
+    assert(#entries>0,'请至少勾选一条时间线')
+    assert(#configs>0,'请至少勾选一组渲染配置')
+    assert(not project:IsRenderingInProgress(),'正在渲染，请等待渲染结束')
+    local available={}; for _,name in ipairs(M.render_presets(project)) do available[name]=true end
+    -- Validate every selected configuration before adding any jobs.
+    local seen={}
+    for _,config in ipairs(configs) do
+        assert(available[config.preset],'渲染预设不存在：'..tostring(config.preset))
+        local target=config.target or ''
+        if target~='' then
+            local exists,isdir=M.exists(target); assert(exists and isdir,'渲染目录不存在：'..target)
+        end
+        local key=config.preset..'\0'..target:gsub('/','\\'):gsub('\\+$',''):lower()
+        assert(not seen[key],'重复的渲染配置：'..config.preset..' / '..target)
+        seen[key]=true
+    end
+end
+function M.queue_configs(project,entries,configs,onResult)
+    M.render_validate(project,entries,configs)
+    local results,warnings={},{}
+    for _,config in ipairs(configs) do
+        local batch,warning=M.queue_render(project,entries,config.preset,config.target or '',function(entry,result)
+            result.target=config.target or ''
+            if onResult then onResult(entry,result) end
+        end)
+        for _,result in ipairs(batch) do results[#results+1]=result end
+        if warning then warnings[#warnings+1]=warning end
+    end
+    return results,warnings
+end
+
+
+local function replace_literal(text,find,replacement)
+    if find=='' then return text end
+    local out,offset={},1
+    while true do
+        local a,b=text:find(find,offset,true)
+        if not a then out[#out+1]=text:sub(offset); break end
+        out[#out+1]=text:sub(offset,a-1); out[#out+1]=replacement; offset=b+1
+    end
+    return table.concat(out)
+end
+
+local function natural_compare(a,b)
+    a=a:lower(); b=b:lower()
+    local i,j=1,1
+    while i<=#a and j<=#b do
+        local ad=a:sub(i):match('^%d+'); local bd=b:sub(j):match('^%d+')
+        local ac=ad or a:sub(i):match('^%D+'); local bc=bd or b:sub(j):match('^%D+')
+        if ad and bd then
+            local an=ad:gsub('^0+',''); local bn=bd:gsub('^0+','')
+            if an=='' then an='0' end; if bn=='' then bn='0' end
+            if #an~=#bn then return #an<#bn and -1 or 1 end
+            if an~=bn then return an<bn and -1 or 1 end
+        elseif ad or bd then return ad and -1 or 1
+        elseif ac~=bc then return ac<bc and -1 or 1 end
+        i=i+#ac; j=j+#bc
+    end
+    if i<=#a then return 1 end; if j<=#b then return -1 end
+    return 0
+end
+function M.sort_rename_entries(entries,mode)
+    local decorated={}
+    for position,entry in ipairs(entries) do
+        decorated[#decorated+1]={entry=entry,position=position,name=entry.timeline:GetName()}
+    end
+    if mode==0 or mode==1 then
+        table.sort(decorated,function(a,b)
+            local cmp=natural_compare(a.name,b.name)
+            if cmp==0 then return a.position<b.position end
+            return mode==1 and cmp>0 or mode==0 and cmp<0
+        end)
+    end
+    local sorted={}; for _,value in ipairs(decorated) do sorted[#sorted+1]=value.entry end
+    return sorted
+end
+
+
+function M.manual_entries(plan)
+    local entries={}
+    for _,entry in ipairs(plan) do entries[#entries+1]={timeline=entry.timeline,timelineId=entry.timelineId,
+        index=entry.index,sourceFolder=entry.sourceFolder} end
+    return entries
+end
+function M.manual_insert(entries,entry,after)
+    for _,value in ipairs(entries) do assert(value.timelineId~=entry.timelineId,'这条时间线已在改名列表中') end
+    assert(after>=0 and after<=#entries,'插入位置无效')
+    table.insert(entries,after+1,entry)
+    return after+1
+end
+function M.manual_move(entries,position,offset)
+    local target=position+offset
+    assert(position>=1 and position<=#entries,'请选择改名列表中的一行')
+    if target<1 or target>#entries then return position end
+    local entry=table.remove(entries,position); table.insert(entries,target,entry)
+    return target
+end
+
+
+function M.sort_main_entries(entries,mode)
+    local sorted={}; for _,entry in ipairs(entries) do sorted[#sorted+1]=entry end
+    table.sort(sorted,function(a,b)
+        if mode==0 or mode==1 then
+            local cmp=natural_compare(a.timeline:GetName(),b.timeline:GetName())
+            if cmp~=0 then return mode==0 and cmp<0 or mode==1 and cmp>0 end
+        end
+        if mode==3 then return a.index>b.index end
+        return a.index<b.index
+    end)
+    return sorted
+end
+
+function M.rename_plan(entries,options)
+    entries=M.sort_rename_entries(entries,options.sort)
+    assert(#entries>0,'请选择时间线')
+    if options.mode==0 then assert(#entries==1,'直接改名只能选择一条时间线') end
+    local plan={}
+    for i,entry in ipairs(entries) do
+        local old=entry.timeline:GetName()
+        local new
+        if options.mode==0 then new=options.name or ''
+        elseif options.mode==1 then new=(options.prefix or '')..old..(options.suffix or '')
+        elseif options.mode==2 then
+            assert(options.find and options.find~='','请输入查找文字')
+            new=replace_literal(old,options.find,options.replacement or '')
+        else
+            local start=assert(tonumber(options.start),'请输入有效起始编号')
+            local digits=assert(tonumber(options.digits),'请输入有效位数')
+            assert(start>=0 and start==math.floor(start) and start<=1000000000,'起始编号须为非负整数')
+            assert(digits>=0 and digits<=10 and digits==math.floor(digits),'位数须为 0 至 10 的整数')
+            local number=string.format('%0'..math.max(digits,1)..'d',start+i-1)
+            new=(options.prefix or '')..number..(options.suffix or '')
+        end
+        assert(type(new)=='string' and new:find('%S') and not new:find('[%z\1-\31]'),'新名称不能为空或包含换行')
+        plan[#plan+1]={timeline=entry.timeline,timelineId=entry.timelineId,index=entry.index,
+            sourceFolder=entry.sourceFolder,oldName=old,newName=new}
+    end
+    return plan
+end
+function M.rename_validate(project,plan)
+    assert(#plan>0,'请先预览新名称')
+    local existing,live={},{}
+    for i=1,project:GetTimelineCount() do
+        local timeline=project:GetTimelineByIndex(i)
+        local id=identity(timeline)
+        if id then live[id]=true end
+        existing[timeline:GetName()]=true
+    end
+    local targets={}
+    for _,entry in ipairs(plan) do
+        assert(entry.timelineId and live[entry.timelineId],'时间线已变更，请重新预览')
+        assert(entry.timeline:GetName()==entry.oldName,'时间线名称已变更，请重新预览')
+        if entry.newName~=entry.oldName then
+            assert(not existing[entry.newName],'新名称已存在：'..entry.newName)
+            assert(not targets[entry.newName],'新名称重复：'..entry.newName)
+            targets[entry.newName]=true
+        end
+    end
+end
+function M.rename_apply(project,plan)
+    M.rename_validate(project,plan)
+    local results={}
+    for _,entry in ipairs(plan) do
+        local ok,message=pcall(function()
+            if entry.newName==entry.oldName then return '未改变' end
+            assert(entry.timeline:SetName(entry.newName)==true,'达芬奇拒绝改名')
+            assert(entry.timeline:GetName()==entry.newName,'名称回读不一致')
+            return '已改名'
+        end)
+        results[#results+1]={entry=entry,ok=ok,message=tostring(message)}
+    end
+    return results
+end
+
+
+function M.track_indices(text)
+    text=tostring(text or ''):gsub('，',','):gsub('%s','')
+    assert(text~='' and not text:match('^,') and not text:match(',$') and not text:find(',,',1,true),'请输入有效轨道编号')
+    local indices,seen={},{}
+    for part in text:gmatch('[^,]+') do
+        local first,last=part:match('^(%d+)%-(%d+)$')
+        if not first then first=part:match('^(%d+)$'); last=first end
+        first=tonumber(first); last=tonumber(last)
+        assert(first and first>=1 and last>=first and last<=1000,'轨道编号格式无效：'..part)
+        for i=first,last do if not seen[i] then indices[#indices+1]=i; seen[i]=true end end
+    end
+    table.sort(indices); return indices
+end
+local trackPrefix={video='V',audio='A',subtitle='S'}
+function M.track_state(timeline,kind,indices)
+    local count=assert(tonumber(timeline:GetTrackCount(kind)),'无法读取轨道数量')
+    local states={}
+    for _,index in ipairs(indices) do
+        local label=trackPrefix[kind]..index
+        if index>count then states[#states+1]=label..' 不存在'
+        else
+            local enabled=timeline:GetIsTrackEnabled(kind,index)
+            assert(type(enabled)=='boolean','无法读取轨道开关：'..label)
+            states[#states+1]=label..(enabled and ' 开启' or ' 关闭')
+        end
+    end
+    return table.concat(states,'；')
+end
+
+local function track_error(message) return tostring(message):gsub('^.-:%d+:%s*','') end
+function M.track_apply(project,entries,kind,indices,enabled)
+    assert(#entries>0,'请先勾选时间线')
+    assert(trackPrefix[kind] and #indices>0 and type(enabled)=='boolean','轨道参数无效')
+    assert(not project:IsRenderingInProgress(),'正在渲染，请在渲染结束后修改轨道')
+    local live={}
+    for i=1,project:GetTimelineCount() do local id=identity(project:GetTimelineByIndex(i)); if id then live[id]=true end end
+    for _,entry in ipairs(entries) do assert(entry.timelineId and live[entry.timelineId],'时间线已变更，请刷新列表') end
+    local originalTimeline=project:GetCurrentTimeline()
+    local results,totals={},{changed=0,unchanged=0,missing=0,failed=0}
+    local completed,fatal=pcall(function()
+        for _,entry in ipairs(entries) do
+            local result={entry=entry,details={}}
+            local switched,switchError=pcall(function()
+                project:SetCurrentTimeline(entry.timeline)
+                assert(identity(project:GetCurrentTimeline())==entry.timelineId,'无法切换到对应时间线')
+            end)
+            for _,index in ipairs(indices) do
+                local label=trackPrefix[kind]..index
+                local ok,status,message=pcall(function()
+                    assert(switched,track_error(switchError))
+                    local count=assert(tonumber(entry.timeline:GetTrackCount(kind)),'无法读取轨道数量')
+                    if index>count then return 'missing','不存在，已跳过' end
+                    local original=entry.timeline:GetIsTrackEnabled(kind,index)
+                    assert(type(original)=='boolean','无法读取原状态')
+                    if original==enabled then return 'unchanged',enabled and '已是开启' or '已是关闭' end
+                    local accepted=entry.timeline:SetTrackEnable(kind,index,enabled)
+                    local actual=entry.timeline:GetIsTrackEnabled(kind,index)
+                    assert(actual==enabled,accepted==false and '轨道开关接口返回失败，状态未改变' or '修改后的轨道状态未确认')
+                    return 'changed',enabled and '已开启' or '已关闭'
+                end)
+                if not ok then message=track_error(status); status='failed' end
+                totals[status]=totals[status]+1
+                result.details[#result.details+1]=label..'：'..message
+            end
+            result.message=table.concat(result.details,'；'); results[#results+1]=result
+        end
+    end)
+    local restoreWarning=nil
+    if originalTimeline then
+        local restored=pcall(function()
+            project:SetCurrentTimeline(originalTimeline)
+            assert(identity(project:GetCurrentTimeline())==identity(originalTimeline))
+        end)
+        if not restored then restoreWarning='未能恢复原来的当前时间线' end
+    end
+    if not completed then error(track_error(fatal)..(restoreWarning and ('；'..restoreWarning) or '')) end
+    return results,totals,restoreWarning
+end
+
+
+function M.track_add(project,entries,kind,count,audioType,placement,anchor)
+    placement=placement or 0
+    assert(placement==0 or placement==1 or placement==2,'插入位置无效')
+    assert(placement==0 or (type(anchor)=='number' and anchor>=1 and anchor==math.floor(anchor)),'参考轨道编号无效')
+    assert(#entries>0,'请先勾选时间线')
+    assert(trackPrefix[kind] and type(count)=='number' and count>=1 and count<=99 and count==math.floor(count),'新增轨道数量无效')
+    assert(kind~='audio' or audioType=='mono' or audioType=='stereo' or audioType=='5.1','音频格式无效')
+    assert(not project:IsRenderingInProgress(),'正在渲染，请在渲染结束后添加轨道')
+    local live={}
+    for i=1,project:GetTimelineCount() do local id=identity(project:GetTimelineByIndex(i)); if id then live[id]=true end end
+    for _,entry in ipairs(entries) do assert(entry.timelineId and live[entry.timelineId],'时间线已变更，请刷新列表') end
+    local originalTimeline=project:GetCurrentTimeline()
+    local results,totals={},{added=0,failed=0,skipped=0}
+    local completed,fatal=pcall(function()
+        for _,entry in ipairs(entries) do
+            local result={entry=entry,details={}}
+            local switched,switchError=pcall(function()
+                project:SetCurrentTimeline(entry.timeline)
+                assert(identity(project:GetCurrentTimeline())==entry.timelineId,'无法切换到对应时间线')
+            end)
+            local initialCount=entry.timeline:GetTrackCount(kind)
+            if placement~=0 and type(initialCount)=='number' and anchor>initialCount then
+                totals.skipped=totals.skipped+count
+                result.details[#result.details+1]=trackPrefix[kind]..anchor..' 不存在，已跳过'
+            else
+            for number=1,count do
+                local ok,index=pcall(function()
+                    assert(switched,track_error(switchError))
+                    local before=assert(tonumber(entry.timeline:GetTrackCount(kind)),'无法读取轨道数量')
+                    -- Video/subtitle indices grow upward; audio indices grow downward.
+                    local afterAnchor=(kind=='audio' and placement==2) or (kind~='audio' and placement==1)
+                    local target=placement==0 and before+1 or anchor+(afterAnchor and 1 or 0)+number-1
+                    local accepted
+                    if target<=before then
+                        local options={index=target}
+                        if kind=='audio' then options.audioType=audioType end
+                        accepted=entry.timeline:AddTrack(kind,options)
+                    elseif kind=='audio' then accepted=entry.timeline:AddTrack(kind,audioType)
+                    else accepted=entry.timeline:AddTrack(kind) end
+                    local after=entry.timeline:GetTrackCount(kind)
+                    assert(after==before+1,accepted==false and '添加轨道接口返回失败' or '新增轨道数量未确认')
+                    return target
+                end)
+                if not ok then
+                    totals.failed=totals.failed+(count-number+1)
+                    result.details[#result.details+1]=track_error(index)..'（剩余 '..(count-number+1)..' 条未确认，已停止）'
+                    break
+                end
+                totals.added=totals.added+1
+                result.details[#result.details+1]=trackPrefix[kind]..index..'：已添加'
+            end
+            end
+            result.message=table.concat(result.details,'；'); results[#results+1]=result
+        end
+    end)
+    local restoreWarning=nil
+    if originalTimeline then
+        local restored=pcall(function()
+            project:SetCurrentTimeline(originalTimeline)
+            assert(identity(project:GetCurrentTimeline())==identity(originalTimeline))
+        end)
+        if not restored then restoreWarning='未能恢复原来的当前时间线' end
+    end
+    if not completed then error(track_error(fatal)..(restoreWarning and ('；'..restoreWarning) or '')) end
+    return results,totals,restoreWarning
+end
+
+
+function M.directory_context(configs,step,total)
+    local names={}; for _,config in ipairs(configs) do names[#names+1]=config.preset end
+    local context
+    if #names==1 then context='为【'..names[1]..'】选择渲染目录'
+    else context='为以下 '..#names..' 个预设选择同一渲染目录：\n'..table.concat(names,'、') end
+    if step and total then context=context..'（'..step..' / '..total..'）' end
+    return context
+end
+
+function M.render_directory_initial(target,last)
+    for _,candidate in ipairs({target or '',last or ''}) do
+        if candidate~='' then
+            local ok,exists,isdir=pcall(M.exists,candidate)
+            if ok and exists and isdir then return candidate end
+        end
+    end
+    local parent=last or ''
+    for i=1,50 do
+        local nextParent=parent:gsub('[\\/]+$',''):match('^(.*)[\\/][^\\/]+$')
+        if not nextParent or nextParent==parent then break end
+        if nextParent:match('^%a:$') then nextParent=nextParent..string.char(92) end
+        parent=nextParent
+        local ok,exists,isdir=pcall(M.exists,parent)
+        if ok and exists and isdir then return parent end
+    end
+end
+function M.load_render_directory(file)
+    local ok,path=pcall(function() return M.read_text(file):gsub('[\r\n]+$','') end)
+    if ok then return M.render_directory_initial(nil,path) end
+end
+function M.save_render_directory(file,path)
+    local h=win.CreateFileW(winpath(file),0x40000000,7,nil,2,0x80,nil)
+    assert(h~=invalid,'无法保存上次选择的目录')
+    local written=ffi.new('unsigned long[1]')
+    local ok=win.WriteFile(h,path,#path,written,nil)~=0 and tonumber(written[0])==#path
+    local closed=win.CloseHandle(h)~=0
+    assert(ok and closed,'目录记忆写入失败')
+end
+
+M.themes={
+ {id='black',name='曜石黑',bg='#15171b',surface='#1e2127',alt='#242830',text='#eff2f7',muted='#9ba5b5',border='#363e4b',button='#292f39',hover='#354051',accent='#829ffb',onaccent='#111b36',selection='#384b75'},
+ {id='white',name='简洁白',bg='#f2f4f7',surface='#ffffff',alt='#f7f8fb',text='#243047',muted='#627087',border='#d2d9e4',button='#ffffff',hover='#e6ecf7',accent='#355fbd',onaccent='#ffffff',selection='#dce7fd'},
+ {id='graphite',name='石墨灰',bg='#292b2f',surface='#34373c',alt='#3a3d43',text='#f1f2f4',muted='#b1b8c2',border='#535a65',button='#3e434b',hover='#4a5360',accent='#bcc9dc',onaccent='#202b3b',selection='#505f76'},
+ {id='blue',name='午夜蓝',bg='#142033',surface='#1b2b43',alt='#20324c',text='#eaf2ff',muted='#a0b5d2',border='#354e70',button='#263d5c',hover='#324f76',accent='#82baff',onaccent='#102542',selection='#34547f'},
+ {id='pink',name='浅樱粉',bg='#fff2f5',surface='#fffafb',alt='#fcebf0',text='#543642',muted='#856372',border='#e6c7d2',button='#fff9fb',hover='#f9e0e9',accent='#fc6c85',onaccent='#ffffff',selection='#f3d5e1'},
+ {id='green',name='浅薄荷',bg='#eff8f2',surface='#fbfefc',alt='#eaf5ee',text='#284e3b',muted='#5b7b69',border='#c1dccc',button='#fafffc',hover='#dcefe3',accent='#306e50',onaccent='#ffffff',selection='#cfe8da'},
+ {id='resolve',name='达芬奇经典',bg='#25262b',surface='#202125',alt='#292a30',text='#dddddf',muted='#a6a7ac',border='#464850',button='#2d2f35',hover='#3b3e46',accent='#647083',onaccent='#ffffff',selection='#3c4350'}
+}
+local themeIconData={
+ ['light-tick']='3c73766720786d6c6e733d22687474703a2f2f7777772e77332e6f72672f323030302f737667222077696474683d22313422206865696768743d223134222076696577426f783d22302030203134203134223e3c7061746820643d224d3320372e3235204c352e373520392e3735204c31312034222066696c6c3d226e6f6e6522207374726f6b653d222366666666666622207374726f6b652d77696474683d22312e3822207374726f6b652d6c696e656361703d22726f756e6422207374726f6b652d6c696e656a6f696e3d22726f756e64222f3e3c2f7376673e',
+ ['light-dash']='3c73766720786d6c6e733d22687474703a2f2f7777772e77332e6f72672f323030302f737667222077696474683d22313422206865696768743d223134222076696577426f783d22302030203134203134223e3c7061746820643d224d332e352037204c31302e352037222066696c6c3d226e6f6e6522207374726f6b653d222366666666666622207374726f6b652d77696474683d22312e3822207374726f6b652d6c696e656361703d22726f756e6422207374726f6b652d6c696e656a6f696e3d22726f756e64222f3e3c2f7376673e',
+ ['dark-tick']='3c73766720786d6c6e733d22687474703a2f2f7777772e77332e6f72672f323030302f737667222077696474683d22313422206865696768743d223134222076696577426f783d22302030203134203134223e3c7061746820643d224d3320372e3235204c352e373520392e3735204c31312034222066696c6c3d226e6f6e6522207374726f6b653d222331313162333622207374726f6b652d77696474683d22312e3822207374726f6b652d6c696e656361703d22726f756e6422207374726f6b652d6c696e656a6f696e3d22726f756e64222f3e3c2f7376673e',
+ ['dark-dash']='3c73766720786d6c6e733d22687474703a2f2f7777772e77332e6f72672f323030302f737667222077696474683d22313422206865696768743d223134222076696577426f783d22302030203134203134223e3c7061746820643d224d332e352037204c31302e352037222066696c6c3d226e6f6e6522207374726f6b653d222331313162333622207374726f6b652d77696474683d22312e3822207374726f6b652d6c696e656361703d22726f756e6422207374726f6b652d6c696e656a6f696e3d22726f756e64222f3e3c2f7376673e',
+}
+local themeIconPaths
+function M.theme_icons(directory)
+    if not M.exists(directory) then assert(win.CreateDirectoryW(winpath(directory),nil)~=0,'无法创建界面资源目录') end
+    local paths={}
+    for name,hex in pairs(themeIconData) do
+        local file=join(directory,'BatchTimelineExport.ui-'..name..'.svg')
+        local bytes=hex:gsub('..',function(pair) return string.char(tonumber(pair,16)) end)
+        local ok,existing=pcall(M.read_text,file)
+        if not ok or existing~=bytes then M.save_render_directory(file,bytes) end
+        paths[name]=file:gsub('\\','/')
+    end
+    return paths
+end
+function M.theme_style(p)
+ local css=[[
+ QWidget { background: $bg; color: $text; font-family: "Microsoft YaHei UI", "Microsoft YaHei"; font-size: 13px; }
+ QLabel, QCheckBox { background: transparent; }
+ QCheckBox { spacing: 6px; }
+ QCheckBox::indicator, QTreeView::indicator, QTreeWidget::indicator { width:14px; height:14px; border:1px solid $muted; border-radius:3px; background:$surface; image:none; }
+ QCheckBox::indicator:hover, QTreeView::indicator:hover, QTreeWidget::indicator:hover { border-color:$accent; background:$hover; }
+ QCheckBox::indicator:checked, QTreeView::indicator:checked, QTreeWidget::indicator:checked { background:$accent; border-color:$accent; image:url("$tick"); }
+ QCheckBox::indicator:indeterminate, QTreeView::indicator:indeterminate, QTreeWidget::indicator:indeterminate { background:$accent; border-color:$accent; image:url("$dash"); }
+ QCheckBox::indicator:disabled, QTreeView::indicator:disabled, QTreeWidget::indicator:disabled { border-color:$border; background:$alt; }
+
+ QPushButton { background: $button; border: 1px solid $border; border-radius: 6px; padding: 4px 12px; min-height: 18px; }
+ QPushButton:hover { background: $hover; border-color: $accent; }
+ QPushButton:pressed { background: $selection; }
+ QPushButton:focus { border-color: $accent; }
+ QPushButton:disabled { color: $muted; background: $bg; }
+ QLineEdit, QComboBox, QSpinBox { background: $surface; border: 1px solid $border; border-radius: 4px; padding: 3px 6px; min-height: 20px; selection-background-color: $accent; selection-color: $onaccent; }
+ QLineEdit:focus, QComboBox:focus, QSpinBox:focus { border-color: $accent; }
+ QLineEdit:disabled, QComboBox:disabled, QSpinBox:disabled { color: $muted; background: $alt; }
+ QComboBox QAbstractItemView { background: $surface; color: $text; selection-background-color: $selection; selection-color: $text; }
+ QTreeWidget, QTreeView { background: $surface; alternate-background-color: $alt; border: 1px solid $border; border-radius: 5px; selection-background-color: $selection; selection-color: $text; outline: 0; }
+ QTreeWidget::item, QTreeView::item { min-height: 24px; padding: 1px 0; }
+ QTreeWidget::item:selected, QTreeView::item:selected { background: $selection; color: $text; }
+ QHeaderView::section { background: $button; color: $text; border: 0; border-right: 1px solid $border; border-bottom: 1px solid $border; padding: 6px; }
+ QTextEdit { background: $surface; color: $muted; border: 1px solid $border; border-radius: 5px; padding: 4px; }
+ QScrollBar:vertical { background: $bg; width: 12px; margin: 0; }
+ QScrollBar:horizontal { background: $bg; height: 12px; margin: 0; }
+ QScrollBar::handle { background: $border; border-radius: 5px; min-height: 24px; min-width: 24px; }
+ QScrollBar::handle:hover { background: $muted; }
+ QScrollBar::add-line, QScrollBar::sub-line { width: 0; height: 0; }
+ QScrollBar::add-page, QScrollBar::sub-page { background: transparent; }
+ QToolTip { background: $surface; color: $text; border: 1px solid $border; padding: 5px; }
+ ]]
+ local icons=themeIconPaths or {}
+ local ink=p.onaccent=='#ffffff' and 'light' or 'dark'
+ return (css:gsub('%$(%w+)',function(key)
+     if key=='tick' or key=='dash' then return icons[ink..'-'..key] or '' end
+     return assert(p[key],key)
+ end))
+end
+function M.load_theme(file)
+ local ok,id=pcall(function() return M.read_text(file):gsub('[\r\n]+$','') end)
+ if ok then for i,p in ipairs(M.themes) do if p.id==id then return i-1 end end end
+ return 0
+end
+
+local function sameFolder(a,b)
+    if not a or not b then return false end
+    local first,second=identity(a),identity(b)
+    return first and second and first==second or a==b
+end
+function M.media_folders(project)
+    local result={}
+    local function walk(folder,path)
+        result[#result+1]={folder=folder,path=path,folderId=identity(folder)}
+        local children={}
+        for _,child in ipairs(folder:GetSubFolderList() or {}) do children[#children+1]=child end
+        table.sort(children,function(a,b) return a:GetName()<b:GetName() end)
+        for _,child in ipairs(children) do walk(child,path..' / '..child:GetName()) end
+    end
+    local root=assert(project:GetMediaPool():GetRootFolder(),'无法读取媒体池文件夹')
+    walk(root,root:GetName())
+    return result
+end
+function M.copy_target(project,folder)
+    assert(folder,'请选择目标文件夹，未识别源文件夹时请手动选择')
+    for _,entry in ipairs(M.media_folders(project)) do if sameFolder(entry.folder,folder) then return entry end end
+    error('目标文件夹已变更，请重新打开时间线管理')
+end
+function M.copy_plan(source,options)
+    assert(source and source.timeline and source.timelineId~='','请选择一条源时间线')
+    local count=tonumber(options.count)
+    assert(count and count==math.floor(count) and count>=1 and count<=999,'复制数量应为 1 至 999')
+    local target=assert(options.target,'请选择目标文件夹')
+    assert(target.folder and target.path,'请选择有效的目标文件夹')
+    local entries={}
+    for i=1,count do entries[i]=source end
+    local plan=M.rename_plan(entries,{mode=3,sort=3,start=options.start,digits=options.digits,
+        prefix=options.prefix,suffix=options.suffix})
+    for _,entry in ipairs(plan) do entry.targetFolder=target.folder;entry.targetPath=target.path end
+    return plan
+end
+function M.copy_validate(project,plan)
+    assert(#plan>0,'请选择源时间线并设置复制数量')
+    assert(not project:IsRenderingInProgress(),'正在渲染，请等待渲染结束')
+    M.rename_validate(project,plan)
+    local target=M.copy_target(project,plan[1].targetFolder)
+    local source=plan[1].timelineId
+    local names={}
+    for i=1,project:GetTimelineCount() do names[project:GetTimelineByIndex(i):GetName()]=true end
+    for _,entry in ipairs(plan) do
+        assert(entry.timelineId==source,'只能选择一条源时间线')
+        assert(sameFolder(entry.targetFolder,target.folder),'副本目标文件夹不一致，请重新预览')
+        assert(entry.targetPath==target.path,'目标文件夹名称已变更，请重新预览')
+        assert(not names[entry.newName],'名称已存在：'..entry.newName)
+        names[entry.newName]=true
+    end
+end
+local function folderContains(folder,mediaId)
+    for _,item in ipairs(folder:GetClipList() or {}) do if identity(item)==mediaId then return true end end
+    return false
+end
+function M.copy_one(project,entry)
+    M.copy_validate(project,{entry})
+    local pool=project:GetMediaPool()
+    local target=M.copy_target(project,entry.targetFolder)
+    local before={}
+    for i=1,project:GetTimelineCount() do before[identity(project:GetTimelineByIndex(i)) or tostring(i)]=true end
+    assert(project:SetCurrentTimeline(entry.timeline)==true,'无法切换到源时间线')
+    assert(pool:SetCurrentFolder(target.folder)==true,'无法选择目标文件夹')
+    assert(sameFolder(pool:GetCurrentFolder(),target.folder),'目标文件夹切换未生效，未执行复制')
+    local copy=assert(entry.timeline:DuplicateTimeline(entry.newName),'达芬奇未能复制时间线')
+    local id=identity(copy)
+    assert(id and not before[id],'未能确认新副本，已停止后续复制')
+    if copy:GetName()~=entry.newName then
+        assert(copy:SetName(entry.newName)==true,'副本已创建，但命名失败：'..tostring(copy:GetName()))
+    end
+    assert(copy:GetName()==entry.newName,'副本已创建，但名称回读不一致')
+    local found=false
+    for i=1,project:GetTimelineCount() do if identity(project:GetTimelineByIndex(i))==id then found=true; break end end
+    assert(found,'副本已返回，但未能在项目中确认，已停止后续复制')
+    local media=assert(copy:GetMediaPoolItem(),'副本已创建，但无法读取其媒体池条目')
+    local mediaId=assert(identity(media),'副本已创建，但无法确认其媒体池标识')
+    local sourceMedia=assert(entry.timeline:GetMediaPoolItem(),'无法确认源时间线的媒体池标识')
+    assert(identity(sourceMedia) and mediaId~=identity(sourceMedia),'副本标识与原时间线不区分，已停止放置')
+    if not folderContains(target.folder,mediaId) then
+        assert(pool:MoveClips({media},target.folder)==true,'副本已创建，但放入目标文件夹失败：'..entry.targetPath)
+    end
+    assert(folderContains(target.folder,mediaId),'副本已创建，但未能在目标文件夹确认：'..entry.targetPath)
+    assert(entry.timeline:GetName()==entry.oldName,'源时间线名称发生变化，请检查项目')
+    return copy
+end
+
+pcall(ffi.cdef, [[
+void* __stdcall FindWindowW(const wchar_t*,const wchar_t*);
+void* __stdcall LoadImageW(void*,const wchar_t*,unsigned int,int,int,unsigned int);
+intptr_t __stdcall SendMessageW(void*,unsigned int,uintptr_t,intptr_t);
+int __stdcall DestroyIcon(void*);
+int __stdcall IsWindow(void*);
+]])
+local toolboxIcons,toolboxWindows={},{}
+function M.set_toolbox_icon(title,file)
+    local ok,result=pcall(function()
+        local api=ffi.load('user32')
+        local hwnd=api.FindWindowW(nil,wide(title))
+        if hwnd==nil then return false end
+        local icons=toolboxIcons[file]
+        if not icons then
+            local small=api.LoadImageW(nil,wide(file),1,16,16,0x10)
+            local large=api.LoadImageW(nil,wide(file),1,32,32,0x10)
+            if small==nil or large==nil then
+                if small~=nil then api.DestroyIcon(small) end
+                if large~=nil then api.DestroyIcon(large) end
+                return false
+            end
+            icons={small=small,large=large};toolboxIcons[file]=icons
+        end
+        local key=tostring(hwnd)
+        local previous=toolboxWindows[key]
+        local oldSmall=api.SendMessageW(hwnd,0x80,0,ffi.cast('intptr_t',icons.small))
+        local oldLarge=api.SendMessageW(hwnd,0x80,1,ffi.cast('intptr_t',icons.large))
+        if not previous then toolboxWindows[key]={hwnd=hwnd,small=oldSmall,large=oldLarge} end
+        return api.SendMessageW(hwnd,0x7f,0,0)==ffi.cast('intptr_t',icons.small)
+            and api.SendMessageW(hwnd,0x7f,1,0)==ffi.cast('intptr_t',icons.large)
+    end)
+    return ok and result==true
+end
+function M.restore_toolbox_icons()
+    pcall(function()
+        local api=ffi.load('user32')
+        for _,previous in pairs(toolboxWindows) do
+            if api.IsWindow(previous.hwnd)~=0 then
+                api.SendMessageW(previous.hwnd,0x80,0,previous.small)
+                api.SendMessageW(previous.hwnd,0x80,1,previous.large)
+            end
+        end
+        for _,icons in pairs(toolboxIcons) do api.DestroyIcon(icons.small);api.DestroyIcon(icons.large) end
+    end)
+    toolboxIcons={};toolboxWindows={}
+end
+
+pcall(ffi.cdef, [[
+typedef struct {unsigned long low;unsigned long high;} BTE_SYNC_FILETIME;
+typedef struct {unsigned long attributes;BTE_SYNC_FILETIME created;BTE_SYNC_FILETIME accessed;BTE_SYNC_FILETIME written;unsigned long sizeHigh;unsigned long sizeLow;unsigned long reserved0;unsigned long reserved1;wchar_t name[260];wchar_t alternate[14];} BTE_SYNC_FINDDATA;
+void* FindFirstFileW(const wchar_t*,BTE_SYNC_FINDDATA*);
+int FindNextFileW(void*,BTE_SYNC_FINDDATA*);
+int FindClose(void*);
+int WideCharToMultiByte(unsigned int,unsigned long,const wchar_t*,int,char*,int,const char*,int*);
+void GetSystemTimeAsFileTime(BTE_SYNC_FILETIME*);
+]])
+local syncBit=require('bit')
+local syncExtensions={}
+for ext in ('mp4 mov mxf avi mkv webm m4v mts m2ts ts braw r3d ari cine crm mpg mpeg wmv flv wav mp3 aif aiff flac aac m4a ogg wma png jpg jpeg tif tiff bmp tga exr dpx dng psd gif webp srt vtt'):gmatch('%S+') do syncExtensions[ext]=true end
+function M.sync_path(path)
+    path=tostring(path or ''):gsub('/','\\'):gsub('^\\\\%?\\UNC\\','\\\\'):gsub('^\\\\%?\\','')
+    path=path:gsub('\\+$','');if path:match('^%a:$') then path=path..'\\' end
+    assert(path:match('^%a:\\') or path:match('^\\\\[^\\]+\\[^\\]+'),'请选择绝对路径的源文件夹')
+    return path
+end
+function M.sync_key(path) return M.sync_path(path):lower() end
+local function syncUtf8(value)
+    local n=win.WideCharToMultiByte(65001,0,value,-1,nil,0,nil,nil)
+    assert(n>0,'无法读取文件名')
+    local buf=ffi.new('char[?]',n);assert(win.WideCharToMultiByte(65001,0,value,-1,buf,n,nil,nil)>0)
+    return ffi.string(buf,n-1)
+end
+function M.sync_scan(source)
+    source=M.sync_path(source)
+    local exists,isdir=M.exists(source);assert(exists and isdir,'源文件夹不存在或暂不可访问')
+    local handles={}
+    local function closeAll() for key,h in pairs(handles) do win.FindClose(h);handles[key]=nil end end
+    local co=coroutine.create(function()
+        local function walk(path,relative)
+            coroutine.yield({kind='folder',path=path,relative=relative})
+            local data=ffi.new('BTE_SYNC_FINDDATA[1]')
+            local h=win.FindFirstFileW(winpath(join(path,'*')),data)
+            if h==invalid then
+                local code=tonumber(win.GetLastError())
+                if code~=2 and code~=18 then
+                    if relative=='' then error('源文件夹无法读取，错误 '..code) end
+                    coroutine.yield({kind='error',path=path,relative=relative,message='无法读取文件夹，错误 '..code})
+                end
+                return
+            end
+            handles[tostring(h)]=h
+            repeat
+                local name=syncUtf8(data[0].name)
+                if name~='.' and name~='..' then
+                    local item=data[0];local full=join(path,name);local rel=relative=='' and name or join(relative,name)
+                    if syncBit.band(tonumber(item.attributes),0x10)~=0 then
+                        if syncBit.band(tonumber(item.attributes),0x400)==0 then walk(full,rel)
+                        else coroutine.yield({kind='skip',path=full,relative=rel,message='跳过链接文件夹'}) end
+                    elseif syncExtensions[(name:match('%.([^%.]+)$') or ''):lower()] then
+                        local now=ffi.new('BTE_SYNC_FILETIME[1]');win.GetSystemTimeAsFileTime(now)
+                        local age=((tonumber(now[0].high)-tonumber(item.written.high))*4294967296+tonumber(now[0].low)-tonumber(item.written.low))/10000000
+                        local fingerprint=table.concat({tonumber(item.sizeHigh),tonumber(item.sizeLow),tonumber(item.written.high),tonumber(item.written.low)},':')
+                        coroutine.yield({kind='file',path=full,relative=rel,parent=relative,fingerprint=fingerprint,age=age})
+                    else coroutine.yield({kind='skip',path=full,relative=rel,message='不支持的文件类型'}) end
+                end
+                local more=win.FindNextFileW(h,data)
+                if more==0 then
+                    local code=tonumber(win.GetLastError())
+                    if code~=18 then
+                        if relative=='' then error('源文件夹读取中断，错误 '..code) end
+                        coroutine.yield({kind='error',path=path,relative=relative,message='读取中断，错误 '..code})
+                    end
+                    break
+                end
+            until false
+            win.FindClose(h);handles[tostring(h)]=nil
+        end
+        walk(source,'')
+    end)
+    return co,closeAll
+end
+local function syncHex(value) return (tostring(value):gsub('.',function(c) return string.format('%02x',c:byte()) end)) end
+local function syncUnhex(value)
+    assert(#value%2==0 and not value:find('[^%da-f]'),'同步记录格式无效')
+    return (value:gsub('..',function(pair) return string.char(tonumber(pair,16)) end))
+end
+function M.sync_save(file,binding,records)
+    local lines={'XIAOLU_SYNC_1\t'..syncHex(binding)}
+    for path,record in pairs(records) do
+        lines[#lines+1]=table.concat({syncHex(path),syncHex(record.fingerprint or ''),syncHex(record.clipId or '')},'\t')
+    end
+    M.save_render_directory(file,table.concat(lines,'\n'))
+end
+function M.sync_load(file,binding)
+    local ok,result=pcall(function()
+        local data=M.read_text(file);local header,body=data:match('^([^\n]+)\n?(.*)$')
+        assert(header=='XIAOLU_SYNC_1\t'..syncHex(binding),'同步绑定不匹配')
+        local result={}
+        for line in body:gmatch('[^\n]+') do
+            local path,fingerprint,id=line:match('^([^\t]*)\t([^\t]*)\t([^\t]*)$')
+            assert(path and fingerprint and id,'同步记录不完整')
+            result[syncUnhex(path)]={fingerprint=syncUnhex(fingerprint),clipId=syncUnhex(id)}
+        end
+        return result
+    end)
+    return ok and result or {}
+end
+function M.sync_storage(binding)
+    local directory=join(join(assert(os.getenv('USERPROFILE')),'Documents'),'DaVinciBatchUi')
+    if not M.exists(directory) then assert(win.CreateDirectoryW(winpath(directory),nil)~=0,'无法创建同步配置目录') end
+    local hash=0;for i=1,#binding do hash=(hash*131+binding:byte(i))%2147483647 end
+    return join(directory,'folder-sync-'..string.format('%08x',hash)..'.txt')
+end
+function M.sync_lock(file)
+    local h=win.CreateFileW(winpath(file..'.lock'),0xc0000000,0,nil,4,0x80,nil)
+    assert(h~=invalid,'该同步任务已在其他工具窗口运行，或同步记录目录不可写')
+    return h
+end
+function M.sync_unlock(handle) if handle then win.CloseHandle(handle) end end
+function M.sync_child(pool,parent,name)
+    local found
+    for _,child in ipairs(parent:GetSubFolderList() or {}) do
+        if child:GetName()==name then assert(not found,'媒体池存在同名文件夹：'..name);found=child end
+    end
+    if found then return found,false end
+    local created=assert(pool:AddSubFolder(parent,name),'无法创建媒体池文件夹：'..name)
+    assert(created:GetName()==name,'新建文件夹名称不一致')
+    local verified=false
+    for _,child in ipairs(parent:GetSubFolderList() or {}) do if sameFolder(created,child) then verified=true;break end end
+    assert(verified,'未能确认新建文件夹：'..name)
+    return created,true
+end
+function M.sync_ready(node,observed)
+    local key=M.sync_key(node.path);local old=observed[key];local now=os.time()
+    if not old or old.fingerprint~=node.fingerprint then old={fingerprint=node.fingerprint,since=now};observed[key]=old end
+    if (node.age or 0)<3 and now-old.since<3 then return false end
+    local h=win.CreateFileW(winpath(node.path),0x80000000,5,nil,3,0x80,nil)
+    if h==invalid then return false end
+    win.CloseHandle(h);return true
+end
+local function syncClipPath(clip)
+    local ok,path=pcall(function() return clip:GetClipProperty('File Path') end)
+    if not ok or type(path)~='string' or path=='' then return nil end
+    local valid,key=pcall(M.sync_key,path);return valid and key or nil
+end
+function M.sync_file(pool,folder,node,records,observed,failed,retry,indexes)
+    local key=M.sync_key(node.path);local record=records[key]
+    local folderKey=identity(folder) or tostring(folder)
+    local index=indexes and indexes[folderKey]
+    if not index then
+        index={byId={},byPath={},paths={}}
+        for _,clip in ipairs(folder:GetClipList() or {}) do
+            local id=identity(clip);local path=syncClipPath(clip)
+            if id then index.byId[id]=clip;index.paths[id]=path end
+            if path then index.byPath[path]=clip end
+        end
+        if indexes then indexes[folderKey]=index end
+    end
+    local existing=record and index.byId[record.clipId]
+    local actual=record and index.paths[record.clipId]
+    if actual and actual~=key and not actual:find('%[') then existing=nil end
+    existing=existing or index.byPath[key]
+    if existing then
+        local id=identity(existing) or ''
+        if record and record.fingerprint~=node.fingerprint then return 'updated','文件已修改' end
+        records[key]={fingerprint=node.fingerprint,clipId=id};failed[key]=nil
+        return 'existing','已同步'
+    end
+    if not retry and failed[key]==node.fingerprint then return 'failed','导入失败，点击立即同步重试' end
+    if not M.sync_ready(node,observed) then return 'waiting','等待文件写入完成' end
+    local original=assert(pool:GetCurrentFolder(),'无法读取媒体池当前位置')
+    local ok,message=pcall(function()
+        assert(pool:SetCurrentFolder(folder)==true and sameFolder(pool:GetCurrentFolder(),folder),'无法切换到同步文件夹')
+        local clips=pool:ImportMedia({node.path});assert(type(clips)=='table' and next(clips),'格式不支持或导入失败')
+        local present={};for _,clip in ipairs(folder:GetClipList() or {}) do local id=identity(clip);if id then present[id]=true end end
+        local verified
+        for _,clip in pairs(clips) do
+            local id=identity(clip);local path=syncClipPath(clip)
+            if id and present[id] and (not path or path==key or path:find('%[')) then verified=id;break end
+        end
+        assert(verified,'未能在目标文件夹确认素材，未移动现有素材')
+        records[key]={fingerprint=node.fingerprint,clipId=verified};failed[key]=nil
+        for _,clip in pairs(clips) do if identity(clip)==verified then index.byId[verified]=clip;index.byPath[key]=clip;index.paths[verified]=key;break end end
+    end)
+    local restoreOk,restored=pcall(function() return pool:SetCurrentFolder(original)==true and sameFolder(pool:GetCurrentFolder(),original) end)
+    assert(restoreOk and restored,'无法恢复媒体池位置，自动同步已暂停')
+    if not ok then failed[key]=node.fingerprint;return 'failed',tostring(message):gsub('^.-:%d+: ','') end
+    return 'imported','已导入'
+end
+
+return M

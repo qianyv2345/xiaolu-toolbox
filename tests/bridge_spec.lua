@@ -1,0 +1,91 @@
+local M=dofile('src/connectors/resolve/core.lua');TEST_CORE=M
+local decode=dofile('src/connectors/resolve/json.lua')
+assert(decode('{"名字":"\\u5c0f\\u9e7f\\ud83e\\udd8c","数组":[false,true,1]}')['名字']=='小鹿🦌')
+assert(not pcall(decode,'{"x":function()end}'));assert(not pcall(decode,'{"x":"\\ud800"}'))
+local root=assert(os.getenv('SYNC_TEST_ROOT'));local source=root..'\\SyncInput'
+local serial=0;local function uid() serial=serial+1;return 'test-'..serial end
+local function folder(name)
+    return {name=name,id=uid(),clips={},children={},GetUniqueId=function(self) return self.id end,GetName=function(self) return self.name end,GetClipList=function(self) return self.clips end,GetSubFolderList=function(self) return self.children end}
+end
+local active,imports,wrongImports=nil,0,0
+local function makeProject(name,id)
+    local p={name=name,id=id,root=folder('Master'),timelines={},jobs={}}
+    local pool={current=p.root,GetRootFolder=function() return p.root end,GetCurrentFolder=function(self) return self.current end,SetCurrentFolder=function(self,value) assert(active==p);self.current=value;return true end}
+    pool.AddSubFolder=function(_,parent,name) assert(active==p);local f=folder(name);parent.children[#parent.children+1]=f;return f end
+    pool.ImportMedia=function(self,paths)
+        if active~=p then wrongImports=wrongImports+1;error('wrong project') end
+        imports=imports+1;local c={id=uid(),GetUniqueId=function(self) return self.id end,GetClipProperty=function() return paths[1] end};self.current.clips[#self.current.clips+1]=c;return {c}
+    end
+    p.GetUniqueId=function() return p.id end;p.GetName=function() return p.name end;p.GetMediaPool=function() return pool end
+    p.GetTimelineCount=function() return #p.timelines end;p.GetTimelineByIndex=function(_,i) return p.timelines[i] end
+    p.GetCurrentTimeline=function() return p.current end;p.SetCurrentTimeline=function(_,t) assert(active==p);p.current=t;return true end
+    p.IsRenderingInProgress=function() return false end;p.GetRenderPresetList=function() return {'成片','无字幕'} end
+    p.LoadRenderPreset=function() assert(active==p);return true end;p.SetRenderSettings=function(_,settings) assert(active==p);assert(settings.CustomName and not settings.CustomName:find('Master',1,true));return true end
+    p.AddRenderJob=function() local id=uid();p.jobs[#p.jobs+1]={JobId=id};return id end;p.GetRenderJobList=function() return p.jobs end;p.StartRendering=function() error('never start rendering') end
+    p.timeline=function(name,target)
+        local t={name=name,id=uid(),counts={video=2,audio=2,subtitle=1},states={}}
+        local media={id=uid(),GetUniqueId=function(self) return self.id end};(target or p.root).clips[#(target or p.root).clips+1]=media
+        t.GetMediaPoolItem=function() return media end;t.GetName=function() return t.name end;t.GetUniqueId=function() return t.id end
+        t.SetName=function(_,name) assert(active==p);t.name=name;return true end;t.GetTrackCount=function(_,kind) return t.counts[kind] end
+        t.GetIsTrackEnabled=function(_,kind,index) return t.states[kind..index]~=false end;t.SetTrackEnable=function(_,kind,index,on) assert(active==p and p.current==t);t.states[kind..index]=on;return true end
+        t.AddTrack=function(_,kind,options) assert(active==p and p.current==t);t.counts[kind]=t.counts[kind]+1;return true end
+        t.DuplicateTimeline=function(_,name) assert(active==p);return p.timeline(name,pool.current) end
+        t.GetSetting=function() return '25' end;t.GetStartFrame=function() return 0 end;t.GetItemListInTrack=function() return {{GetName=function() return '原文对白' end,GetStart=function() return 0 end,GetEnd=function() return 50 end}} end
+        p.timelines[#p.timelines+1]=t;p.current=p.current or t;return t
+    end
+    return p
+end
+local a=makeProject('同名项目','a-'..root);local b=makeProject('同名项目','b-'..root);active=a
+local t1=a.timeline('0000');local t2=a.timeline('10');b.timeline('另一个项目')
+local resolve={GetProjectManager=function() return {GetCurrentProject=function() return active end} end};bmd={scriptapp=function() return resolve end}
+local checks,responses=0,{}
+local originalPrint=print
+print=function(text)
+    if text:sub(1,7)=='XIAOLU:' then local message=decode(text:sub(8));if message.type=='response' then responses[message.id]=message end end
+end
+local function check(condition,message) checks=checks+1;assert(condition,message) end
+local requests={};local previous=nil
+local function request(action,args,after,id)
+    local value={id=tostring(#requests+1),action=action,projectId=id or a.id,args=args or {}};requests[#requests+1]={request=value,after=after}
+end
+local ids={'unique:'..t1.id,'unique:'..t2.id}
+request('snapshot',{},function(r) check(r.ok and #r.data.timelines==2,'snapshot') end)
+request('rename',{ids=ids,oldNames={'0000','10'},newNames={'293','294'},options={mode=3,sort=3,start=293,digits=0,prefix='',suffix=''}},function(r) check(r.ok and t1.name=='293' and t2.name=='294','rename') end)
+request('copy',{ids={ids[1]},targetId='unique:'..a.root.id,options={count=2,start=300,digits=0,prefix='',suffix=''}},function(r) check(r.ok and #a.timelines==4 and t1.name=='293','duplicate keeps original') end)
+request('track_set',{ids=ids,kind='video',indices='1-2',enabled=false},function(r) check(r.ok and t1.states.video1==false and t2.states.video2==false,'track toggle') end)
+request('track_add',{ids=ids,kind='video',count=2,audioType='stereo',placement=1,anchor=1},function(r) check(r.ok and t1.counts.video==4 and t2.counts.video==4,'track insertion') end)
+request('render',{ids=ids,configs={{preset='成片',target=root},{preset='无字幕',target=root}}},function(r) check(r.ok and #a.jobs==4 and r.data.failed==0,'render configs') end)
+local realWorker=M.start_worker
+M.start_worker=function(plans,options,job) check(#plans==2 and plans[1].outputName=='293','export plans');assert(M.write_new(job..'\\finished.txt','done')) end
+request('export',{ids=ids,options={drt=false,srt=true,media=false,srtDir=root,track=1,keepBlank=false}},function(r) check(r.ok and M.exists(root..'\\293.srt'),'real SRT export') end)
+request('sync_start',{source=source,targetId='unique:'..a.root.id,interval=2},function(r) check(r.ok,'sync starts') end)
+for i=1,4 do request('tick',{},function(r) check(r.ok,'sync tick') end) end
+request('tick',{},function(r) check(imports==3 and wrongImports==0,'recursive Unicode sync');active=b end)
+request('tick',{},function(r) check(r.ok and r.data.paused==1 and r.data.projectId==b.id,'same-name project pauses') end)
+request('rename',{ids=ids,options={mode=3,sort=3,start=500,digits=0,prefix='',suffix=''}},function(r) check(not r.ok and t1.name=='293','cross-project mutation guard');active=a end)
+request('tick',{},function(r) check(r.ok and r.data.sync.state=='running' and imports==3,'return resumes without duplicates') end)
+request('sync_stop',{},function(r) check(r.ok and r.data.sync.state=='stopped','manual stop');active=b end)
+request('tick',{},function(r) active=a end)
+request('tick',{},function(r) check(r.ok and r.data.sync.state=='stopped','manual stop is not resurrected');active=nil end)
+request('tick',{},function(r) check(r.ok and r.data.projectId=='','missing project');active=a end)
+request('tick',{},function(r) check(r.ok and r.data.sync.state=='stopped','reopen stopped project') end)
+request('sync_now',{source=source,targetId='unique:'..a.root.id,interval=2},function(r) check(r.ok,'one-off sync') end)
+request('sync_stop',{},function(r) check(r.ok,'one-off stop') end)
+request('tick',{},function(r) check(r.ok and r.data.sync.state=='stopped','one-off stop is not resurrected') end)
+request('exit',{},function(r) check(r.ok,'graceful exit') end)
+local index=0;local oldLines=io.lines
+io.lines=function()
+    return function()
+        if previous and previous.after then previous.after(assert(responses[previous.request.id],'missing response')) end
+        index=index+1;previous=requests[index]
+        return previous and M.json(previous.request) or nil
+    end
+end
+local read=function(path)
+    if path:match('core.lua$') then return 'return TEST_CORE' end
+    return M.read_text(path)
+end
+assert(loadfile('src/connectors/resolve/bridge.lua'))(read)
+if previous and previous.after then previous.after(assert(responses[previous.request.id])) end
+io.lines=oldLines;print=originalPrint
+print('PASS '..checks..' bridge checks: JSON, project guards, rename, copy, tracks, render, SRT, recursive sync, pause/resume and stop')

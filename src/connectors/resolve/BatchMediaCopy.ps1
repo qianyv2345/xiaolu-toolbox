@@ -1,0 +1,221 @@
+﻿param([Parameter(Mandatory=$true)][string]$Manifest, [switch]$NoNotify)
+$ErrorActionPreference = 'Stop'
+$utf8 = New-Object System.Text.UTF8Encoding($true)
+$jobDir = Split-Path -LiteralPath $Manifest
+$statusPath = Join-Path $jobDir '进度.txt'
+$resultPath = Join-Path $jobDir '结果.json'
+$reportPath = Join-Path $jobDir '导出报告.txt'
+$reports = New-Object System.Collections.Generic.List[object]
+$lines = New-Object System.Collections.Generic.List[string]
+$fatal = $null
+$progressWarning = $null
+$progressSequence = 0
+$resultSequence = 0
+$runToken = [Guid]::NewGuid().ToString('N')
+# Every published file is new and immutable. Never replace an occupied report.
+function Save-Text([string]$Path,[string]$Text) {
+    $temporary = $Path + '.' + [Guid]::NewGuid().ToString('N') + '.tmp'
+    try {
+        [IO.File]::WriteAllText($temporary,$Text,$utf8)
+        for ($attempt = 0; $attempt -lt 20; $attempt++) {
+            try { [IO.File]::Move($temporary,$Path); return }
+            catch {
+                $exception = $_.Exception
+                while ($exception.InnerException) { $exception = $exception.InnerException }
+                $code = $exception.HResult -band 0xffff
+                if ($code -notin @(32,33) -or $attempt -eq 19) { throw }
+                Start-Sleep -Milliseconds 100
+            }
+        }
+    } finally {
+        if ([IO.File]::Exists($temporary)) { [IO.File]::Delete($temporary) }
+    }
+}
+function Save-Progress([string]$Text) {
+    try {
+        do {
+            $next = $script:progressSequence + 1
+            $candidate = Join-Path $jobDir ('progress_{0:D8}.txt' -f $next)
+            if ([IO.File]::Exists($candidate)) { $script:progressSequence = $next }
+        } while ([IO.File]::Exists($candidate))
+        Save-Text $candidate $Text
+        $script:progressSequence = $next
+    } catch { $script:progressWarning = $_.Exception.Message }
+}
+function Save-Result([string]$Text) {
+    do {
+        $next = $script:resultSequence + 1
+        $candidate = Join-Path $jobDir ('results_{0:D8}.json' -f $next)
+        if ([IO.File]::Exists($candidate)) { $script:resultSequence = $next }
+    } while ([IO.File]::Exists($candidate))
+    Save-Text $candidate $Text
+    $script:resultSequence = $next
+}
+function Safe-Name([string]$Name) {
+    $nameValue = [regex]::Replace($Name,'[\x00-\x1f<>:"/\\|?*]','_').TrimEnd(' ','.')
+    if (-not $nameValue) { $nameValue = '未命名时间线' }
+    if ($nameValue -match '^(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\.|$)') { $nameValue = '_' + $nameValue }
+    return $nameValue
+}
+function New-UniqueFolder([string]$Root,[string]$Name) {
+    $safeName = Safe-Name $Name
+    for ($number = 1; $number -le 10000; $number++) {
+        $suffix = if ($number -eq 1) { '' } else { '__' + $number }
+        $candidate = Join-Path $Root ($safeName + $suffix)
+        if ([BatchMedia.Native]::CreateDirectory($candidate,[IntPtr]::Zero)) { return $candidate }
+        $code = [Runtime.InteropServices.Marshal]::GetLastWin32Error()
+        if ($code -ne 183) { throw "创建文件夹失败：$candidate（Windows $code）" }
+    }
+    throw '同名文件夹数量过多'
+}
+function Copy-Source([string]$Source,[string]$Folder) {
+    if (-not [IO.Path]::IsPathRooted($Source)) { throw "源路径不是绝对路径：$Source" }
+    $sourceStream = $null
+    $targetStream = $null
+    $createdPath = $null
+    try {
+        # Hold a read lock during copying; never modify or relink the original.
+        $sourceStream = [IO.File]::Open($Source,[IO.FileMode]::Open,[IO.FileAccess]::Read,[IO.FileShare]::Read)
+        $filename = Safe-Name ([IO.Path]::GetFileName($Source))
+        $stem = [IO.Path]::GetFileNameWithoutExtension($filename)
+        $ext = [IO.Path]::GetExtension($filename)
+        for ($number = 1; $number -le 10000; $number++) {
+            $suffix = if ($number -eq 1) { '' } else { '__' + $number }
+            $destination = Join-Path $Folder ($stem + $suffix + $ext)
+            try {
+                $targetStream = [IO.File]::Open($destination,[IO.FileMode]::CreateNew,[IO.FileAccess]::Write,[IO.FileShare]::None)
+                $createdPath = $destination
+                break
+            } catch [IO.IOException] {
+                if ([IO.File]::Exists($destination) -or [IO.Directory]::Exists($destination)) { continue }
+                throw
+            }
+        }
+        if (-not $targetStream) { throw '同名素材数量过多' }
+        $sourceStream.CopyTo($targetStream,1048576)
+        $targetStream.Flush($true)
+        if ($sourceStream.Length -ne $targetStream.Length) { throw '复制后的文件大小校验失败' }
+        $size = $sourceStream.Length
+        $targetStream.Dispose(); $targetStream = $null
+        return @{destination=$destination; bytes=$size}
+    } catch {
+        if ($targetStream) { $targetStream.Dispose(); $targetStream = $null }
+        if ($createdPath) { [IO.File]::Delete($createdPath) }
+        throw
+    } finally {
+        if ($targetStream) { $targetStream.Dispose() }
+        if ($sourceStream) { $sourceStream.Dispose() }
+    }
+}
+try {
+    Save-Progress '正在读取素材清单…'
+    Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+namespace BatchMedia {
+    public static class Native {
+        [DllImport("kernel32.dll", EntryPoint="CreateDirectoryW", CharSet=CharSet.Unicode, SetLastError=true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        public static extern bool CreateDirectory(string path, IntPtr attributes);
+    }
+}
+'@
+    $plan = [IO.File]::ReadAllText($Manifest,[Text.Encoding]::UTF8) | ConvertFrom-Json
+    $copyMedia = $plan.schema -ne 3 -or $plan.copyMedia
+    if ($copyMedia -and -not [IO.Directory]::Exists($plan.output)) { throw '素材输出文件夹不存在' }
+    $timelineNumber = 0
+    foreach ($timeline in $plan.timelines) {
+        $timelineNumber++
+        $entry = [ordered]@{timeline=$timeline.name; sourceFolder=$timeline.sourceFolder; timelineIndex=$timeline.timelineIndex;
+            timelineId=$timeline.timelineId; outputName=$timeline.outputName; folder=''; copied=0; duplicates=0; failed=0;
+            needsCheck=@($timeline.issues).Count; files=@(); issues=@($timeline.issues); exports=$timeline.exports;
+            mediaSelected=$copyMedia; error=''; complete=$false}
+        $fileResults = New-Object System.Collections.Generic.List[object]
+        try {
+            $folder = ''
+            if ($copyMedia) {
+                if ($plan.schema -eq 3) {
+                    if (-not $timeline.folder) { throw '该时间线未能创建素材目标目录，请查看时间线/字幕结果' }
+                    $folder = [IO.Path]::GetFullPath($timeline.folder)
+                    $root = [IO.Path]::GetFullPath($plan.output).TrimEnd('\','/')
+                    $parent = [IO.Path]::GetDirectoryName($folder).TrimEnd('\','/')
+                    if (-not [string]::Equals($root,$parent,[StringComparison]::OrdinalIgnoreCase)) { throw '素材目录不在所选输出目录内' }
+                    if (-not [IO.Directory]::Exists($folder)) { throw '预先创建的素材目录已不存在' }
+                } else { $folder = New-UniqueFolder $plan.output $timeline.name }
+                $entry.folder = $folder
+            }
+            $seen = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
+            $fileNumber = 0
+            $copyFiles = if ($copyMedia) { @($timeline.files) } else { @() }
+            foreach ($file in $copyFiles) {
+                $fileNumber++
+                Save-Progress ("正在复制时间线 $timelineNumber / $(@($plan.timelines).Count)：$($timeline.name)`r`n素材 $fileNumber / $(@($timeline.files).Count)：$($file.source)")
+                $record = [ordered]@{source=$file.source; clip=$file.clip; track=$file.track; destination=''; status=''; bytes=0; error=''}
+                try {
+                    if (-not [IO.Path]::IsPathRooted($file.source)) { throw '源文件路径不是绝对路径' }
+                    $fullSource = [IO.Path]::GetFullPath($file.source)
+                    if (-not $seen.Add($fullSource)) {
+                        $entry.duplicates++; $record.status='重复引用，仅复制一份'
+                    } else {
+                        $copied = Copy-Source $fullSource $folder
+                        $record.destination=$copied.destination; $record.bytes=$copied.bytes; $record.status='已复制（大小校验通过）'
+                        $entry.copied++
+                    }
+                } catch { $record.status='失败'; $record.error=$_.Exception.Message; $entry.failed++ }
+                $fileResults.Add([pscustomobject]$record)
+            }
+            $exportFailures = @($timeline.exports.PSObject.Properties | Where-Object { $_.Value.status -eq 'failed' }).Count
+            $entry.complete = ($entry.failed -eq 0 -and $entry.needsCheck -eq 0 -and $exportFailures -eq 0)
+        } catch { $entry.error=$_.Exception.Message; $entry.failed++ }
+        $entry.files = @($fileResults.ToArray())
+        $reports.Add([pscustomobject]$entry)
+        Save-Result (ConvertTo-Json -InputObject @($reports.ToArray()) -Depth 12)
+    }
+} catch { $fatal=$_.Exception.Message }
+$lines.Add('批量导出时间线 DRT、字幕 SRT、已用素材。空白字幕按选择模式保留或去除，有效字幕时间保持。')
+$lines.Add('素材复制完整源文件；未裁切、未转码、未重新链接。DRT 保留原工程素材引用，异地导入后可能需要手动重新链接。')
+$lines.Add('复制范围为视频/音频轨直接引用的源文件，包含禁用轨/片段。非完整项目归档，不含 Fusion 外部依赖、代理、缓存、字体或特效资源。')
+$lines.Add('')
+foreach ($entry in $reports) {
+    $state = if ($entry.complete) { '所选项目处理完成，详见逐项结果' } else { '未完整导出，请检查' }
+    $lines.Add("[$state] $($entry.timeline)")
+    $lines.Add("来源：$($entry.sourceFolder)；时间线编号：$($entry.timelineIndex)；导出名称：$($entry.outputName)")
+    foreach ($property in $entry.exports.PSObject.Properties) {
+        $value=$property.Value
+        if ($value.mode) { $lines.Add('字幕模式：' + $value.mode) }
+        if (-not $value.status) { continue }
+        $lines.Add("$($property.Name.ToUpper()) [$($value.status)]：$($value.message)")
+        if ($value.path) { $lines.Add('  文件：' + $value.path) }
+    }
+    if ($entry.mediaSelected) {
+        $lines.Add("素材目录：$($entry.folder)")
+        $lines.Add("复制 $($entry.copied) 个文件；重复引用 $($entry.duplicates)；失败 $($entry.failed)；待检查 $($entry.needsCheck)。")
+    }
+    if ($entry.error) { $lines.Add('错误：' + $entry.error) }
+    foreach ($issue in $entry.issues) { $lines.Add("待检查：$($issue.clip) [$($issue.track)] — $($issue.reason)") }
+    foreach ($file in $entry.files) {
+        $lines.Add("$($file.status)：$($file.source) → $($file.destination)")
+        if ($file.error) { $lines.Add('  原因：' + $file.error) }
+    }
+    $lines.Add('')
+}
+if ($fatal) { $lines.Add('任务错误：' + $fatal) }
+$incomplete = @($reports | Where-Object { -not $_.complete }).Count
+$summary = if ($fatal) { '导出遇到错误' } elseif ($incomplete) { "处理结束，$incomplete 条时间线未完整导出，请查看报告" } else { "已处理 $($reports.Count) 条时间线，导出/跳过结果见报告" }
+try {
+    $resultPath = Join-Path $jobDir ('结果_最终_' + $runToken + '.json')
+    Save-Text $resultPath (ConvertTo-Json -InputObject @($reports.ToArray()) -Depth 12)
+    $reportPath = Join-Path $jobDir ('导出报告_' + $runToken + '.txt')
+    if ($progressWarning) { $lines.Add('进度显示警告（不影响已记录结果）：' + $progressWarning) }
+    $lines.Add('最终结果清单：' + $resultPath)
+    Save-Text $reportPath ($lines -join "`r`n")
+    Save-Progress ($summary + "`r`n详细结果：" + $reportPath)
+    $finished = Join-Path $jobDir 'finished.txt'
+    if (-not [IO.File]::Exists($finished)) { Save-Text $finished $summary }
+} catch { $summary += '；报告写入失败：' + $_.Exception.Message; $fatal=$_.Exception.Message }
+if ($fatal) { $summary += "`r`n原因：" + $fatal }
+if (-not $NoNotify) {
+    Add-Type -AssemblyName System.Windows.Forms
+    [void][Windows.Forms.MessageBox]::Show(($summary + "`r`n`r`n报告：" + $reportPath),'小鹿的妙妙工具箱')
+}
+if ($fatal -or $incomplete) { exit 1 }

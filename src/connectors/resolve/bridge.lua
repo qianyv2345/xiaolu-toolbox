@@ -1,0 +1,201 @@
+io.stdout:setvbuf('no')
+local XIAOLU_READ=...
+local dir=assert(os.getenv('XIAOLU_PAYLOAD'))
+BATCH_SRT_TEST=true
+local M=assert(loadstring(XIAOLU_READ(dir..'\\core.lua'),'@'..dir..'\\core.lua'))()
+local decode=assert(loadstring(XIAOLU_READ(dir..'\\json.lua'),'@json.lua'))()
+local sessions,activeId,resolve={},false,nil
+local exportJob=nil
+local function clean(e) return tostring(e):gsub('^.-:%d+: ','') end
+local function emit(value) print('XIAOLU:'..M.json(value)) end
+local function identity(obj)
+    if not obj then return '' end
+    local ok,value=pcall(function() return obj:GetUniqueId() end)
+    return ok and type(value)=='string' and 'unique:'..value or ''
+end
+local function project()
+    if not resolve then resolve=bmd.scriptapp('Resolve') end
+    return resolve and resolve:GetProjectManager():GetCurrentProject() or nil
+end
+local function guard(id)
+    local p=project();assert(p and p:GetUniqueId()==id,'项目已切换，操作已停止，请刷新列表')
+    return p
+end
+local function progress(req,index,total,message,entry)
+    emit({type='progress',id=req.id,data={index=index,total=total,message=message,timelineId=entry and entry.timelineId or ''}})
+end
+local function folder_by_id(p,id)
+    for _,item in ipairs(M.media_folders(p)) do if item.folderId==id then return item end end
+    error('目标文件夹不存在，请重新选择')
+end
+local function chosen(p,ids)
+    local map={};for _,entry in ipairs(M.catalog(p)) do map[entry.timelineId]=entry end
+    local list,seen={},{}
+    for _,id in ipairs(ids or {}) do assert(map[id],'时间线已变更，请刷新');assert(not seen[id],'时间线重复');list[#list+1]=map[id];seen[id]=true end
+    assert(#list>0,'请至少勾选一条时间线');return list
+end
+local function save_session(s)
+    if s.file then M.sync_save(s.file,s.binding,s.records) end
+end
+local function pause(s,message)
+    s.next=0
+    if not s.desired then s.once=false end
+    if s.scanClose then s.scanClose();s.scanClose=nil;s.scan=nil end
+    local ok,err=pcall(save_session,s)
+    if s.lock then M.sync_unlock(s.lock);s.lock=nil end
+    s.state=s.desired and 'paused' or 'stopped';s.message=ok and message or ('同步记录保存失败：'..clean(err))
+    if not ok then s.desired=false;s.state='error' end
+end
+local function sync_status(s)
+    if not s then return {state='stopped',message='未启动',source='',targetId='',interval=5,rows={}} end
+    return {state=s.state,message=s.message,source=s.source,targetId=s.targetId,interval=s.interval,rows=s.rows or {},counts=s.counts or {}}
+end
+local function sync_step(p,s,immediate)
+    guard(s.projectId)
+    if exportJob and not M.exists(exportJob..'\\完成标记.txt') and not M.exists(exportJob..'\\finished.txt') then s.message='等待导出任务完成';return end
+    if p:IsRenderingInProgress() then s.message='达芬奇正在渲染，等待下一次检查';return end
+    local now=os.time()
+    if not s.scan then
+        if not immediate and s.next and now<s.next then return end
+        s.target=folder_by_id(p,s.targetId)
+        if not s.lock then s.lock=M.sync_lock(s.file) end
+        s.scan,s.scanClose=M.sync_scan(s.source)
+        s.bins={};s.seen={};s.indexes={};s.rows={};s.counts={imported=0,existing=0,updated=0,waiting=0,failed=0,removed=0}
+    end
+    s.state='running';s.message='正在检查文件夹'
+    for step=1,12 do
+        guard(s.projectId)
+        local ok,node=coroutine.resume(s.scan);assert(ok,node)
+        if coroutine.status(s.scan)=='dead' then
+            for path in pairs(s.records) do if not s.seen[path] and not M.exists(path) then s.counts.removed=s.counts.removed+1 end end
+            s.scanClose();s.scanClose=nil;s.scan=nil;s.retry=false;save_session(s);s.next=now+s.interval
+            s.message='本轮完成：新增 '..s.counts.imported..'，已有 '..s.counts.existing..'，修改 '..s.counts.updated..'，等待 '..s.counts.waiting..'，失败 '..s.counts.failed..'，源文件移除 '..s.counts.removed
+            return
+        end
+        local targetPath=s.target.path..' / '..s.rootName
+        if node.kind=='folder' then
+            local parent,name
+            if node.relative=='' then parent=s.target.folder;name=s.rootName
+            else parent=assert(s.bins[node.relative:match('^(.*)\\[^\\]+$') or '']);name=node.relative:match('([^\\]+)$') end
+            local bin,created=M.sync_child(p:GetMediaPool(),parent,name);s.bins[node.relative]=bin
+            if #s.rows<2000 then s.rows[#s.rows+1]={kind='文件夹',path=node.relative=='' and s.rootName or node.relative,target=targetPath,status=created and '已新建' or '已存在'} end
+        elseif node.kind=='file' then
+            s.seen[M.sync_key(node.path)]=true
+            local kind,message=M.sync_file(p:GetMediaPool(),assert(s.bins[node.parent]),node,s.records,s.observed,s.failed,immediate or s.retry,s.indexes)
+            s.counts[kind]=s.counts[kind]+1
+            if #s.rows<2000 then s.rows[#s.rows+1]={kind='素材',path=node.relative,target=targetPath,status=message} end
+        elseif node.kind=='error' then s.counts.failed=s.counts.failed+1 end
+    end
+    s.message='正在同步：新增 '..s.counts.imported..'，已有 '..s.counts.existing..'，等待 '..s.counts.waiting
+end
+local function tick()
+    local p=project();local id=p and p:GetUniqueId() or false
+    if id~=activeId then
+        if activeId and sessions[activeId] then pause(sessions[activeId],'项目已切换，返回后自动恢复') end
+        activeId=id
+    end
+    local s=id and sessions[id] or nil
+    if s and (s.desired or s.once) then
+        local ok,err=pcall(sync_step,p,s,false)
+        if ok and s.once and not s.scan then s.once=false;pause(s,s.message) end
+        if not ok then
+            local current=project()
+            if not current or current:GetUniqueId()~=id then pause(s,'项目已切换，返回后自动恢复')
+            else s.desired=false;pause(s,clean(err));s.state='error' end
+        end
+    end
+    local status={connected=resolve~=nil,projectId=id or '',projectName=p and p:GetName() or '',sync=sync_status(s),paused=0,exportJob=exportJob or '',exportProgress=''}
+    for _,session in pairs(sessions) do if session.desired and session.projectId~=id then status.paused=status.paused+1 end end
+    if exportJob then local ok,text=pcall(M.read_progress,exportJob);if ok then status.exportProgress=text end end
+    return status
+end
+local function snapshot()
+    local state=tick();local p=project();state.timelines={};state.folders={};state.presets={}
+    if not p then return state end
+    for _,entry in ipairs(M.catalog(p)) do
+        state.timelines[#state.timelines+1]={id=entry.timelineId,index=entry.index,name=entry.name,folder=entry.sourceFolder,outputName=entry.outputName,tracks=entry.timeline:GetTrackCount('subtitle') or 0}
+    end
+    for _,entry in ipairs(M.media_folders(p)) do state.folders[#state.folders+1]={id=entry.folderId or '',path=entry.path} end
+    state.presets=M.render_presets(p);return state
+end
+local function execute(req)
+    local a=req.args or {};local action=req.action
+    if action=='tick' then return tick() end
+    if action=='snapshot' then return snapshot() end
+    if action=='exit' then for _,s in pairs(sessions) do s.desired=false;pause(s,'已停止') end;return {message='已退出'} end
+    local p=guard(req.projectId)
+    if action=='sync_stop' then local s=sessions[req.projectId];if s then s.desired=false;pause(s,'已停止') end;return tick() end
+    if action=='sync_start' or action=='sync_now' then
+        local existing=sessions[req.projectId]
+        if existing and existing.desired then
+            if action=='sync_now' then existing.next=0;existing.retry=true end;return tick()
+        end
+        if existing then existing.desired=false;pause(existing,'已停止') end
+        local source=M.sync_path(a.source);local exists,isdir=M.exists(source);assert(exists and isdir,'源文件夹不存在')
+        local target=folder_by_id(p,a.targetId);local binding=req.projectId..'\n'..a.targetId..'\n'..M.sync_key(source)
+        local file=M.sync_storage(binding)
+        local s={source=source,rootName=source:match('([^\\]+)$') or source:sub(1,1)..'盘',targetId=a.targetId,projectId=req.projectId,binding=binding,file=file,
+            records=M.sync_load(file,binding),observed={},failed={},retry=true,desired=action=='sync_start',state='running',message='正在启动',interval=math.max(2,math.min(300,tonumber(a.interval) or 5)),rows={}}
+        s.lock=M.sync_lock(file);sessions[req.projectId]=s
+        local ok,err=pcall(sync_step,p,s,true)
+        if not ok then s.desired=false;pause(s,clean(err));error(err) end
+        if not s.desired then s.once=true end
+        return {sync=sync_status(s),message='同步已启动'}
+    end
+    local entries=chosen(p,a.ids)
+    if action=='rename' then
+        local plan=M.rename_plan(entries,a.options);M.rename_validate(p,plan)
+        for i,item in ipairs(plan) do assert(not a.oldNames or a.oldNames[i]==item.oldName,'原名称已变化，请重新预览');assert(not a.newNames or a.newNames[i]==item.newName,'改名预览已变化') end
+        local results,failed={},0
+        for i,item in ipairs(plan) do guard(req.projectId);local result=M.rename_apply(p,{item})[1];if not result.ok then failed=failed+1 end;results[#results+1]={id=item.timelineId,message=result.message};progress(req,i,#plan,result.message,item) end
+        return {message='改名处理完成，失败 '..failed..' 条',results=results,failed=failed}
+    elseif action=='copy' then
+        assert(#entries==1,'请选择一条源时间线');local target=a.targetId=='' and {folder=entries[1].sourceFolderObject,path=entries[1].sourceFolder} or folder_by_id(p,a.targetId)
+        local options=a.options;options.target=target
+        local plan=M.copy_plan(entries[1],options);M.copy_validate(p,plan)
+        local oldTimeline=p:GetCurrentTimeline();local oldFolder=p:GetMediaPool():GetCurrentFolder()
+        local ok,err=pcall(function() for i,item in ipairs(plan) do guard(req.projectId);M.copy_one(p,item);progress(req,i,#plan,'已复制：'..item.newName,item) end end)
+        local current=project();if current and current:GetUniqueId()==req.projectId then
+            if oldTimeline then pcall(function() p:SetCurrentTimeline(oldTimeline) end) end
+            if oldFolder then pcall(function() p:GetMediaPool():SetCurrentFolder(oldFolder) end) end
+        end
+        assert(ok,err);return {message='已复制 '..#plan..' 条时间线，原时间线保留'}
+    elseif action=='track_state' then
+        local results={};for _,entry in ipairs(entries) do local status=M.track_state(entry.timeline,a.kind,M.track_indices(a.indices));results[#results+1]={id=entry.timelineId,message=status} end
+        return {message='轨道状态已刷新',results=results}
+    elseif action=='track_set' or action=='track_add' then
+        local results={};for i,entry in ipairs(entries) do
+            guard(req.projectId);local batch,totals,warning
+            if action=='track_set' then batch,totals,warning=M.track_apply(p,{entry},a.kind,M.track_indices(a.indices),a.enabled)
+            else batch,totals,warning=M.track_add(p,{entry},a.kind,a.count,a.audioType,a.placement,a.anchor) end
+            local message=batch[1].message..(warning and '；'..warning or '');results[#results+1]={id=entry.timelineId,message=message};progress(req,i,#entries,message,entry)
+        end
+        return {message='轨道处理完成',results=results}
+    elseif action=='render' then
+        M.render_validate(p,entries,a.configs);local results={};local total=#entries*#a.configs;local n=0
+        for _,config in ipairs(a.configs) do for _,entry in ipairs(entries) do
+            guard(req.projectId);local batch,warning=M.queue_render(p,{entry},config.preset,config.target)
+            n=n+1;local result=batch[1];results[#results+1]={id=entry.timelineId,message=result.message,status=result.status};progress(req,n,total,result.message,entry)
+        end end
+        local failed=0;for _,result in ipairs(results) do if result.status~='ok' then failed=failed+1 end end
+        return {message='已处理 '..total..' 个任务，失败或待确认 '..failed..' 个',results=results,failed=failed}
+    elseif action=='export' then
+        if exportJob then assert(M.exists(exportJob..'\\完成标记.txt') or M.exists(exportJob..'\\finished.txt'),'上一批素材导出尚未结束') end
+        local options=a.options;M.validate(options)
+        local job=M.job(options.drt and options.drtDir or (options.srt and options.srtDir or options.mediaDir));local plans={}
+        local complete,err=pcall(function() for i,entry in ipairs(entries) do guard(req.projectId);plans[#plans+1]=M.prepare(entry.timeline,options,resolve,job,i,entry);progress(req,i,#entries,'已处理：'..entry.name,entry) end end)
+        if #plans>0 then M.start_worker(plans,options,job);exportJob=job end
+        assert(complete,err);return {message='导出已启动，报告：'..job,job=job}
+    end
+    error('未知操作')
+end
+print('XIAOLU_READY')
+for line in io.lines() do
+    local parsed,req=pcall(decode,line)
+    if parsed and type(req)=='table' then
+        local ok,data=pcall(execute,req)
+        emit({type='response',id=tostring(req.id or ''),ok=ok,data=ok and data or {},error=ok and '' or clean(data)})
+        if req.action=='exit' then break end
+    else emit({type='protocol_error',message='请求数据无效'}) end
+end
+for _,s in pairs(sessions) do s.desired=false;pcall(pause,s,'程序已退出') end

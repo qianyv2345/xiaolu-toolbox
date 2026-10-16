@@ -1,0 +1,14 @@
+# Generated releases and local test material
+/outputs/
+/work/
+__pycache__/
+*.py[cod]
+.vs/
+.vscode/
+*.user
+*.suo
+*.log
+*.bak
+.env
+.env.*
+设置.json

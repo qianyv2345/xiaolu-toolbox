@@ -1,0 +1,142 @@
+using System;
+using System.IO;
+using System.Text;
+using System.Linq;
+using System.Collections;
+using System.Collections.Generic;
+using System.Reflection;
+using System.Diagnostics;
+using System.Threading;
+using System.Threading.Tasks;
+using System.Web.Script.Serialization;
+using System.Windows.Forms;
+
+namespace Xiaolu.Desktop {
+    internal static class Data {
+        internal static readonly JavaScriptSerializer Json=new JavaScriptSerializer{MaxJsonLength=32*1024*1024,RecursionLimit=64};
+        internal static Dictionary<string,object> Obj(object value){return value as Dictionary<string,object>??new Dictionary<string,object>();}
+        internal static object Get(object value,string key){object item;return Obj(value).TryGetValue(key,out item)?item:null;}
+        internal static string Text(object value,string key){return Convert.ToString(Get(value,key))??"";}
+        internal static bool Bool(object value,string key){return Get(value,key) is bool&&(bool)Get(value,key);}
+        internal static int Number(object value,string key,int fallback=0){int number;return Int32.TryParse(Text(value,key),out number)?number:fallback;}
+        internal static object[] Items(object value){var array=value as object[];if(array!=null)return array;var list=value as ArrayList;return list==null?new object[0]:list.ToArray();}
+        internal static string Serialize(object value){lock(Json)return Json.Serialize(value);}
+        internal static object Parse(string value){lock(Json)return Json.DeserializeObject(value);}
+        internal static object Map(params object[] pairs){var map=new Dictionary<string,object>();for(int i=0;i<pairs.Length;i+=2)map[(string)pairs[i]]=pairs[i+1];return map;}
+    }
+    internal sealed class Settings {
+        internal string Theme="浅樱粉",LastDirectory="",RuntimePath="";
+        internal Dictionary<string,object> Projects=new Dictionary<string,object>();
+        internal static string Folder=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments),"小鹿的妙妙工具箱");
+        internal static string FilePath=Path.Combine(Folder,"设置.json");
+        internal static Settings Load(){
+            var settings=new Settings();try{
+                if(File.Exists(FilePath)){
+                    var data=Data.Parse(File.ReadAllText(FilePath,Encoding.UTF8));settings.Theme=Data.Text(data,"theme");settings.LastDirectory=Data.Text(data,"lastDirectory");settings.RuntimePath=Data.Text(data,"runtime");settings.Projects=Data.Obj(Data.Get(data,"projects"));
+                }else{
+                    string previous=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"ResolveBatchExeTest","0.9.7","payload","BatchTimelineExport.theme.txt");
+                    if(File.Exists(previous)){string key=File.ReadAllText(previous).Trim();string[] ids={"black","white","graphite","blue","pink","green","resolve"},names={"曜石黑","纯净白","石墨灰","雾霭蓝","浅樱粉","浅薄荷","达芬奇经典"};int number=Array.IndexOf(ids,key);if(number>=0)settings.Theme=names[number];}
+                }
+            }catch{}return settings;
+        }
+        internal void Save(){Directory.CreateDirectory(Folder);string tmp=FilePath+".tmp";File.WriteAllText(tmp,Data.Serialize(Data.Map("theme",Theme,"lastDirectory",LastDirectory,"runtime",RuntimePath,"projects",Projects)),new UTF8Encoding(false));if(File.Exists(FilePath))File.Replace(tmp,FilePath,null);else File.Move(tmp,FilePath);}
+        internal object Project(string id){object value;return Projects.TryGetValue(id,out value)?value:Data.Map();}
+    }
+    internal sealed class ResolveBackend:IDisposable {
+        internal static readonly string Root=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"XiaoluToolbox","6.0");
+        internal static readonly string Payload=Path.Combine(Root,"payload"),Logs=Path.Combine(Root,"logs");
+        internal string LogFile;string logStem;Process worker;StreamWriter input;readonly SemaphoreSlim gate=new SemaphoreSlim(1,1);
+        readonly Dictionary<string,TaskCompletionSource<object>> pending=new Dictionary<string,TaskCompletionSource<object>>();
+        readonly Settings settings;bool disposed;DateTime nextCleanup;
+        internal event Action<object> Progress;internal event Action<string> Disconnected;
+        internal ResolveBackend(Settings preferences){settings=preferences;}
+        internal static void Extract(){
+            Directory.CreateDirectory(Payload);Directory.CreateDirectory(Logs);
+            foreach(string name in new[]{"bootstrap.lua","bridge.lua","core.lua","json.lua","BatchMediaCopy.ps1","toolbox-icon.ico"}){
+                using(var input=Assembly.GetExecutingAssembly().GetManifestResourceStream("Payload."+name)){
+                    if(input==null)throw new IOException("缺少程序组件："+name);
+                    byte[] bytes;using(var ms=new MemoryStream()){input.CopyTo(ms);bytes=ms.ToArray();}
+                    string path=Path.Combine(Payload,name);if(!File.Exists(path)||!File.ReadAllBytes(path).SequenceEqual(bytes))File.WriteAllBytes(path,bytes);
+                }
+            }
+        }
+        internal static string DetectRuntime(string configured){
+            var candidates=new List<string>();if(!String.IsNullOrWhiteSpace(configured))candidates.Add(configured);
+            foreach(var process in Process.GetProcessesByName("Resolve")){try{candidates.Add(Path.Combine(Path.GetDirectoryName(process.MainModule.FileName),"fuscript.exe"));}catch{}finally{process.Dispose();}}
+            string lib=Environment.GetEnvironmentVariable("RESOLVE_SCRIPT_LIB");if(!String.IsNullOrEmpty(lib))candidates.Add(Path.Combine(Path.GetDirectoryName(lib),"fuscript.exe"));
+            candidates.Add(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles),@"Blackmagic Design\DaVinci Resolve\fuscript.exe"));candidates.Add(@"D:\dfq\fuscript.exe");
+            return candidates.FirstOrDefault(File.Exists);
+        }
+        void WriteLog(string line){
+            if(line==null)return;if(line.Length>16000)line=line.Substring(0,16000);
+            try{lock(pending){LogFile=LogStore.Append(LogFile,logStem,line);if(DateTime.UtcNow>=nextCleanup){LogStore.Cleanup(new[]{Logs},LogFile,DateTime.Now);nextCleanup=DateTime.UtcNow.AddHours(1);}}}catch{}
+        }
+        void Start(){
+            if(worker!=null&&!worker.HasExited)return;
+            if(worker!=null){worker.Dispose();worker=null;}
+            if(disposed)throw new ObjectDisposedException("ResolveBackend");
+            var processes=Process.GetProcessesByName("Resolve");bool running=processes.Length>0;foreach(var process in processes)process.Dispose();
+            if(!running)throw new InvalidOperationException("达芬奇尚未启动，界面可以继续使用；启动达芬奇后将自动连接。");
+            Extract();string runtime=DetectRuntime(settings.RuntimePath);if(runtime==null)throw new InvalidOperationException("未找到达芬奇脚本运行库，请在设置中选择 fuscript.exe。");
+            logStem=Path.Combine(Logs,"run-"+DateTime.Now.ToString("yyyyMMdd-HHmmss-fff"));LogFile=logStem+".txt";
+            var info=new ProcessStartInfo(runtime,"-l lua \""+Path.Combine(Payload,"bootstrap.lua")+"\""){
+                UseShellExecute=false,CreateNoWindow=true,RedirectStandardInput=true,RedirectStandardOutput=true,RedirectStandardError=true,StandardOutputEncoding=Encoding.UTF8,StandardErrorEncoding=Encoding.UTF8,WorkingDirectory=Path.GetDirectoryName(runtime)};
+            info.EnvironmentVariables["XIAOLU_PAYLOAD"]=Payload;
+            var child=new Process{StartInfo=info,EnableRaisingEvents=true};worker=child;
+            child.OutputDataReceived+=(s,e)=>ReadLine(e.Data);child.ErrorDataReceived+=(s,e)=>WriteLog(e.Data);
+            child.Exited+=(s,e)=>{
+                if(worker!=child)return;
+                lock(pending){foreach(var completion in pending.Values)completion.TrySetException(new IOException("达芬奇连接进程已结束，同步已停止。"));pending.Clear();}
+                if(Disconnected!=null)Disconnected("达芬奇连接已断开");
+            };
+            child.Start();input=new StreamWriter(child.StandardInput.BaseStream,new UTF8Encoding(false)){AutoFlush=true};child.BeginOutputReadLine();child.BeginErrorReadLine();
+        }
+        void ReadLine(string line){
+            if(line==null)return;
+            if(!line.StartsWith("XIAOLU:")){WriteLog(line);return;}
+            try{
+                var data=Data.Parse(line.Substring(7));string type=Data.Text(data,"type");
+                if(type=="progress"){if(Progress!=null)Progress(Data.Get(data,"data"));return;}
+                if(type!="response")return;
+                TaskCompletionSource<object> completion;lock(pending){if(!pending.TryGetValue(Data.Text(data,"id"),out completion))return;pending.Remove(Data.Text(data,"id"));}
+                if(Data.Bool(data,"ok"))completion.TrySetResult(Data.Get(data,"data"));
+                else {string error=Data.Text(data,"error");WriteLog(error);completion.TrySetException(new InvalidOperationException(error));}
+            }catch(Exception error){WriteLog(error.Message);}
+        }
+        internal async Task<object> Call(string action,string projectId,object args=null){
+            await gate.WaitAsync();string id=Guid.NewGuid().ToString("N");
+            try{
+                Start();var completion=new TaskCompletionSource<object>();lock(pending)pending[id]=completion;
+                input.WriteLine(Data.Serialize(Data.Map("id",id,"action",action,"projectId",projectId??"","args",args??Data.Map())));
+                int timeout=(action=="tick"||action=="snapshot")?30000:30*60*1000;
+                var finished=await Task.WhenAny(completion.Task,Task.Delay(timeout));
+                if(finished!=completion.Task){StopProcess();throw new TimeoutException("达芬奇连接超时，连接进程已停止，请重新连接。");}
+                return await completion.Task;
+            }finally{lock(pending)pending.Remove(id);gate.Release();}
+        }
+        void StopProcess(){var child=worker;worker=null;if(child==null)return;try{if(!child.HasExited)child.Kill();}catch{}child.Dispose();}
+        internal void Reset(){StopProcess();}
+        internal async Task Stop(){if(worker==null||worker.HasExited)return;try{await Call("exit","");}finally{StopProcess();}}
+        public void Dispose(){disposed=true;StopProcess();}
+    }
+    internal sealed class Timeline {
+        internal string Id,Name,Folder,Output,Result="";internal int Index,Tracks;internal bool Checked;
+        public override string ToString(){return Name+" / "+Folder+" / #"+Index;}
+    }
+    internal sealed class MediaFolder {
+        internal string Id,Path;public override string ToString(){return Path;}
+    }
+    internal sealed class NaturalComparer:System.Collections.IComparer,IComparer<string> {
+        public int Compare(object a,object b){return Compare(Convert.ToString(a),Convert.ToString(b));}
+        public int Compare(string a,string b){
+            a=(a??"").ToLowerInvariant();b=(b??"").ToLowerInvariant();int i=0,j=0;
+            while(i<a.Length&&j<b.Length){
+                if(Char.IsDigit(a[i])&&Char.IsDigit(b[j])){
+                    int startA=i,startB=j;while(i<a.Length&&Char.IsDigit(a[i]))i++;while(j<b.Length&&Char.IsDigit(b[j]))j++;
+                    string na=a.Substring(startA,i-startA).TrimStart('0'),nb=b.Substring(startB,j-startB).TrimStart('0');int cmp=na.Length.CompareTo(nb.Length);if(cmp!=0)return cmp;cmp=String.CompareOrdinal(na,nb);if(cmp!=0)return cmp;
+                }else{int cmp=a[i++].CompareTo(b[j++]);if(cmp!=0)return cmp;}
+            }
+            return (a.Length-i).CompareTo(b.Length-j);
+        }
+    }
+}

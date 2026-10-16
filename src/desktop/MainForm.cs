@@ -1,0 +1,181 @@
+﻿using System;
+using System.IO;
+using System.Linq;
+using System.Text;
+using System.Drawing;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Threading;
+using System.Threading.Tasks;
+using System.Windows.Forms;
+
+namespace Xiaolu.Desktop {
+    internal sealed partial class MainForm:ThemedForm {
+        internal readonly Settings Preferences;internal readonly ResolveBackend Backend;
+        internal readonly List<Timeline> Timelines=new List<Timeline>();internal readonly List<MediaFolder> Folders=new List<MediaFolder>();
+        internal string[] Presets=new string[0];internal string CurrentId="",CurrentName="";
+        internal Palette CurrentPalette;internal DataGridView TimelineGrid;internal ComboBox FolderFilter;internal TextBox Search;
+        readonly Dictionary<string,Panel> pages=new Dictionary<string,Panel>();readonly Dictionary<string,SoftButton> navigation=new Dictionary<string,SoftButton>();
+        readonly Dictionary<string,Panel> resolvePages=new Dictionary<string,Panel>();readonly Dictionary<string,SoftButton> resolveTabs=new Dictionary<string,SoftButton>();Panel resolveContent;
+        Panel content;Label projectLabel,connectionLabel,statusLabel,selectionLabel,homeProject,homeState;ProgressBar progress;
+        NotifyIcon tray;RoundedTrayMenu trayMenu;System.Windows.Forms.Timer timer;EventWaitHandle wake;
+        bool busy,polling,exiting,testMode,dragging,dragValue;int sortColumn=2;bool descending;
+        TextBox syncSource;ComboBox syncTarget;NumericUpDown syncInterval;SoftButton syncStart,syncStop,syncNow,syncBrowse;
+        DataGridView syncGrid;Label syncMessage;string syncState="stopped",lastSyncRows="";
+        internal MainForm(EventWaitHandle wakeEvent,bool test=false){
+            wake=wakeEvent;testMode=test;Preferences=Settings.Load();CurrentPalette=Palette.Find(Preferences.Theme);Backend=new ResolveBackend(Preferences);
+            Text="小鹿的妙妙工具箱 · 独立版 6.1.5";Icon=Icon.ExtractAssociatedIcon(Application.ExecutablePath);Font=new Font("Microsoft YaHei UI",10);
+            Size=new Size(1360,880);MinimumSize=new Size(1100,720);StartPosition=FormStartPosition.CenterScreen;AutoScaleMode=AutoScaleMode.Dpi;
+            BuildShell();BuildHome();BuildResolveModule();BuildTimelines();BuildSync();BuildJianying();BuildSettings();SelectResolveView("时间线");Navigate("首页");ApplyTheme();
+            Backend.Progress+=data=>Dispatch(()=>{
+                int value=Data.Number(data,"index"),total=Data.Number(data,"total",1);progress.Visible=true;progress.Value=Math.Min(100,value*100/Math.Max(1,total));SetStatus(value+" / "+total+"　"+Data.Text(data,"message"));
+                var timeline=Timelines.FirstOrDefault(t=>t.Id==Data.Text(data,"timelineId"));if(timeline!=null){timeline.Result=Data.Text(data,"message");foreach(DataGridViewRow row in TimelineGrid.Rows)if(row.Tag==timeline)row.Cells[6].Value=timeline.Result;}
+                if(OperationProgress!=null)OperationProgress(data);
+            });
+            Backend.Disconnected+=message=>Dispatch(()=>{connectionLabel.Text="连接已断开";homeState.Text="达芬奇连接已断开";if(!exiting)SetStatus(message);});
+            trayMenu=new RoundedTrayMenu();trayMenu.Items.Add("打开工具箱",null,(s,e)=>Restore());trayMenu.Items.Add("隐藏到托盘",null,(s,e)=>Hide());trayMenu.Items.Add("查看日志",null,(s,e)=>OpenLogs());trayMenu.Items.Add(new ToolStripSeparator());trayMenu.Items.Add("退出工具箱",null,async(s,e)=>await ExitAsync()).ForeColor=Color.FromArgb(190,58,71);
+            tray=new NotifyIcon{Icon=Icon,Text="小鹿的妙妙工具箱 · 独立版",ContextMenuStrip=trayMenu,Visible=!test};tray.DoubleClick+=(s,e)=>Restore();
+            timer=new System.Windows.Forms.Timer{Interval=1000};timer.Tick+=async(s,e)=>{if(wake!=null&&wake.WaitOne(0))Restore();if(!testMode)await PollAsync();};timer.Start();
+            Shown+=async(s,e)=>{if(!testMode)await RefreshCatalog(false);};
+            FormClosing+=(s,e)=>{if(!exiting&&e.CloseReason!=CloseReason.WindowsShutDown){e.Cancel=true;Hide();}};
+            FormClosed+=(s,e)=>{timer.Stop();timer.Dispose();tray.Visible=false;tray.Dispose();trayMenu.Dispose();Backend.Dispose();};
+        }
+        internal event Action<object> OperationProgress;
+        void Dispatch(Action action){if(!IsDisposed&&IsHandleCreated)try{BeginInvoke(action);}catch{}}
+        void BuildShell(){
+            var shell=new TableLayoutPanel{Dock=DockStyle.Fill,ColumnCount=2,RowCount=3,Margin=Padding.Empty};shell.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute,184));shell.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));shell.RowStyles.Add(new RowStyle(SizeType.Absolute,82));shell.RowStyles.Add(new RowStyle(SizeType.Percent,100));shell.RowStyles.Add(new RowStyle(SizeType.Absolute,44));Controls.Add(shell);
+            var brand=new FlowLayoutPanel{Dock=DockStyle.Fill,Padding=new Padding(16,16,0,0),WrapContents=false};brand.Controls.Add(new PictureBox{Image=Icon.ToBitmap(),SizeMode=PictureBoxSizeMode.Zoom,Size=new Size(40,40),Margin=new Padding(0,0,8,0)});brand.Controls.Add(new Label{Text="小鹿的妙妙\n工具箱",AutoSize=true,Font=new Font(Font.FontFamily,11,FontStyle.Bold)});shell.Controls.Add(brand,0,0);
+            var header=new TableLayoutPanel{Dock=DockStyle.Fill,ColumnCount=1,Padding=new Padding(20,12,18,8)};header.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));
+            projectLabel=new Label{Text="尚未连接达芬奇",Dock=DockStyle.Fill,TextAlign=ContentAlignment.MiddleLeft,Font=new Font(Font.FontFamily,12,FontStyle.Bold)};
+            connectionLabel=UI.Label("未连接达芬奇",170);
+            header.Controls.Add(projectLabel,0,0);shell.Controls.Add(header,1,0);
+            var rail=new FlowLayoutPanel{Dock=DockStyle.Fill,Padding=new Padding(12,12,4,12),FlowDirection=FlowDirection.TopDown,WrapContents=false};
+            foreach(string title in new[]{"首页","达芬奇模块","剪映","设置"}){
+                string name=title;var button=UI.Button(name,(s,e)=>Navigate(name),158);button.Navigation=true;button.Height=46;button.Margin=new Padding(0,0,0,8);rail.Controls.Add(button);navigation[name]=button;
+            }
+            shell.Controls.Add(rail,0,1);shell.SetRowSpan(rail,2);content=new Panel{Dock=DockStyle.Fill};shell.Controls.Add(content,1,1);
+            var footer=new TableLayoutPanel{Dock=DockStyle.Fill,ColumnCount=2,Padding=new Padding(20,4,18,4)};footer.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));footer.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute,150));statusLabel=new Label{Text="",Dock=DockStyle.Fill,TextAlign=ContentAlignment.MiddleLeft,AutoEllipsis=true};progress=new ProgressBar{Dock=DockStyle.Fill,Visible=false,Style=ProgressBarStyle.Continuous};footer.Controls.Add(statusLabel,0,0);footer.Controls.Add(progress,1,0);shell.Controls.Add(footer,1,2);
+        }
+        Panel Page(string name){var page=new Panel{Dock=DockStyle.Fill,Visible=false};pages[name]=page;content.Controls.Add(page);return page;}
+        internal void Navigate(string name){foreach(var pair in pages)pair.Value.Visible=pair.Key==name;foreach(var pair in navigation){pair.Value.Active=pair.Key==name;pair.Value.Invalidate();}pages[name].BringToFront();}
+        void BuildHome(){
+            var layout=UI.Stack(Page("首页"),64,48,64,50,0);
+            layout.Controls.Add(new Label{Text="把日常剪辑操作，放进一个工具箱",Dock=DockStyle.Fill,Font=new Font(Font.FontFamily,19,FontStyle.Bold),TextAlign=ContentAlignment.MiddleLeft},0,0);
+            homeProject=UI.Label("尚未连接达芬奇",900);homeState=UI.Label("启动达芬奇并打开项目后，将自动加载时间线。",900);layout.Controls.Add(homeProject,0,1);layout.Controls.Add(homeState,0,2);
+            layout.Controls.Add(UI.Label("剪映及其他软件会作为独立模块接入，当前版本提供达芬奇功能。",1000),0,3);
+        }
+        void ChooseRuntime(){using(var picker=new OpenFileDialog{Title="选择达芬奇安装目录中的 fuscript.exe",Filter="达芬奇脚本运行库|fuscript.exe"})if(picker.ShowDialog(this)==DialogResult.OK){Preferences.RuntimePath=picker.FileName;Preferences.Save();SetStatus("运行库位置已保存");}}
+        void BuildResolveModule(){
+            var layout=UI.Stack(Page("达芬奇模块"),50,0);layout.Padding=new Padding(18,12,18,0);
+            var timeline=UI.Button("时间线工具",(s,e)=>SelectResolveView("时间线"),140);var sync=UI.Button("文件夹同步",(s,e)=>SelectResolveView("文件夹同步"),140);timeline.Navigation=true;sync.Navigation=true;resolveTabs["时间线"]=timeline;resolveTabs["文件夹同步"]=sync;
+            layout.Controls.Add(UI.Row(timeline,sync,UI.Button("连接达芬奇",async(s,e)=>await RefreshCatalog(true),140),UI.Button("选择运行库",(s,e)=>ChooseRuntime(),130),connectionLabel),0,0);
+            resolveContent=new Panel{Dock=DockStyle.Fill};layout.Controls.Add(resolveContent,0,1);
+        }
+        Panel ResolvePage(string name){var panel=new Panel{Dock=DockStyle.Fill,Visible=false};resolvePages[name]=panel;resolveContent.Controls.Add(panel);return panel;}
+        internal void SelectResolveView(string name){foreach(var pair in resolvePages)pair.Value.Visible=pair.Key==name;foreach(var pair in resolveTabs){pair.Value.Active=pair.Key==name;pair.Value.Invalidate();}resolvePages[name].BringToFront();}
+        void BuildTimelines(){
+            var layout=UI.Stack(ResolvePage("时间线"),50,50,44,0,36);layout.Padding=new Padding(0,8,0,12);
+            layout.Controls.Add(UI.Row(UI.Button("轨道管理",(s,e)=>OpenTracks(),150),UI.Button("时间线管理",(s,e)=>OpenManagement(),170),UI.Button("批量渲染",(s,e)=>OpenRender(),170,true),UI.Button("批量导出",(s,e)=>OpenExport(),160)),0,0);
+            FolderFilter=UI.Combo(330,"全部文件夹");Search=UI.Text(300);Search.TextChanged+=(s,e)=>BuildTimelineRows();FolderFilter.SelectedIndexChanged+=(s,e)=>BuildTimelineRows();
+            layout.Controls.Add(UI.Row(UI.Label("文件夹",62),FolderFilter,UI.Label("查找",48),Search,UI.Button("清除筛选",(s,e)=>{Search.Text="";FolderFilter.SelectedIndex=0;},100)),0,1);
+            layout.Controls.Add(UI.Row(UI.Button("勾选当前列表",(s,e)=>CheckVisible(1),130),UI.Button("取消当前列表",(s,e)=>CheckVisible(0),130),UI.Button("反选",(s,e)=>CheckVisible(2),80),UI.Button("清空勾选",(s,e)=>{foreach(var t in Timelines)t.Checked=false;BuildTimelineRows();},100),UI.Button("勾选高亮行",(s,e)=>CheckHighlighted(true),120),UI.Button("取消高亮行",(s,e)=>CheckHighlighted(false),120)),0,2);
+            TimelineGrid=UI.Grid();UI.CheckColumn(TimelineGrid);UI.Column(TimelineGrid,"index","编号",45);UI.Column(TimelineGrid,"name","时间线 ↑",90);UI.Column(TimelineGrid,"folder","所在文件夹",190);UI.Column(TimelineGrid,"tracks","字幕轨数",60);UI.Column(TimelineGrid,"output","导出文件名",95);UI.Column(TimelineGrid,"result","结果",230);
+            TimelineGrid.CellMouseDown+=(s,e)=>{if(e.RowIndex>=0&&e.ColumnIndex==0&&e.Button==MouseButtons.Left){dragging=true;var t=(Timeline)TimelineGrid.Rows[e.RowIndex].Tag;dragValue=!t.Checked;SetChecked(e.RowIndex,dragValue);}};
+            TimelineGrid.CellMouseEnter+=(s,e)=>{if(dragging&&Control.MouseButtons==MouseButtons.Left&&e.RowIndex>=0&&e.ColumnIndex==0)SetChecked(e.RowIndex,dragValue);};
+            TimelineGrid.MouseUp+=(s,e)=>dragging=false;TimelineGrid.MouseLeave+=(s,e)=>{if(Control.MouseButtons!=MouseButtons.Left)dragging=false;};
+            TimelineGrid.ColumnHeaderMouseClick+=(s,e)=>{if(e.ColumnIndex==0){bool all=VisibleTimelines().All(t=>t.Checked);foreach(var t in VisibleTimelines())t.Checked=!all;BuildTimelineRows();}else if(e.ColumnIndex==1||e.ColumnIndex==2){if(sortColumn==e.ColumnIndex)descending=!descending;else{sortColumn=e.ColumnIndex;descending=false;}BuildTimelineRows();}};
+            layout.Controls.Add(TimelineGrid,0,3);selectionLabel=UI.Label("已勾选 0 条",1000);layout.Controls.Add(selectionLabel,0,4);
+        }
+        IEnumerable<Timeline> VisibleTimelines(){string folder=FolderFilter==null||FolderFilter.SelectedIndex<=0?"":Convert.ToString(FolderFilter.SelectedItem);string search=Search==null?"":Search.Text.Trim();return Timelines.Where(t=>(folder==""||t.Folder==folder)&&(search==""||t.Name.IndexOf(search,StringComparison.OrdinalIgnoreCase)>=0));}
+        internal void BuildTimelineRows(){
+            if(TimelineGrid==null)return;int first=TimelineGrid.FirstDisplayedScrollingRowIndex;var selected=new HashSet<string>(TimelineGrid.SelectedRows.Cast<DataGridViewRow>().Select(r=>((Timeline)r.Tag).Id));
+            var values=VisibleTimelines().ToList();if(sortColumn==1)values=descending?values.OrderByDescending(t=>t.Index).ToList():values.OrderBy(t=>t.Index).ToList();else values=descending?values.OrderByDescending(t=>t.Name,new NaturalComparer()).ToList():values.OrderBy(t=>t.Name,new NaturalComparer()).ToList();
+            TimelineGrid.Rows.Clear();foreach(var t in values){int index=TimelineGrid.Rows.Add(t.Checked,t.Index,t.Name,t.Folder,t.Tracks,t.Output,t.Result);TimelineGrid.Rows[index].Tag=t;TimelineGrid.Rows[index].Selected=selected.Contains(t.Id);}
+            if(first>=0&&first<TimelineGrid.Rows.Count)TimelineGrid.FirstDisplayedScrollingRowIndex=first;
+            TimelineGrid.Columns[1].HeaderText="编号"+(sortColumn==1?(descending?" ↓":" ↑"):"");TimelineGrid.Columns[2].HeaderText="时间线"+(sortColumn==2?(descending?" ↓":" ↑"):"");SelectionSummary();
+        }
+        void SetChecked(int row,bool value){var t=(Timeline)TimelineGrid.Rows[row].Tag;t.Checked=value;TimelineGrid.Rows[row].Cells[0].Value=value;SelectionSummary();}
+        void CheckVisible(int mode){foreach(var t in VisibleTimelines())t.Checked=mode==2?!t.Checked:mode==1;BuildTimelineRows();}
+        void CheckHighlighted(bool value){foreach(DataGridViewRow row in TimelineGrid.SelectedRows)((Timeline)row.Tag).Checked=value;BuildTimelineRows();}
+        void SelectionSummary(){int count=Timelines.Count(t=>t.Checked);int visibleChecked=VisibleTimelines().Count(t=>t.Checked);selectionLabel.Text="显示 "+TimelineGrid.Rows.Count+" / "+Timelines.Count+" 条　　已勾选 "+count+" 条（隐藏 "+(count-visibleChecked)+" 条）";}
+        internal List<Timeline> Chosen(){var chosen=Timelines.Where(t=>t.Checked).ToList();if(chosen.Count==0)throw new InvalidOperationException("请先在时间线列表中勾选时间线。");return chosen;}
+        void BuildSync(){
+            var layout=UI.Stack(ResolvePage("文件夹同步"),50,48,48,50,0,76);layout.Padding=new Padding(0,8,0,12);
+            layout.Controls.Add(new Label{Text="文件夹同步",Dock=DockStyle.Fill,Font=new Font(Font.FontFamily,17,FontStyle.Bold)},0,0);
+            syncSource=UI.Text(610);syncBrowse=UI.Button("选择源文件夹",(s,e)=>Pick(syncSource,"选择同步的源文件夹"),150);layout.Controls.Add(UI.Row(UI.Label("源文件夹",110),syncSource,syncBrowse),0,1);
+            syncTarget=UI.Combo(610);layout.Controls.Add(UI.Row(UI.Label("媒体池父文件夹",110),syncTarget,UI.Button("刷新文件夹",async(s,e)=>await RefreshCatalog(true),150)),0,2);
+            syncInterval=UI.Number(5,2,300,85);syncStart=UI.Button("开始自动同步",async(s,e)=>await StartSync(false),160,true);syncNow=UI.Button("立即同步",async(s,e)=>await StartSync(true),120);syncStop=UI.Button("停止同步",async(s,e)=>await StopSync(),120);
+            layout.Controls.Add(UI.Row(UI.Label("检查间隔（秒）",110),syncInterval,syncStart,syncNow,syncStop),0,3);
+            syncGrid=UI.Grid();UI.Column(syncGrid,"kind","类型",55);UI.Column(syncGrid,"path","相对路径",200);UI.Column(syncGrid,"target","媒体池位置",220);UI.Column(syncGrid,"state","状态",130);layout.Controls.Add(syncGrid,0,4);
+            syncMessage=new Label{Text="未启动",Dock=DockStyle.Fill,Padding=new Padding(0,12,0,0)};layout.Controls.Add(syncMessage,0,5);
+        }
+        async Task StartSync(bool once){try{
+            var folder=syncTarget.SelectedItem as MediaFolder;if(folder==null)throw new InvalidOperationException("请连接达芬奇并选择媒体池父文件夹。");
+            SaveProjectSync();var result=await RunCommand(once?"sync_now":"sync_start",Data.Map("source",syncSource.Text,"targetId",folder.Id,"interval",(int)syncInterval.Value),false);if(result!=null)UpdateSync(Data.Get(result,"sync"));
+        }catch(Exception error){SetStatus(error.Message);}}
+        async Task StopSync(){var result=await RunCommand("sync_stop",Data.Map(),false);if(result!=null)UpdateSync(Data.Get(result,"sync"));}
+        void SaveProjectSync(){var existing=Data.Obj(Preferences.Project(CurrentId));existing["syncSource"]=syncSource.Text;existing["syncTarget"]=(syncTarget.SelectedItem as MediaFolder)==null?"":((MediaFolder)syncTarget.SelectedItem).Id;existing["syncInterval"]=(int)syncInterval.Value;Preferences.Projects[CurrentId]=existing;Preferences.Save();}
+        void UpdateSync(object state){
+            syncState=Data.Text(state,"state");string message=Data.Text(state,"message");syncMessage.Text=String.IsNullOrEmpty(message)?"未启动":message;
+            bool running=syncState=="running";syncStart.Enabled=!running&&!busy;syncStop.Enabled=running&&!busy;syncSource.Enabled=!running;syncTarget.Enabled=!running;syncBrowse.Enabled=!running;syncInterval.Enabled=!running;syncNow.Enabled=!busy;
+            if(running){syncSource.Text=Data.Text(state,"source");syncInterval.Value=Math.Max(2,Math.Min(300,Data.Number(state,"interval",5)));string id=Data.Text(state,"targetId");for(int i=0;i<syncTarget.Items.Count;i++)if(((MediaFolder)syncTarget.Items[i]).Id==id)syncTarget.SelectedIndex=i;}
+            object[] rows=Data.Items(Data.Get(state,"rows"));string encoded=Data.Serialize(rows);if(encoded!=lastSyncRows){lastSyncRows=encoded;syncGrid.Rows.Clear();foreach(var row in rows)syncGrid.Rows.Add(Data.Text(row,"kind"),Data.Text(row,"path"),Data.Text(row,"target"),Data.Text(row,"status"));}
+        }
+        void BuildJianying(){var layout=UI.Stack(Page("剪映"),72,48,0);layout.Controls.Add(new Label{Text="剪映",Dock=DockStyle.Fill,Font=new Font(Font.FontFamily,20,FontStyle.Bold)},0,0);layout.Controls.Add(UI.Label("尚未接入",600),0,1);}
+        void BuildSettings(){
+            var layout=UI.Stack(Page("设置"),64,52,56,100,0);layout.Controls.Add(new Label{Text="设置",Dock=DockStyle.Fill,Font=new Font(Font.FontFamily,18,FontStyle.Bold)},0,0);
+            var themes=UI.Combo(240,Palette.All.Select(p=>p.Name).ToArray());themes.SelectedItem=CurrentPalette.Name;themes.SelectedIndexChanged+=(s,e)=>{Preferences.Theme=Convert.ToString(themes.SelectedItem);Preferences.Save();CurrentPalette=Palette.Find(Preferences.Theme);ApplyTheme();};layout.Controls.Add(UI.Row(UI.Label("界面主题",110),themes),0,1);
+            layout.Controls.Add(UI.Row(UI.Label("运行日志",110),UI.Button("打开日志目录",(s,e)=>OpenLogs(),160),UI.Button("打开配置目录",(s,e)=>OpenFolder(Settings.Folder),160)),0,2);
+            var note=new Label{Name="SettingsNote",Text="日志保留最近 14 天，最多 100 份、20MB；单份达到 2MB 后分卷。\n最小化到任务栏，关闭窗口后常驻托盘，右键托盘可退出工具箱。",Dock=DockStyle.Fill,AutoSize=false,Padding=new Padding(0,12,0,0),AutoEllipsis=false};layout.Controls.Add(note,0,3);
+        }
+        internal void ApplyTheme(){CurrentPalette.Apply(this);ApplyWindowTheme(CurrentPalette);statusLabel.ForeColor=CurrentPalette.Muted;connectionLabel.ForeColor=CurrentPalette.Muted;Invalidate(true);}
+        internal void SetStatus(string message){statusLabel.Text=message??"";}
+        internal void Pick(TextBox target,string title){try{string initial=Directory.Exists(target.Text)?target.Text:Preferences.LastDirectory;string path=FolderPicker.Choose(this,title,initial);if(path!=null){target.Text=path;Preferences.LastDirectory=path;Preferences.Save();}}catch(Exception error){SetStatus("无法打开文件夹选择器："+error.Message);}}
+        internal async Task<object> RunCommand(string action,object args,bool refresh=true){
+            if(busy){SetStatus("任务正在处理中，请等待完成。");return null;}if(CurrentId==""){SetStatus("请先连接达芬奇并打开项目。");return null;}
+            busy=true;progress.Visible=true;progress.Value=0;string id=CurrentId;
+            try{var result=await Backend.Call(action,id,args);ApplyResults(Data.Get(result,"results"));if(refresh)await RefreshCatalog(false);SetStatus(Data.Text(result,"message"));return result;}
+            catch(Exception error){SetStatus(error.Message);if(OperationError!=null)OperationError(error.Message);return null;}
+            finally{busy=false;progress.Visible=false;syncStart.Enabled=syncState!="running";syncStop.Enabled=syncState=="running";syncNow.Enabled=true;}
+        }
+        internal event Action<string> OperationError;
+        void ApplyResults(object values){foreach(var result in Data.Items(values)){var t=Timelines.FirstOrDefault(item=>item.Id==Data.Text(result,"id"));if(t!=null)t.Result=Data.Text(result,"message");}BuildTimelineRows();}
+        internal async Task RefreshCatalog(bool report){
+            if(polling){if(report)SetStatus("正在刷新连接，请稍候。");return;}
+            polling=true;try{var snapshot=await Backend.Call("snapshot","");ApplySnapshot(snapshot);if(report)SetStatus(CurrentId==""?"已连接达芬奇，请打开项目。":"时间线已刷新");}
+            catch(Exception error){connectionLabel.Text="未连接达芬奇";homeState.Text=error.Message;if(report||CurrentId=="")SetStatus(error.Message);}
+            finally{polling=false;}
+        }
+        async Task PollAsync(){
+            if(polling||busy||exiting)return;polling=true;
+            try{
+                var state=await Backend.Call("tick","");string id=Data.Text(state,"projectId");
+                if(id!=CurrentId){polling=false;await RefreshCatalog(false);return;}
+                UpdateStatus(state);UpdateSync(Data.Get(state,"sync"));string exportProgress=Data.Text(state,"exportProgress");if(exportProgress!="")SetStatus(exportProgress.Replace('\n',' '));
+            }catch(Exception error){
+                Backend.Reset();if(CurrentId!="")ApplySnapshot(Data.Map("connected",false,"projectId","","projectName","","timelines",new object[0],"folders",new object[0],"presets",new object[0],"sync",Data.Map("state","stopped","message","达芬奇连接中断，同步已停止","rows",new object[0])));
+                connectionLabel.Text="未连接达芬奇";homeState.Text=error.Message;
+            }
+            finally{polling=false;}
+        }
+        void UpdateStatus(object state){
+            bool connected=Data.Bool(state,"connected");connectionLabel.Text=connected?"达芬奇已连接":"未连接达芬奇";projectLabel.Text=CurrentId==""?"尚未打开项目":"当前项目："+CurrentName;homeProject.Text=projectLabel.Text;homeState.Text=connected?"达芬奇模块已就绪，共 "+Timelines.Count+" 条时间线。":"启动达芬奇后自动连接。";
+            string stateName=Data.Text(Data.Get(state,"sync"),"state");int paused=Data.Number(state,"paused");tray.Text=stateName=="running"?"小鹿的妙妙工具箱 · 自动同步中":paused>0?"小鹿的妙妙工具箱 · 原项目同步已暂停":"小鹿的妙妙工具箱 · 后台运行";
+        }
+        internal void ApplySnapshot(object state){
+            string id=Data.Text(state,"projectId");bool changed=id!=CurrentId;var old=Timelines.ToDictionary(t=>t.Id,t=>t);CurrentId=id;CurrentName=Data.Text(state,"projectName");
+            Timelines.Clear();foreach(var value in Data.Items(Data.Get(state,"timelines"))){Timeline previous;var t=new Timeline{Id=Data.Text(value,"id"),Name=Data.Text(value,"name"),Index=Data.Number(value,"index"),Folder=Data.Text(value,"folder"),Output=Data.Text(value,"outputName"),Tracks=Data.Number(value,"tracks")};if(!changed&&old.TryGetValue(t.Id,out previous)){t.Checked=previous.Checked;t.Result=previous.Result;}Timelines.Add(t);}
+            string selected=changed?"":Convert.ToString(FolderFilter.SelectedItem);FolderFilter.Items.Clear();FolderFilter.Items.Add("全部文件夹");FolderFilter.Items.AddRange(Timelines.Select(t=>t.Folder).Distinct().OrderBy(f=>f).ToArray());FolderFilter.SelectedIndex=selected!=""&&FolderFilter.Items.Contains(selected)?FolderFilter.Items.IndexOf(selected):0;if(changed)Search.Text="";
+            Folders.Clear();foreach(var value in Data.Items(Data.Get(state,"folders")))Folders.Add(new MediaFolder{Id=Data.Text(value,"id"),Path=Data.Text(value,"path")});Presets=Data.Items(Data.Get(state,"presets")).Select(Convert.ToString).ToArray();
+            string target=changed?Data.Text(Preferences.Project(id),"syncTarget"):(syncTarget.SelectedItem as MediaFolder)==null?"":((MediaFolder)syncTarget.SelectedItem).Id;
+            syncTarget.Items.Clear();syncTarget.Items.AddRange(Folders.ToArray());if(Folders.Count>0)syncTarget.SelectedIndex=Math.Max(0,Folders.FindIndex(f=>f.Id==target));
+            if(changed){var saved=Preferences.Project(id);syncSource.Text=Data.Text(saved,"syncSource");syncInterval.Value=Math.Max(2,Math.Min(300,Data.Number(saved,"syncInterval",5)));}
+            BuildTimelineRows();UpdateSync(Data.Get(state,"sync"));UpdateStatus(state);
+        }
+        void OpenFolder(string path){try{FolderLauncher.Open(path);}catch(Exception error){SetStatus("无法打开目录："+error.Message);}}
+        void OpenLogs(){OpenFolder(ResolveBackend.Logs);}
+        internal void Restore(){Show();WindowState=FormWindowState.Normal;Activate();}
+        internal async Task ExitAsync(){if(busy){tray.ShowBalloonTip(2500,"小鹿的妙妙工具箱","任务正在处理中，请完成后退出。",ToolTipIcon.Info);return;}timer.Stop();exiting=true;try{await Backend.Stop();}catch{}Close();}
+        internal void TestClose(){exiting=true;Close();}
+    }
+}
