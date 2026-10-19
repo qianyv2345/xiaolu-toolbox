@@ -105,7 +105,7 @@ namespace Xiaolu.Desktop {
         void MovePress(){
             if(!pressed)return;var point=Cursor.Position;int dx=point.X-dragStart.X,dy=point.Y-dragStart.Y;
             if(Math.Abs(dx)+Math.Abs(dy)>4)moved=true;
-            if((Stopwatch.GetTimestamp()-pressedAt)*1000.0/Stopwatch.Frequency<300)return;
+            if(!moved)return;
             Cursor=Cursors.SizeAll;Location=new Point(windowStart.X+dx,windowStart.Y+dy);KeepOnScreen();
         }
         async Task EndPress(Control surface,MouseEventArgs e){
@@ -129,7 +129,7 @@ namespace Xiaolu.Desktop {
             StartButton.Enabled=start;PauseButton.Enabled=pause;StopButton.Enabled=stop;PauseButton.Text=value==CaptureState.Paused?"继续":"暂停";
             if(wasActive!=active)ResizePresentation(true);UpdateHint();Invalidate();
         }
-        void UpdateHint(){string text=compact?(active?state.Text+" "+timeText+"；点内侧按钮结束并保存，点外圈或时间展开面板":"点中心圆点开始录制，点外圈展开面板"):"录屏悬浮面板";hint.SetToolTip(this,text+"；长按拖动，右键更多操作");AccessibleName=text;}
+        void UpdateHint(){string text=compact?(active?state.Text+" "+timeText+"；点内侧按钮结束并保存，点外圈或时间展开面板":"点中心圆点开始录制，点外圈展开面板"):"录屏悬浮面板";hint.SetToolTip(this,text+"；按住拖动，右键更多操作");AccessibleName=text;}
         protected override void OnHandleCreated(EventArgs e){base.OnHandleCreated(e);if(excludeCapture)SetWindowDisplayAffinity(Handle,0x11);}
         protected override void OnResize(EventArgs e){base.OnResize(e);if(Width<24||Height<24)return;int radius=compact?Height/2:Math.Min(Height/2,16);using(var shape=RoundedTrayMenu.Shape(ClientRectangle,radius)){var old=Region;Region=new Region(shape);if(old!=null)old.Dispose();}}
         protected override void OnPaint(PaintEventArgs e){
