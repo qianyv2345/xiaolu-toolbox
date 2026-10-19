@@ -24,7 +24,8 @@ namespace Xiaolu.Desktop {
         DataGridView syncGrid;Label syncMessage;string syncState="stopped",lastSyncRows="";
         internal MainForm(EventWaitHandle wakeEvent,bool test=false){
             wake=wakeEvent;testMode=test;Preferences=Settings.Load();CurrentPalette=Palette.Find(Preferences.Theme);Backend=new ResolveBackend(Preferences);
-            Text="小鹿的妙妙工具箱 · 独立版 6.1.6";Icon=Icon.ExtractAssociatedIcon(Application.ExecutablePath);Font=new Font("Microsoft YaHei UI",10);
+            bool jianyingTrial=Xiaolu.Jianying.LocalOcr.Available(Xiaolu.Jianying.LocalOcr.FindRuntime());
+            Text=jianyingTrial?"小鹿的妙妙工具箱 · 剪映试验版（基于 6.1.6）":"小鹿的妙妙工具箱 · 独立版 6.1.6";Icon=Icon.ExtractAssociatedIcon(Application.ExecutablePath);Font=new Font("Microsoft YaHei UI",10);
             Size=new Size(1360,880);MinimumSize=new Size(1100,720);StartPosition=FormStartPosition.CenterScreen;AutoScaleMode=AutoScaleMode.Dpi;
             BuildShell();BuildHome();BuildResolveModule();BuildTimelines();BuildSync();BuildJianying();BuildSettings();SelectResolveView("时间线");Navigate("首页");ApplyTheme();
             Backend.Progress+=data=>Dispatch(()=>{
@@ -34,11 +35,11 @@ namespace Xiaolu.Desktop {
             });
             Backend.Disconnected+=message=>Dispatch(()=>{connectionLabel.Text="连接已断开";homeState.Text="达芬奇连接已断开";if(!exiting)SetStatus(message);});
             trayMenu=new RoundedTrayMenu();trayMenu.Items.Add("打开工具箱",null,(s,e)=>Restore());trayMenu.Items.Add("隐藏到托盘",null,(s,e)=>Hide());trayMenu.Items.Add("查看日志",null,(s,e)=>OpenLogs());trayMenu.Items.Add(new ToolStripSeparator());trayMenu.Items.Add("退出工具箱",null,async(s,e)=>await ExitAsync()).ForeColor=Color.FromArgb(190,58,71);
-            tray=new NotifyIcon{Icon=Icon,Text="小鹿的妙妙工具箱 · 独立版",ContextMenuStrip=trayMenu,Visible=!test};tray.DoubleClick+=(s,e)=>Restore();
+            tray=new NotifyIcon{Icon=Icon,Text=jianyingTrial?"小鹿的妙妙工具箱 · 剪映试验版":"小鹿的妙妙工具箱 · 独立版",ContextMenuStrip=trayMenu,Visible=!test};tray.DoubleClick+=(s,e)=>Restore();
             timer=new System.Windows.Forms.Timer{Interval=1000};timer.Tick+=async(s,e)=>{if(wake!=null&&wake.WaitOne(0))Restore();if(!testMode)await PollAsync();};timer.Start();
             Shown+=async(s,e)=>{if(!testMode)await RefreshCatalog(false);};
             FormClosing+=(s,e)=>{if(!exiting&&e.CloseReason!=CloseReason.WindowsShutDown){e.Cancel=true;Hide();}};
-            FormClosed+=(s,e)=>{timer.Stop();timer.Dispose();tray.Visible=false;tray.Dispose();trayMenu.Dispose();Backend.Dispose();};
+            FormClosed+=(s,e)=>{StopJianyingBatch();if(jianyingWorkspace!=null)jianyingWorkspace.Dispose();timer.Stop();timer.Dispose();tray.Visible=false;tray.Dispose();trayMenu.Dispose();Backend.Dispose();};
         }
         internal event Action<object> OperationProgress;
         void Dispatch(Action action){if(!IsDisposed&&IsHandleCreated)try{BeginInvoke(action);}catch{}}
@@ -121,7 +122,6 @@ namespace Xiaolu.Desktop {
             if(running){syncSource.Text=Data.Text(state,"source");syncInterval.Value=Math.Max(2,Math.Min(300,Data.Number(state,"interval",5)));string id=Data.Text(state,"targetId");for(int i=0;i<syncTarget.Items.Count;i++)if(((MediaFolder)syncTarget.Items[i]).Id==id)syncTarget.SelectedIndex=i;}
             object[] rows=Data.Items(Data.Get(state,"rows"));string encoded=Data.Serialize(rows);if(encoded!=lastSyncRows){lastSyncRows=encoded;syncGrid.Rows.Clear();foreach(var row in rows)syncGrid.Rows.Add(Data.Text(row,"kind"),Data.Text(row,"path"),Data.Text(row,"target"),Data.Text(row,"status"));}
         }
-        void BuildJianying(){var layout=UI.Stack(Page("剪映"),72,48,0);layout.Controls.Add(new Label{Text="剪映",Dock=DockStyle.Fill,Font=new Font(Font.FontFamily,20,FontStyle.Bold)},0,0);layout.Controls.Add(UI.Label("尚未接入",600),0,1);}
         void BuildSettings(){
             var layout=UI.Stack(Page("设置"),64,52,56,100,0);layout.Controls.Add(new Label{Text="设置",Dock=DockStyle.Fill,Font=new Font(Font.FontFamily,18,FontStyle.Bold)},0,0);
             var themes=UI.Combo(240,Palette.All.Select(p=>p.Name).ToArray());themes.SelectedItem=CurrentPalette.Name;themes.SelectedIndexChanged+=(s,e)=>{Preferences.Theme=Convert.ToString(themes.SelectedItem);Preferences.Save();CurrentPalette=Palette.Find(Preferences.Theme);ApplyTheme();};layout.Controls.Add(UI.Row(UI.Label("界面主题",110),themes),0,1);

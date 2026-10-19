@@ -1,0 +1,275 @@
+using System;
+using System.Collections.Generic;
+using System.Drawing;
+using System.IO;
+using System.Linq;
+using System.Text;
+using System.Text.RegularExpressions;
+using System.Threading;
+using System.Threading.Tasks;
+using System.Web.Script.Serialization;
+
+namespace Xiaolu.Jianying {
+    internal sealed class JianyingWorkspace:ISubtitleWorkspace,IDisposable {
+        readonly LocalOcr ocr;readonly Action<string> report;readonly string profile;
+        DesktopWindow editor;string draftToken,currentMedia;bool empty=true;readonly string session;
+        internal JianyingWorkspace(string runtime,string logFolder,string shortcutProfile,Action<string> progress){session=logFolder;profile=shortcutProfile;report=progress;ocr=new LocalOcr(runtime,logFolder);}
+        void Log(string text){Directory.CreateDirectory(session);File.AppendAllText(Path.Combine(session,"automation.log"),DateTime.Now.ToString("O")+" "+text+Environment.NewLine,new UTF8Encoding(false));report(text);}
+        static async Task Pause(int milliseconds,CancellationToken token){await Task.Delay(milliseconds,token);}
+        async Task<OcrFrame> Main(CancellationToken token){return await ocr.Observe(editor.Handle,token);}
+        async Task ClickText(IntPtr window,string text,Rectangle? region,CancellationToken token,bool contains=false){var frame=await ocr.Observe(window,token);NativeDesktop.Click(frame,frame.Need(text,region,contains));await Pause(220,token);}
+        void Shortcut(IntPtr window,string action){
+            string config=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"JianyingPro","User Data","Config","Shortcut",profile+".json");
+            if(!File.Exists(config))throw new FileNotFoundException("找不到剪映快捷键方案："+profile);
+            var data=new JavaScriptSerializer().DeserializeObject(File.ReadAllText(config,Encoding.UTF8)) as Dictionary<string,object>;
+            var sequence=data["sequence"] as Dictionary<string,object>;object raw;
+            if(!sequence.TryGetValue(action,out raw))throw new InvalidOperationException("当前方案未绑定操作："+action);
+            var values=raw as object[];string shortcut=values==null?"":values.Select(Convert.ToString).FirstOrDefault(v=>!v.Contains("Mouse")&&!v.Contains("Wheel"));
+            if(String.IsNullOrEmpty(shortcut))throw new InvalidOperationException("当前操作没有键盘绑定："+action);
+            SendShortcut(window,shortcut);
+        }
+        internal sealed class ShortcutBinding { internal ushort Key;internal ushort[] Modifiers; }
+        internal static ShortcutBinding ParseShortcut(string text){
+            string[] parts=text.Split('+');var modifiers=new List<ushort>();ushort key=0;
+            foreach(string part in parts){
+                string value=part.ToUpperInvariant();
+                if(value=="CTRL")modifiers.Add(17);else if(value=="ALT")modifiers.Add(18);else if(value=="SHIFT")modifiers.Add(16);
+                else if(key!=0)throw new InvalidOperationException("快捷键包含多个主键："+text);
+                else if(value=="DEL"||value=="DELETE")key=46;else if(value=="BACKSPACE")key=8;else if(value=="RETURN"||value=="ENTER")key=13;
+                else if(value.Length==1&&((value[0]>='A'&&value[0]<='Z')||(value[0]>='0'&&value[0]<='9')))key=value[0];
+                else throw new InvalidOperationException("暂不支持此快捷键绑定："+text);
+            }
+            if(key==0||modifiers.Distinct().Count()!=modifiers.Count)throw new InvalidOperationException("快捷键格式无效："+text);return new ShortcutBinding{Key=key,Modifiers=modifiers.ToArray()};
+        }
+        internal static void SendShortcut(IntPtr window,string text){var binding=ParseShortcut(text);NativeDesktop.Key(window,binding.Key,binding.Modifiers);}
+        async Task<DesktopWindow> WaitWindow(Func<DesktopWindow,bool> matches,int seconds,CancellationToken token){
+            DateTime end=DateTime.UtcNow.AddSeconds(seconds);
+            while(DateTime.UtcNow<end){
+                token.ThrowIfCancellationRequested();
+                var windows=NativeDesktop.Windows(editor.ProcessId).Where(matches).ToArray();
+                if(windows.Length>1)throw new InvalidOperationException("找到多个相同对话框，已停止。");
+                if(windows.Length==1){await Pause(800,token);NativeDesktop.RequireForeground(windows[0].Handle);return windows[0];}
+                await Pause(250,token);
+            }
+            throw new TimeoutException("等待剪映对话框超时。");
+        }
+        internal async Task Prepare(CancellationToken token){
+            editor=NativeDesktop.FindEditor();NativeDesktop.Activate(editor.Handle);await Pause(500,token);NativeDesktop.RequireForeground(editor.Handle);
+            await ocr.Start(token);var frame=await Main(token);
+            bool fromHome=frame.Has("开始创作",null,true),confirmedNew=fromHome;
+            if(fromHome){
+                NativeDesktop.Click(frame,frame.Need("开始创作",null,true));await Pause(5000,token);editor=NativeDesktop.FindEditor();
+            }else {
+                // Click a known editor tab before sending a shortcut; never type into the draft-name edit box.
+                var tabWords=new[]{"素材","文本","音频"}.SelectMany(name=>frame.Match(name,frame.Area(0,0.035,0.45,0.08))).ToArray();
+                if(tabWords.Length==0)throw new InvalidOperationException("未找到编辑器功能栏。");
+                NativeDesktop.Click(frame,new Point(tabWords[0].Center.X,tabWords[0].Center.Y-(int)(16*NativeDesktop.Scale(editor.Handle))));await Pause(600,token);
+                Shortcut(editor.Handle,"newProject");await Pause(1800,token);editor=NativeDesktop.FindEditor();
+            }
+            IntPtr foreground=NativeDesktop.GetForegroundWindow();
+            if(foreground!=editor.Handle&&NativeDesktop.ProcessId(foreground)==editor.ProcessId){
+                var confirmation=await ocr.Observe(foreground,token);
+                if(!confirmation.Has("新建草稿",null,true)||!confirmation.Has("自动保存",null,true))throw new InvalidOperationException("新建草稿时出现未识别的对话框，已停止。");
+                NativeDesktop.Click(confirmation,confirmation.Need("确认"));confirmedNew=true;await Pause(1800,token);
+            }
+            if(!confirmedNew)throw new InvalidOperationException("未确认创建新草稿，未绑定或修改现有草稿。");
+            Log("等待新草稿编辑器加载。");
+            DateTime loadEnd=DateTime.UtcNow.AddSeconds(45);
+            do {
+                await Pause(700,token);editor=NativeDesktop.FindEditor();frame=await Main(token);
+                if(EmptyTimeline(frame))break;
+            }while(DateTime.UtcNow<loadEnd);
+            if(!EmptyTimeline(frame))throw new InvalidOperationException("未确认新建的空白草稿，未继续导入或清空。");
+            var titles=frame.Words.Where(w=>w.score>=0.6&&frame.Area(0.32,0,0.35,0.045).Contains(w.Center)).ToArray();
+            DateTime titleEnd=DateTime.UtcNow.AddSeconds(15);
+            while(titles.Length==0&&DateTime.UtcNow<titleEnd){await Pause(800,token);frame=await Main(token);titles=frame.Words.Where(w=>w.score>=0.6&&frame.Area(0.32,0,0.35,0.045).Contains(w.Center)).ToArray();}
+            if(titles.Length!=1)throw new InvalidOperationException("未唯一定位草稿名，请关闭遮挡窗口后重试。");
+            draftToken="7310"+DateTime.Now.ToString("MMddHHmmss");
+            NativeDesktop.Click(frame,titles[0]);NativeDesktop.Key(editor.Handle,65,17);NativeDesktop.Text(editor.Handle,draftToken);NativeDesktop.Key(editor.Handle,13);await Pause(300,token);
+            await CheckOwnedDraft(token);Log("已新建专用草稿："+draftToken);
+        }
+        static bool EmptyTimeline(OcrFrame frame){return frame.Has("素材拖",frame.Area(0,0.45,0.76,0.55),true)||frame.Has("开始你的大作",frame.Area(0,0.45,0.76,0.55),true);}
+        public async Task CheckOwnedDraft(CancellationToken token){
+            var frame=await Main(token);
+            if(String.IsNullOrEmpty(draftToken)||!frame.Has(draftToken,frame.Area(0.28,0,0.45,0.05),true))throw new InvalidOperationException("专用草稿名称校验失败，已停止，未操作其他项目。");
+            if(empty&&!EmptyTimeline(frame))throw new InvalidOperationException("专用时间线不为空，未继续导入或清空。");
+            if(!empty&&!HasMediaOnTimeline(frame))throw new InvalidOperationException("时间线素材与当前任务不一致，已停止。");
+        }
+        bool HasMediaOnTimeline(OcrFrame frame){string wanted=FileText(currentMedia);return frame.Words.Any(w=>frame.Area(0,0.45,0.76,0.55).Contains(w.Center)&&FileText(w.text).Contains(wanted));}
+        static string FileText(string value){return Regex.Replace(OcrFrame.Normal(value),@"[._\-]","");}
+        async Task VerifyInput(IntPtr window,string expected,CancellationToken token){
+            string actual="";DateTime end=DateTime.UtcNow.AddSeconds(3);
+            do{await Pause(80,token);actual=NativeDesktop.FocusedText(window);if(String.Equals(actual,expected,StringComparison.OrdinalIgnoreCase))return;}while(DateTime.UtcNow<end);
+            throw new InvalidOperationException("文件对话框输入未正确读回："+actual);
+        }
+        async Task SetDirectory(DesktopWindow dialog,string path,CancellationToken token){
+            // Click the address bar: Alt+D can be intercepted by a global app hotkey.
+            await Pause(600,token);NativeDesktop.RequireForeground(dialog.Handle);
+            var address=await ocr.Observe(dialog.Handle,token);
+            NativeDesktop.Click(address,new Point((int)(address.Bounds.Width*0.67),(int)(address.Bounds.Height*0.11)));await Pause(250,token);
+            if(NativeDesktop.FocusedClass(dialog.Handle)!="Edit"){NativeDesktop.Key(dialog.Handle,76,17);await Pause(250,token);}
+            if(NativeDesktop.FocusedClass(dialog.Handle)!="Edit")throw new InvalidOperationException("文件对话框地址栏未获得焦点。");
+            NativeDesktop.Key(dialog.Handle,65,17);
+            NativeDesktop.Text(dialog.Handle,path);
+            await VerifyInput(dialog.Handle,path,token);
+            NativeDesktop.Key(dialog.Handle,13);await Pause(500,token);
+            var frame=await ocr.Observe(dialog.Handle,token);string leaf=Path.GetFileName(path.TrimEnd('\\','/'));
+            if(!frame.Has(leaf,frame.Area(0,0,0.85,0.22),true))throw new InvalidOperationException("文件对话框没有进入指定目录。");
+        }
+        public async Task ImportSingle(SubtitleJob job,CancellationToken token){
+            await CheckOwnedDraft(token);var frame=await Main(token);
+            var materialTabs=frame.Match("素材",frame.Area(0,0.035,0.45,0.08));float scale=NativeDesktop.Scale(editor.Handle);
+            Point materialPoint=materialTabs.Length==1?new Point(materialTabs[0].Center.X,materialTabs[0].Center.Y-(int)(16*scale)):new Point((int)(32*scale),(int)(52*scale));
+            NativeDesktop.Click(frame,materialPoint);await Pause(800,token);frame=await Main(token);
+            if(!frame.Has("导入",frame.Area(0,0.09,0.45,0.30),true))throw new InvalidOperationException("未确认已进入素材导入页面。");
+            Shortcut(editor.Handle,"importMedia");
+            var dialog=await WaitWindow(w=>w.ClassName=="#32770"&&w.Title.Contains("媒体"),10,token);
+            await SetDirectory(dialog,Path.GetDirectoryName(job.MediaPath),token);
+            var fileFrame=await ocr.Observe(dialog.Handle,token);NativeDesktop.Click(fileFrame,new Point((int)(fileFrame.Bounds.Width*0.46),(int)(fileFrame.Bounds.Height*0.884)));await Pause(150,token);
+            if(NativeDesktop.FocusedClass(dialog.Handle)!="Edit")throw new InvalidOperationException("文件名输入框未获得焦点。");
+            string name=Path.GetFileName(job.MediaPath);NativeDesktop.Key(dialog.Handle,65,17);NativeDesktop.Text(dialog.Handle,name);
+            await VerifyInput(dialog.Handle,name,token);
+            NativeDesktop.Key(dialog.Handle,13);await Pause(700,token);
+            DateTime deadline=DateTime.UtcNow.AddSeconds(30);OcrWord label=null;
+            while(DateTime.UtcNow<deadline){
+                frame=await Main(token);var matches=frame.Words.Where(w=>frame.Area(0.05,0.10,0.63,0.44).Contains(w.Center)&&FileText(w.text)==FileText(name)).ToArray();
+                if(matches.Length==1){label=matches[0];break;}await Pause(500,token);
+            }
+            if(label==null)throw new InvalidOperationException("素材库中未唯一找到刚导入的素材。");
+            // Hover the thumbnail, then locate its visible add icon by color and cross shape.
+            NativeDesktop.Hover(frame,new Point(label.x+40,(int)(label.y-45*NativeDesktop.Scale(editor.Handle))));await Pause(200,token);
+            frame=await Main(token);label=frame.Words.Single(w=>frame.Area(0.05,0.10,0.63,0.44).Contains(w.Center)&&FileText(w.text)==FileText(name));
+            Point add=FindAddIcon(frame,label);NativeDesktop.Click(frame,add);await Pause(600,token);
+            currentMedia=name;empty=false;await CheckOwnedDraft(token);Log("素材已加入专用时间线："+name);
+        }
+        internal static Point FindAddIcon(OcrFrame frame,OcrWord label){
+            var points=new List<Point>();float scale=NativeDesktop.Scale(frame.Window);
+            using(var image=new Bitmap(frame.SnapshotFile)){
+                for(int y=Math.Max(8,label.y-(int)(45*scale));y<Math.Min(image.Height-8,label.y);y++)for(int x=Math.Max(8,label.x);x<Math.Min(image.Width-8,label.x+(int)(165*scale));x++){
+                    Color center=image.GetPixel(x,y);if(center.R<180||center.G<180||center.B<180)continue;
+                    int s=Math.Max(4,(int)(6*scale));Color a=image.GetPixel(x+s,y+s),b=image.GetPixel(x-s,y-s);
+                    if(a.R<100&&a.G>130&&a.B>130&&b.R<100&&b.G>130&&b.B>130)points.Add(new Point(x,y));
+                }
+            }
+            if(points.Count==0)throw new InvalidOperationException("未确认素材缩略图的添加按钮；当前布局不受支持。");
+            int min=points.Min(p=>p.X),max=points.Max(p=>p.X);
+            if(max-min>24*scale)throw new InvalidOperationException("素材添加按钮候选不唯一。");
+            return new Point((int)points.Average(p=>p.X),(int)points.Average(p=>p.Y));
+        }
+        internal static OcrWord[] RecognitionEntries(OcrFrame frame,SubtitleMode mode,Rectangle region){
+            string[] names=mode==SubtitleMode.Manuscript?new[]{"文稿匹配","文箱匹配"}:new[]{"智能字幕","智能字慕"};
+            return names.SelectMany(name=>frame.Match(name,region)).ToArray();
+        }
+        public async Task Recognize(SubtitleJob job,SubtitleMode mode,string manuscript,CancellationToken token){
+            await CheckOwnedDraft(token);var frame=await Main(token);
+            var textTab=frame.Need("文本",frame.Area(0,0.035,0.45,0.08));
+            NativeDesktop.Click(frame,new Point(textTab.Center.X,textTab.Center.Y-(int)(16*NativeDesktop.Scale(editor.Handle))));await Pause(600,token);frame=await Main(token);
+            var left=new Rectangle(0,(int)(frame.Bounds.Height*0.09),(int)(110*NativeDesktop.Scale(editor.Handle)),(int)(frame.Bounds.Height*0.5));
+            string entry=mode==SubtitleMode.Manuscript?"文稿匹配":"智能字幕";
+            DateTime textEnd=DateTime.UtcNow.AddSeconds(12);
+            while(RecognitionEntries(frame,mode,left).Length==0&&!frame.Has("智能文本",left)&&DateTime.UtcNow<textEnd){await Pause(700,token);frame=await Main(token);}
+            if(RecognitionEntries(frame,mode,left).Length==0){
+                NativeDesktop.Click(frame,frame.Need("智能文本",left));await Pause(800,token);frame=await Main(token);
+            }
+            var entries=RecognitionEntries(frame,mode,left);if(entries.Length!=1)throw new InvalidOperationException("字幕模式入口未唯一确认："+entry);
+            NativeDesktop.Click(frame,entries[0]);await Pause(800,token);frame=await Main(token);
+            if(mode==SubtitleMode.Manuscript){
+                NativeDesktop.Click(frame,frame.Need("开始使用",frame.Area(0.08,0.08,0.62,0.40)));
+                var dialog=await WaitWindow(w=>w.Title=="输入文稿",10,token);var input=await ocr.Observe(dialog.Handle,token);
+                var placeholder=input.Need("在这里",input.Area(0,0.05,1,0.25),true);NativeDesktop.Click(input,new Point(placeholder.x+12,placeholder.y+12));
+                NativeDesktop.Text(dialog.Handle,manuscript);
+                int expected=manuscript.Replace("\r\n","\n").Length;
+                bool complete=false;DateTime inputEnd=DateTime.UtcNow.AddSeconds(Math.Max(30,expected/25+10));
+                do{
+                    await Pause(600,token);input=await ocr.Observe(dialog.Handle,token);
+                    var counters=input.Words.Select(w=>Regex.Match(w.text,@"(\d+)\s*[/／]\s*5000")).Where(m=>m.Success).ToArray();
+                    complete=counters.Length==1&&Int32.Parse(counters[0].Groups[1].Value)==expected;
+                }while(!complete&&DateTime.UtcNow<inputEnd);
+                if(!complete)throw new InvalidOperationException("未确认文稿输入完整，未提交匹配。");
+                NativeDesktop.Click(input,input.Need("开始匹配"));
+            }else NativeDesktop.Click(frame,frame.Need("开始识别",frame.Area(0.08,0.1,0.62,0.55)));
+            Log(mode==SubtitleMode.Manuscript?"等待剪映文稿匹配":"等待剪映智能识别");
+            DateTime deadline=DateTime.UtcNow.AddMinutes(10);int stable=0;
+            while(DateTime.UtcNow<deadline){
+                await Pause(1000,token);IntPtr active=NativeDesktop.GetForegroundWindow();
+                if(NativeDesktop.ProcessId(active)!=editor.ProcessId)throw new InvalidOperationException("识别期间窗口焦点切换，已暂停。");
+                var observation=await ocr.Observe(active,token);
+                foreach(string error in new[]{"识别失败","匹配失败","积分不足","网络错误","请登录","立即购买"})if(observation.Has(error,null,true))throw new InvalidOperationException("剪映提示："+error);
+                var inspector=observation.Area(0.45,0.035,0.3,0.11);
+                bool subtitleTools=observation.Has("字幕",inspector)||(observation.Has("文本",inspector)&&observation.Has("动画",inspector)&&observation.Has("朗读",inspector)&&observation.Has("数字人",inspector));
+                bool done=active==editor.Handle&&!observation.Has("识别中",null,true)&&subtitleTools;
+                stable=done?stable+1:0;if(stable>=2){await CheckOwnedDraft(token);Log("字幕已生成");return;}
+            }
+            throw new TimeoutException("等待字幕识别超过10分钟，已停止。");
+        }
+        async Task<OcrFrame> ExportFrame(IntPtr window,CancellationToken token){return await ocr.Observe(window,token);}
+        async Task<OcrFrame> WaitText(IntPtr window,string text,CancellationToken token){
+            DateTime end=DateTime.UtcNow.AddSeconds(15);OcrFrame frame;
+            do{await Pause(500,token);frame=await ocr.Observe(window,token);if(frame.Has(text))return frame;}while(DateTime.UtcNow<end);
+            throw new InvalidOperationException("对话框未就绪："+text);
+        }
+        public async Task ExportSrt(SubtitleJob job,string temporaryPath,CancellationToken token){
+            await CheckOwnedDraft(token);var frame=await Main(token);
+            Shortcut(editor.Handle,"exportVideo");
+            var dialog=await WaitWindow(w=>w.Title.StartsWith("导出-",StringComparison.Ordinal),10,token);frame=await WaitText(dialog.Handle,"标题",token);
+            var title=frame.Need("标题",frame.Area(0.5,0.04,0.5,0.25));
+            NativeDesktop.Click(frame,new Point((int)(frame.Bounds.Width*0.81),title.Center.Y));NativeDesktop.Key(dialog.Handle,65,17);
+            string basename=Path.GetFileNameWithoutExtension(temporaryPath);NativeDesktop.Text(dialog.Handle,basename);NativeDesktop.Key(dialog.Handle,9);await Pause(120,token);
+            frame=await ExportFrame(dialog.Handle,token);
+            if(!frame.Has(basename,frame.Area(0.65,0.05,0.35,0.2),true))throw new InvalidOperationException("导出文件名没有正确识别，未导出。");
+            var location=frame.Need("导出至",frame.Area(0.5,0.05,0.5,0.3));NativeDesktop.Click(frame,new Point((int)(frame.Bounds.Width*0.81),location.Center.Y));
+            var folder=await WaitWindow(w=>w.ClassName=="#32770"&&w.Title.Contains("导出路径"),10,token);
+            await SetDirectory(folder,Path.GetDirectoryName(temporaryPath),token);var choice=await ocr.Observe(folder.Handle,token);
+            NativeDesktop.Click(choice,choice.Need("选择文件夹",choice.Area(0.5,0.75,0.5,0.25)));await Pause(200,token);
+            frame=await ExportFrame(dialog.Handle,token);await EnsureCheckbox(dialog.Handle,"视频导出",false,token);
+            // Scroll the options pane only; no settings from the previous export are trusted.
+            for(int i=0;i<5;i++){
+                frame=await ExportFrame(dialog.Handle,token);
+                if(frame.Has("音频导出",null,true))await EnsureCheckbox(dialog.Handle,"音频导出",false,token);
+                frame=await ExportFrame(dialog.Handle,token);
+                if(frame.Has("GIF导出",null,true))await EnsureCheckbox(dialog.Handle,"GIF导出",false,token);
+                frame=await ExportFrame(dialog.Handle,token);
+                if(frame.Has("字幕导出",null,true))break;
+                NativeDesktop.Wheel(frame,new Point((int)(frame.Bounds.Width*0.9),(int)(frame.Bounds.Height*0.75)),-480);await Pause(150,token);
+            }
+            await EnsureCheckbox(dialog.Handle,"字幕导出",true,token);frame=await ExportFrame(dialog.Handle,token);
+            if(!frame.Has("SRT",frame.Area(0.6,0.3,0.4,0.6),true)){
+                var format=frame.Need("格式",frame.Area(0.5,0.5,0.5,0.4));NativeDesktop.Click(frame,new Point((int)(frame.Bounds.Width*0.81),format.Center.Y));await Pause(100,token);
+                frame=await ExportFrame(dialog.Handle,token);NativeDesktop.Click(frame,frame.Need("SRT",null,true));await Pause(100,token);
+            }
+            frame=await ExportFrame(dialog.Handle,token);if(!frame.Has("SRT",frame.Area(0.6,0.3,0.4,0.6),true))throw new InvalidOperationException("未确认字幕格式为 SRT。");
+            NativeDesktop.Click(frame,frame.Need("导出",frame.Area(0.5,0.88,0.5,0.12)));
+            DateTime deadline=DateTime.UtcNow.AddSeconds(60);long last=-1;int stable=0;
+            while(DateTime.UtcNow<deadline){
+                await Pause(500,token);
+                if(File.Exists(temporaryPath)){long size=new FileInfo(temporaryPath).Length;stable=size>0&&size==last?stable+1:0;last=size;if(stable>=2){SrtCheck.Validate(temporaryPath);break;}}
+            }
+            if(stable<2)throw new TimeoutException("没有找到有效的字幕导出文件。");
+            // Close only a successful export's own completion window.
+            var open=NativeDesktop.Windows(editor.ProcessId).Where(w=>w.Title.StartsWith("导出-",StringComparison.Ordinal)).ToArray();
+            if(open.Length==1){frame=await ExportFrame(open[0].Handle,token);var finish=frame.Match("完成");if(finish.Length==1)NativeDesktop.Click(frame,finish[0]);else if(frame.Has("关闭"))NativeDesktop.Click(frame,frame.Need("关闭"));else throw new InvalidOperationException("字幕已导出，但完成窗口未关闭；请手动关闭后重试。");await Pause(200,token);}
+            await CheckOwnedDraft(token);Log("SRT 已导出并校验");
+        }
+        async Task EnsureCheckbox(IntPtr window,string label,bool required,CancellationToken token){
+            var frame=await ExportFrame(window,token);var word=frame.Need(label,null,true);bool selected=Checkbox(frame,word);
+            if(selected==required)return;
+            NativeDesktop.Click(frame,new Point(word.x-(int)(14*NativeDesktop.Scale(window)),word.Center.Y));await Pause(150,token);
+            frame=await ExportFrame(window,token);if(Checkbox(frame,frame.Need(label,null,true))!=required)throw new InvalidOperationException("无法确认导出选项："+label);
+        }
+        internal static bool Checkbox(OcrFrame frame,OcrWord label){
+            int x=label.x-(int)(14*NativeDesktop.Scale(frame.Window)),y=label.Center.Y;int colored=0,gray=0;
+            using(var image=new Bitmap(frame.SnapshotFile))for(int dy=-3;dy<=3;dy++)for(int dx=-3;dx<=3;dx++){
+                Color c=image.GetPixel(x+dx,y+dy);if(c.R<110&&c.G>120&&c.B>120)colored++;else if(c.R>=55&&Math.Abs(c.R-c.G)<12&&Math.Abs(c.G-c.B)<12)gray++;
+            }
+            if(colored>5)return true;if(gray>15)return false;throw new InvalidOperationException("导出勾选框位置未确认："+label.text);
+        }
+        public async Task ClearOwnedTimeline(CancellationToken token){
+            await CheckOwnedDraft(token);var frame=await Main(token);
+            NativeDesktop.Click(frame,new Point((int)(frame.Bounds.Width*0.3),(int)(frame.Bounds.Height*0.91)));
+            NativeDesktop.Key(editor.Handle,65,17);Shortcut(editor.Handle,"del");await Pause(400,token);
+            frame=await Main(token);if(!EmptyTimeline(frame))throw new InvalidOperationException("未确认时间线已清空，未处理下一条。");
+            empty=true;currentMedia=null;await CheckOwnedDraft(token);Log("专用时间线已清空");
+        }
+        public void Dispose(){ocr.Dispose();}
+    }
+}

@@ -1,6 +1,6 @@
 # 小鹿的妙妙工具箱
 
-独立 Windows EXE 是后续开发的主入口。达芬奇插件 v5.7 保留原样，源码位于 `plugins/resolve`。剪映当前只有入口，尚未接入。
+独立 Windows EXE 是后续开发的主入口。达芬奇插件 v5.7 保留原样，源码位于 `plugins/resolve`。已发布版剪映仍为占位入口；剪映试验分支已接入本地 OCR、Windows 窗口控制和字幕批处理执行器，实际验证进度见 `docs/JIANYING_SUBTITLE_BATCH.md`。
 
 当前源码、本地独立 EXE 和 Releases 最新版本均为 v6.1.6。左侧导航为首页、达芬奇模块、剪映、设置；达芬奇模块内分为时间线工具和文件夹同步，并集中提供连接与运行库选择。最小化保留任务栏窗口，关闭窗口后隐藏到托盘。
 
@@ -18,6 +18,7 @@
 ```text
 src/desktop/                 Windows Forms 独立界面、配置、托盘和连接客户端
 src/connectors/resolve/      无界面的达芬奇连接进程、复用的功能核心与复制组件
+src/connectors/jianying/     剪映字幕配对、本地 OCR、窗口控制、SRT 校验与串行执行器
 plugins/resolve/            保留的达芬奇插件 v5.7、安装脚本和说明
 assets/                     程序图标
 build/build_desktop.py       从源码构建并打包独立 EXE
@@ -45,6 +46,15 @@ python build/build_desktop.py
 python build/build_resolve_plugin.py
 ```
 
+剪映试验包单独构建，不替换已发布的稳定包。先将已校验的模型、字典、manifest.json及许可证放在 `outputs/ocr-models/PP-OCRv5-mobile`；模型二进制不提交到源码仓库：
+
+```powershell
+python build/prepare_jianying_runtime.py
+python build/build_desktop.py --jianying
+```
+
+试验包包含便携 Python、RapidOCR、ONNX Runtime 和 PP-OCRv5 中文轻量模型。保留 EXE 旁完整的 `jianying-runtime` 目录；不需要用户另装 Python，不使用 GPT 识别界面。字幕识别/文稿匹配仍由剪映执行。运行时占用前台鼠标键盘，Esc 或“停止”中止；遇到焦点丢失、未知弹窗或校验失败会暂停。
+
 使用 Windows 自带的 .NET Framework C# 编译器，无需安装 .NET SDK。产物是包含图标、Lua 连接模块和 PowerShell 素材复制组件的单个 EXE。
 
 运行界面不需要达芬奇启动；使用达芬奇功能时需要 Resolve Studio 和本地脚本连接。连接模块会自动识别运行库，也可在设置中选择 `fuscript.exe`。
@@ -56,6 +66,8 @@ python build/build_resolve_plugin.py
 - `--live-ui-smoke-test <输出目录>`：只读加载真实项目并保存独立界面截图，不执行修改。
 - `tests/bridge_spec.lua`：用模拟 Resolve 对象检查改名、复制、轨道、渲染、真实本地 SRT 文件写入及同步状态转换；媒体导入为模拟调用。
 - `python tests/run_sync_recovery.py`：模拟连接代次变化，验证同步恢复、原绑定、跨项目隔离、手动停止、恢复失败和 EXE 生命周期。
+- `python tests/run_jianying_subtitle.py`：模拟检查文稿配对、缺失/冲突、SRT 有效性、中止和失败停止；不操作真实剪映。当前剪映开发状态见 `docs/JIANYING_SUBTITLE_BATCH.md`。
+- `python tests/run_jianying_automation.py`：离线检查 OCR 文本定位、添加按钮/导出复选框判断和快捷键解析，不发送桌面输入。
 
 后续剪映连接应放在 `src/connectors/jianying`，保持与达芬奇 API、项目对象和目录绑定隔离。
 

@@ -37,6 +37,7 @@ namespace Xiaolu.Desktop {
             Navigate("达芬奇模块");SelectResolveView("文件夹同步");Check(resolvePages["文件夹同步"].Parent==resolveContent,"sync nested in Resolve module");Check(syncSource.Parent is RoundedInputFrame&&syncTarget.Parent is RoundedInputFrame,"rounded sync inputs");CaptureWindow(this,Path.Combine(folder,"09-sync.png"));Navigate("设置");
             var note=(Label)Controls.Find("SettingsNote",true)[0];Check(note.ClientSize.Height-note.Padding.Vertical>=note.Font.Height*2,"settings note fits both lines");CaptureWindow(this,Path.Combine(folder,"10-settings.png"));
             foreach(var combo in Descendants(pages["设置"]).OfType<ComboBox>())CheckComboPopup(combo);
+            CheckJianyingPreview(folder);Navigate("设置");
             int caption;int hr=WindowChrome.DwmGetWindowAttribute(Handle,35,out caption,4);if(hr==0)Check(caption==WindowChrome.ColorRef(CurrentPalette.Background),"caption follows palette");
             Preferences.Theme="浅薄荷";Preferences.Save();Check(Settings.Load().Theme=="浅薄荷","settings persistence");
             var many=new System.Collections.Generic.List<object>();for(int i=0;i<60;i++)many.Add(Data.Map("id","scroll"+i,"index",i+1,"name",i.ToString("000"),"folder","Master / 精剪","tracks",1,"outputName",i.ToString("000")));
@@ -47,6 +48,17 @@ namespace Xiaolu.Desktop {
             var changed=Data.Obj(state);changed["projectId"]="different-project";changed["projectName"]="另一个项目";changed["timelines"]=new object[0];ApplySnapshot(changed);Check(Timelines.Count==0&&CurrentId=="different-project","project switch refresh");
             Close();Check(!IsDisposed&&!Visible&&timer.Enabled,"close hides while dispatcher remains alive");Restore();Check(Visible,"restore hidden standalone window");
             testMode=false;WindowState=FormWindowState.Minimized;Check(Visible&&ShowInTaskbar&&WindowState==FormWindowState.Minimized&&timer.Enabled,"minimize stays on taskbar");Restore();testMode=true;
+        }
+        void CheckJianyingPreview(string folder){
+            string fixture=Path.Combine(folder,"jianying-fixture"),media=Path.Combine(fixture,"素材"),texts=Path.Combine(fixture,"文稿"),output=Path.Combine(fixture,"输出");
+            Directory.CreateDirectory(media);Directory.CreateDirectory(texts);
+            File.WriteAllText(Path.Combine(media,"167.mp4"),"mock media");File.WriteAllText(Path.Combine(media,"293.mp4"),"mock media");File.WriteAllText(Path.Combine(texts,"第167集.md"),"测试台词");
+            Navigate("剪映");jianyingSource.Text=media;jianyingManuscripts.Text=texts;jianyingOutput.Text=output;jianyingMode.SelectedIndex=1;ScanJianyingJobs();
+            Check(jianyingJobs.Rows.Count==2,"Jianying media preview");Check(Convert.ToString(jianyingJobs.Rows[0].Cells[2].Value)=="第167集.md","Jianying episode alias pairing");
+            Check(Convert.ToString(jianyingJobs.Rows[1].Cells[4].Value)=="缺少对应文稿","Jianying missing manuscript visible");Check(!Convert.ToBoolean(jianyingJobs.Rows[1].Cells[0].Value),"missing manuscript unchecked");Check(!Directory.Exists(output),"Jianying scan never creates exports");
+            foreach(var palette in Palette.All){CurrentPalette=palette;ApplyTheme();Check(jianyingJobs.DefaultCellStyle.BackColor==palette.Surface,"Jianying theme grid");CheckComboPopup(jianyingMode);CaptureWindow(this,Path.Combine(folder,"jianying-"+palette.Name+".png"));}
+            jianyingMode.SelectedIndex=0;Check(!jianyingManuscripts.Enabled&&!jianyingPickManuscripts.Enabled&&jianyingJobs.Rows.Count==0,"Jianying mode clears stale preview");ScanJianyingJobs();Check(jianyingJobs.Rows.Cast<DataGridViewRow>().All(r=>Convert.ToString(r.Cells[4].Value)=="可处理"),"speech mode needs no manuscript");
+            jianyingSource.Text+="x";Check(jianyingJobs.Rows.Count==0,"Jianying path edit clears stale preview");
         }
         static void CheckComboPopup(ComboBox combo){
             if(!combo.Visible||!combo.Enabled||combo.Items.Count==0)return;int before=combo.SelectedIndex;

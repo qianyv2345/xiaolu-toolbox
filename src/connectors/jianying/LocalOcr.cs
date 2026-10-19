@@ -1,0 +1,81 @@
+using System;
+using System.Collections;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Drawing;
+using System.IO;
+using System.Linq;
+using System.Text;
+using System.Threading;
+using System.Threading.Tasks;
+using System.Web.Script.Serialization;
+
+namespace Xiaolu.Jianying {
+    internal sealed class OcrWord {
+        public string text { get; set; } public double score { get; set; }
+        public int x { get; set; } public int y { get; set; } public int width { get; set; } public int height { get; set; }
+        internal Point Center { get { return new Point(x+width/2,y+height/2); } }
+    }
+    internal sealed class OcrReply { public bool ok { get; set; } public bool ready { get; set; } public string error { get; set; } public OcrWord[] items { get; set; } }
+    internal sealed class OcrFrame {
+        internal IntPtr Window;internal Rectangle Bounds;internal OcrWord[] Words;internal string SnapshotFile;
+        internal static string Normal(string value){return new string((value??"").Where(c=>!Char.IsWhiteSpace(c)).ToArray()).ToLowerInvariant();}
+        internal OcrWord[] Match(string text,Rectangle? region=null,bool contains=false){
+            string wanted=Normal(text);
+            return Words.Where(w=>w.score>=0.50&&(!region.HasValue||region.Value.Contains(w.Center))&&(contains?Normal(w.text).Contains(wanted):Normal(w.text)==wanted)).ToArray();
+        }
+        internal bool Has(string text,Rectangle? region=null,bool contains=false){return Match(text,region,contains).Length>0;}
+        internal OcrWord Need(string text,Rectangle? region=null,bool contains=false){
+            var matches=Match(text,region,contains);
+            if(matches.Length!=1)throw new InvalidOperationException("界面文字“"+text+"”未唯一定位（"+matches.Length+"处），已停止操作。");
+            return matches[0];
+        }
+        internal Rectangle Area(double left,double top,double width,double height){return new Rectangle((int)(Bounds.Width*left),(int)(Bounds.Height*top),(int)(Bounds.Width*width),(int)(Bounds.Height*height));}
+    }
+    internal sealed class LocalOcr:IDisposable {
+        readonly string runtime,sessionFolder;Process process;readonly JavaScriptSerializer json=new JavaScriptSerializer{MaxJsonLength=4*1024*1024};int counter;bool disposed;
+        internal LocalOcr(string directory,string session){runtime=directory;sessionFolder=session;}
+        internal static string FindRuntime(){
+            string beside=Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"jianying-runtime");
+            return Directory.Exists(beside)?beside:null;
+        }
+        internal static bool Available(string directory){return directory!=null&&File.Exists(Path.Combine(directory,"python","python.exe"))&&File.Exists(Path.Combine(directory,"ocr_worker.py"))&&File.Exists(Path.Combine(directory,"runtime-ready.json"));}
+        async Task<string> Read(CancellationToken token){
+            Task<string> line=process.StandardOutput.ReadLineAsync();
+            if(await Task.WhenAny(line,Task.Delay(45000,token))!=line){Dispose();token.ThrowIfCancellationRequested();throw new TimeoutException("本地 OCR 响应超时。");}
+            string value=await line;if(value==null)throw new IOException("本地 OCR 进程已结束，请检查运行库。");return value;
+        }
+        internal async Task Start(CancellationToken token){
+            if(process!=null)return;
+            if(!Available(runtime))throw new FileNotFoundException("缺少随包的本地 OCR 运行库，请使用包含 jianying-runtime 的试验包。");
+            Directory.CreateDirectory(sessionFolder);
+            var info=new ProcessStartInfo(Path.Combine(runtime,"python","python.exe"),"-u \""+Path.Combine(runtime,"ocr_worker.py")+"\""){
+                UseShellExecute=false,CreateNoWindow=true,RedirectStandardInput=true,RedirectStandardOutput=true,RedirectStandardError=true,
+                StandardOutputEncoding=Encoding.UTF8,StandardErrorEncoding=Encoding.UTF8,WorkingDirectory=runtime
+            };
+            info.EnvironmentVariables["PYTHONUTF8"]="1";info.EnvironmentVariables["PYTHONDONTWRITEBYTECODE"]="1";
+            process=new Process{StartInfo=info};
+            process.ErrorDataReceived+=(s,e)=>{if(e.Data!=null)try{File.AppendAllText(Path.Combine(sessionFolder,"ocr-runtime.log"),e.Data+Environment.NewLine,Encoding.UTF8);}catch{}};
+            process.Start();process.BeginErrorReadLine();
+            var reply=json.Deserialize<OcrReply>(await Read(token));if(!reply.ready)throw new IOException("本地 OCR 未就绪。");
+        }
+        internal async Task<OcrFrame> Observe(IntPtr window,CancellationToken token){
+            token.ThrowIfCancellationRequested();NativeDesktop.RequireForeground(window);await Start(token);NativeDesktop.RequireForeground(window);
+            Rectangle bounds=NativeDesktop.Bounds(window);string imagePath=Path.Combine(sessionFolder,"frame.png");
+            using(var image=new Bitmap(bounds.Width,bounds.Height)){
+                using(var graphics=Graphics.FromImage(image))graphics.CopyFromScreen(bounds.Location,Point.Empty,bounds.Size);
+                image.Save(imagePath,System.Drawing.Imaging.ImageFormat.Png);
+            }
+            NativeDesktop.RequireForeground(window);
+            byte[] request=Encoding.UTF8.GetBytes(json.Serialize(new{image=imagePath})+"\n");
+            await process.StandardInput.BaseStream.WriteAsync(request,0,request.Length,token);await process.StandardInput.BaseStream.FlushAsync(token);
+            var reply=json.Deserialize<OcrReply>(await Read(token));
+            if(!reply.ok)throw new IOException("本地 OCR 失败："+reply.error);
+            NativeDesktop.RequireForeground(window);counter++;
+            var words=reply.items??new OcrWord[0];
+            File.WriteAllText(Path.Combine(sessionFolder,"last-ocr.json"),json.Serialize(new{step=counter,items=words}),new UTF8Encoding(false));
+            return new OcrFrame{Window=window,Bounds=bounds,Words=words,SnapshotFile=imagePath};
+        }
+        public void Dispose(){if(disposed)return;disposed=true;if(process!=null){try{if(!process.HasExited)process.Kill();}catch{}process.Dispose();process=null;}}
+    }
+}
