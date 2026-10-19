@@ -16,7 +16,7 @@ namespace Xiaolu.Recording {
         internal CaptureState State=CaptureState.Idle;
         internal string FilePath="",Error="",DiagnosticPath="";string sessionLog="",sessionStem="",nativeLog="";internal int OutputWidth,OutputHeight;
         internal event Action<byte[]> PreviewFrame;int previewPending;bool previewEnabled=true;
-        internal event Action Changed;
+        internal event Action Changed;internal event Action<string> Saved;
         internal RecordingSession(){context=SynchronizationContext.Current;if(context==null)throw new InvalidOperationException("录屏必须在界面线程初始化。");}
         internal bool Active {get{return State==CaptureState.Starting||State==CaptureState.Recording||State==CaptureState.Paused||State==CaptureState.Stopping;}}
         internal TimeSpan Elapsed {get{return elapsedBase+clock.Elapsed;}}
@@ -77,7 +77,11 @@ namespace Xiaolu.Recording {
             if(reservedName!=null){reservedName.Dispose();reservedName=null;}
             Trace("FINISH "+(Error==""?"saved":"failed: "+Error));
             State=Error==""?CaptureState.Idle:CaptureState.Failed;
-            if(completion!=null)completion.TrySetResult(Error=="");Notify();
+            // A completion continuation may immediately start another recording.
+            // Publish this completed file before releasing that continuation.
+            var finished=completion;string path=FilePath;bool saved=Error=="";
+            if(saved&&Saved!=null)try{Saved(path);}catch(Exception callbackError){Trace("SAVED notification failed: "+callbackError.Message);}
+            Notify();if(finished!=null)finished.TrySetResult(saved);
         }
         void Send(string command){try{if(input!=null)input.WriteLine(command);}catch(Exception error){Error="录屏命令发送失败："+error.Message;Notify();}}
         internal void SetPreviewEnabled(bool value){if(!Active||value==previewEnabled)return;previewEnabled=value;Send(value?"preview-on":"preview-off");}

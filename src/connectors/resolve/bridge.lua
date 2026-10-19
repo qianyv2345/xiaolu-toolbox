@@ -40,7 +40,7 @@ local function save_session(s)
     if s.file and s.lock then M.sync_save(s.file,s.binding,s.records) end
 end
 local function pause_one(s,message)
-    s.next=0
+    s.next=0;s.rescanPending=nil
     if not s.desired then s.once=false end
     if s.scanClose then s.scanClose();s.scanClose=nil;s.scan=nil end
     local ok,err=pcall(save_session,s)
@@ -87,7 +87,7 @@ local function sync_step(p,s,immediate)
         local ok,node=coroutine.resume(s.scan);assert(ok,node)
         if coroutine.status(s.scan)=='dead' then
             for path in pairs(s.records) do if not s.seen[path] and not M.exists(path) then s.counts.removed=s.counts.removed+1 end end
-            s.scanClose();s.scanClose=nil;s.scan=nil;s.retry=false;save_session(s);s.next=now+s.interval
+            s.scanClose();s.scanClose=nil;s.scan=nil;s.retry=false;save_session(s);s.next=s.rescanPending and 0 or now+(s.counts.waiting>0 and math.min(2,s.interval) or s.interval);s.rescanPending=nil
             s.message='本轮完成：新增 '..s.counts.imported..'，已有 '..s.counts.existing..'，修改 '..s.counts.updated..'，等待 '..s.counts.waiting..'，失败 '..s.counts.failed..'，源文件移除 '..s.counts.removed
             M.sync_trace('scan_complete',{projectId=s.projectId,source=s.source,counts=s.counts})
             if s.bins[''] then M.sync_trace('root_after',{folderId=identity(s.bins['']),clips=M.sync_inventory(s.bins[''])}) end
@@ -186,6 +186,22 @@ local function execute(req)
     if action=='exit' then for _,s in pairs(sessions) do s.desired=false;pause(s,'已停止') end;return {message='已退出'} end
     local p=guard(req.projectId)
     if action=='sync_stop' then local s=sessions[req.projectId];if s then s.desired=false;pause(s,'已停止') end;return tick() end
+    if action=='sync_saved' then
+        local s=sessions[req.projectId]
+        if s and s.desired and type(a.path)=='string' then
+            local key=M.sync_key(a.path)
+            for _,child in ipairs(s.children or {s}) do
+                local root=M.sync_key(child.source):gsub('\\+$','')..'\\'
+                if key:sub(1,#root)==root then
+                    child.failed[key]=nil;child.completed=false
+                    if child.scan then child.rescanPending=true else child.next=0 end
+                    s.cursor=1;for index,entry in ipairs(s.children or {s}) do if entry==child then s.cursor=index;break end end
+                    M.sync_trace('recording_saved',{source=child.source,path=a.path})
+                end
+            end
+        end
+        return tick()
+    end
     if action=='sync_start' or action=='sync_now' then
         local existing=sessions[req.projectId]
         if existing and existing.desired then

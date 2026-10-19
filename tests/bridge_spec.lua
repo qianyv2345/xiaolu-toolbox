@@ -124,6 +124,34 @@ request('tick',{},function(r)
     check(count>0,'existing folder statuses were checked')
 end)
 request('sync_stop',{},function(r) check(r.data.sync.state=='stopped' and r.data.sync.checking==false,'stopping monitoring clears checking status') end)
+-- Recording markers must block partial MP4s; pending files retry promptly without a manual sync.
+local recording=other..'\\recording.mp4';local marker=recording..'.recording'
+local ffi=require('ffi');local kernel=ffi.load('kernel32')
+local function delete_test_file(path)
+    local n=kernel.MultiByteToWideChar(65001,8,path,#path,nil,0);local wide=ffi.new('wchar_t[?]',n+1)
+    assert(kernel.MultiByteToWideChar(65001,8,path,#path,wide,n)==n);assert(kernel.DeleteFileW(wide)~=0)
+end
+request('sync_saved',{path=recording},function(r) check(r.ok and r.data.sync.state=='stopped' and imports==4,'save notification never enables stopped monitoring') end)
+request('sync_start',{sources={source,other},targetId='unique:'..a.root.id,interval=180},function(r) check(r.ok,'long-interval monitoring starts') end)
+for i=1,3 do request('tick',{},function(r) check(r.ok,'initial long-interval scan') end) end
+request('tick',{},function(r) assert(M.write_new(recording,'test-mp4'));assert(M.write_new(marker,'active'));now=now+181 end)
+for i=1,4 do request('tick',{},function(r) check(r.ok,'recording scan') end) end
+request('tick',{},function(r)
+    check(r.data.sync.counts.waiting==1 and imports==4,'in-progress MP4 waits instead of importing')
+    local found=false;for _,row in ipairs(r.data.sync.rows) do if row.status=='正在录制，保存后自动同步' then found=true end end;check(found,'recording wait has specific explanation')
+    delete_test_file(marker);now=now+3
+end)
+for i=1,4 do request('tick',{},function(r) check(r.ok,'automatic pending-file retry') end) end
+request('tick',{},function(r) now=now+3 end)
+for i=1,4 do request('tick',{},function(r) check(r.ok,'automatic stable-file retry') end) end
+request('tick',{},function(r) check(imports==5,'finished recording imports automatically before 180-second interval') end)
+local saved=other..'\\saved.mp4'
+request('tick',{},function(r) assert(M.write_new(saved,'saved-mp4')) end)
+request('sync_saved',{path=saved},function(r) check(r.ok and r.data.sync.counts.waiting==1,'saved notification expedites the matching root');now=now+4 end)
+for i=1,4 do request('tick',{},function(r) check(r.ok,'saved recording stable retry') end) end
+request('tick',{},function(r) check(imports==6,'saved recording notification completes automatically') end)
+request('sync_stop',{},function(r) check(r.ok,'stop after recording checks') end)
+request('sync_saved',{path=saved},function(r) check(r.ok and r.data.sync.state=='stopped' and imports==6,'late save notification preserves manual stop') end)
 request('exit',{},function(r) check(r.ok,'graceful exit') end)
 local index=0;local oldLines=io.lines
 io.lines=function()

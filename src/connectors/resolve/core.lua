@@ -1127,11 +1127,12 @@ function M.sync_child(pool,parent,name)
     return created,true
 end
 function M.sync_ready(node,observed)
+    if M.exists(node.path..'.recording') then return false,'正在录制，保存后自动同步' end
     local key=M.sync_key(node.path);local old=observed[key];local now=os.time()
     if not old or old.fingerprint~=node.fingerprint then old={fingerprint=node.fingerprint,since=now};observed[key]=old end
-    if (node.age or 0)<3 and now-old.since<3 then return false end
+    if (node.age or 0)<3 and now-old.since<3 then return false,'等待文件稳定，稍后自动重试' end
     local h=win.CreateFileW(winpath(node.path),0x80000000,5,nil,3,0x80,nil)
-    if h==invalid then return false end
+    if h==invalid then return false,'文件仍被写入或占用，稍后自动重试' end
     win.CloseHandle(h);return true
 end
 local function syncClipPath(clip)
@@ -1170,7 +1171,8 @@ function M.sync_file(pool,folder,node,records,observed,failed,retry,indexes)
         return 'existing','已存在'
     end
     if not retry and failed[key]==node.fingerprint then return 'failed','导入失败，点击立即同步重试' end
-    if not M.sync_ready(node,observed) then return 'waiting','等待文件写入完成' end
+    local ready,reason=M.sync_ready(node,observed)
+    if not ready then return 'waiting',reason or '等待文件写入完成' end
     local original=assert(pool:GetCurrentFolder(),'无法读取媒体池当前位置')
     local ok,message=pcall(function()
         assert(pool:SetCurrentFolder(folder)==true and sameFolder(pool:GetCurrentFolder(),folder),'无法切换到同步文件夹')

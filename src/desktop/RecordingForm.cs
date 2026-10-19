@@ -32,7 +32,7 @@ namespace Xiaolu.Desktop {
         DateTime captureTargetsUpdated=DateTime.MinValue;int captureTargetMode=-1;CaptureTarget captureRememberedTarget;
         const int RecordHotkey=0x5841,PauseHotkey=0x5842;
         void BuildRecording(){
-            var layout=UI.Stack(Page("录屏"),48,44,44,44,44,44,46,46,0);
+            var layout=UI.Stack(Page("录屏"),48,44,44,44,44,44,46,46,42,0);
             layout.Controls.Add(new Label{Text="录屏",Dock=DockStyle.Fill,Font=new Font(Font.FontFamily,18,FontStyle.Bold)},0,0);
             captureFolder=UI.Text(470);captureFolder.Text=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyVideos),"小鹿录屏");
             var browse=UI.Button("选择文件夹",(s,e)=>{string path=FolderPicker.Choose(this,"选择录屏保存目录",captureFolder.Text);if(path!=null)captureFolder.Text=path;},130);
@@ -60,12 +60,12 @@ namespace Xiaolu.Desktop {
             capturePreview=new PictureBox{Dock=DockStyle.Fill,SizeMode=PictureBoxSizeMode.Zoom,Margin=Padding.Empty};
             captureResult=new Label{Text="MP4（H.264）· 视频码率可选 · 关闭窗口继续录制，从托盘退出时先保存。",Dock=DockStyle.Fill,AutoEllipsis=true,Padding=new Padding(0,8,0,0)};
             capturePreviewToggle=new CheckBox{Text="显示预览",Checked=true,AutoSize=true,Margin=new Padding(0,3,12,0)};
-            previewHost.Controls.Add(UI.Row(capturePreviewToggle,capturePreviewHint),0,0);previewHost.Controls.Add(capturePreview,0,1);previewHost.Controls.Add(captureResult,0,2);layout.Controls.Add(previewHost,0,8);
+            previewHost.Controls.Add(UI.Row(capturePreviewToggle,capturePreviewHint),0,0);previewHost.Controls.Add(capturePreview,0,1);previewHost.Controls.Add(captureResult,0,2);layout.Controls.Add(previewHost,0,9);BuildCaptureFloatingControls(layout);
             captureInputs.AddRange(new Control[]{captureMode,captureTarget,captureFps,captureCursor,captureSystem,captureMic,captureResolution,captureBitrate,captureFolder,browse,captureRefresh,captureRegion,refreshAudio});
             captureMode.SelectedIndexChanged+=(s,e)=>{if(captureFilling)return;captureCrop=Rectangle.Empty;RefreshCaptureTargets();};
             captureTarget.SelectedIndexChanged+=(s,e)=>{if(captureFilling)return;captureCrop=Rectangle.Empty;captureNotice="";captureRememberedTarget=captureTarget.SelectedItem as CaptureTarget;InvalidateCapturePreview();UpdateCaptureUi();};
             captureResolution.SelectedIndexChanged+=(s,e)=>{InvalidateCapturePreview();UpdateCaptureUi();};
-            captureTimer=new System.Windows.Forms.Timer{Interval=250};captureTimer.Tick+=(s,e)=>{AutoRefreshCaptureTargets();UpdateCaptureUi();RefreshCapturePreview();};captureTimer.Start();
+            captureTimer=new System.Windows.Forms.Timer{Interval=250};captureTimer.Tick+=(s,e)=>{AutoRefreshCaptureTargets();UpdateCaptureUi();RefreshCapturePreview();FlushCaptureSync();};captureTimer.Start();
             captureTarget.DropDown+=(s,e)=>RefreshCaptureTargets();
             InitializeCapturePreview();LoadCapturePreferences();
             capturePreview.Visible=capturePreviewToggle.Checked;if(!capturePreviewToggle.Checked)capturePreviewHint.Text="预览已关闭，录制不受影响。";capturePreviewToggle.CheckedChanged+=(s,e)=>{InvalidateCapturePreview();capturePreview.Visible=capturePreviewToggle.Checked;if(capture!=null)capture.SetPreviewEnabled(capturePreviewToggle.Checked&&Visible&&pages["录屏"].Visible);if(!capturePreviewToggle.Checked)capturePreviewHint.Text="预览已关闭，录制不受影响。";SaveCapturePreferences();};RefreshCaptureTargets();UpdateCaptureUi();
@@ -74,7 +74,7 @@ namespace Xiaolu.Desktop {
             Shown+=async(s,e)=>await RefreshCaptureAudio();
             HandleCreated+=(s,e)=>RegisterCaptureKeys();HandleDestroyed+=(s,e)=>UnregisterCaptureKeys();
         }
-        void EnsureCapture(){if(capture==null){capture=new RecordingSession();capture.Changed+=UpdateCaptureUi;capture.PreviewFrame+=bytes=>{if(capturePreviewToggle.Checked&&pages["录屏"].Visible&&Visible&&WindowState!=FormWindowState.Minimized){ShowCapturePreview(bytes);capturePreviewFrames++;}};}}
+        void EnsureCapture(){if(capture==null){capture=new RecordingSession();capture.Changed+=UpdateCaptureUi;capture.Saved+=CaptureSaved;capture.PreviewFrame+=bytes=>{if(capturePreviewToggle.Checked&&pages["录屏"].Visible&&Visible&&WindowState!=FormWindowState.Minimized){ShowCapturePreview(bytes);capturePreviewFrames++;}};}}
         void AutoRefreshCaptureTargets(){
             if(!Visible||WindowState==FormWindowState.Minimized||!pages["录屏"].Visible||captureTarget.DroppedDown||capturePreparing||(capture!=null&&capture.Active)||(DateTime.UtcNow-captureTargetsUpdated).TotalSeconds<2)return;
             RefreshCaptureTargets();
@@ -110,7 +110,7 @@ namespace Xiaolu.Desktop {
         }
         async Task StartCapture(){
             if(capturePreparing||(capture!=null&&capture.Active))return;
-            capturePreparing=true;UpdateCaptureUi();
+            captureFloatingSuppressed=false;capturePreparing=true;UpdateCaptureUi();
             captureNotice="";
             try{
                 
@@ -144,6 +144,7 @@ namespace Xiaolu.Desktop {
             capturePause.Text=capture!=null&&capture.State==CaptureState.Paused?"继续":"暂停";
             if(captureTrayStop!=null){captureTrayStop.Visible=active;captureTrayStop.Enabled=active&&capture.State!=CaptureState.Stopping;}
             if(active&&tray!=null)tray.Text="小鹿的妙妙工具箱 · "+(capture.State==CaptureState.Paused?"录屏已暂停":capture.State==CaptureState.Stopping?"录屏保存中":"正在录屏")+" "+capture.Elapsed.ToString(@"hh\:mm\:ss");
+            UpdateCaptureFloating();
             if(capture==null){if(captureNotice!="")captureStatus.Text=captureNotice;return;}
             captureTime.Text=capture.Elapsed.ToString(@"hh\:mm\:ss");
             if(active)captureStatus.Text=capture.State==CaptureState.Starting?"正在启动录制…":capture.State==CaptureState.Paused?"已暂停":capture.State==CaptureState.Stopping?"正在保存 MP4…":"正在录制";
@@ -164,14 +165,16 @@ namespace Xiaolu.Desktop {
         protected override void WndProc(ref Message m){if(m.Msg==0x0312){if(captureEditingHotkeys)return;if(m.WParam.ToInt32()==RecordHotkey){ToggleCapture();return;}if(m.WParam.ToInt32()==PauseHotkey){PauseCapture();return;}}base.WndProc(ref m);}
         async void ToggleCapture(){if(capturePreparing)return;if(capture!=null&&capture.Active)await StopCapture();else await StartCapture();}
         void ConfigureRecordingTray(){captureTrayStop=new ToolStripMenuItem("停止录屏并保存",null,async(s,e)=>await StopCapture()){Visible=false};trayMenu.Items.Insert(2,captureTrayStop);}
-        internal void ShowRecordingWorkbench(){captureWorkbench=true;tray.Visible=true;Text="小鹿的妙妙工具箱 · 6.2.7 轻量录屏独立试用（不连接达芬奇）";Restore();Navigate("录屏");RegisterCaptureKeys();}
+        internal void ShowRecordingWorkbench(){captureWorkbench=true;tray.Visible=true;Text="小鹿的妙妙工具箱 · 6.2.8 轻量录屏独立试用（不连接达芬奇）";Restore();Navigate("录屏");RegisterCaptureKeys();}
+        bool captureLoadingPreferences;
         string CapturePreferencesPath {get{return Path.Combine(Settings.Folder,"录屏设置.json");}}
-        void LoadCapturePreferences(){try{if(!File.Exists(CapturePreferencesPath))return;var data=Data.Parse(File.ReadAllText(CapturePreferencesPath));string folder=Data.Text(data,"folder");if(!String.IsNullOrWhiteSpace(folder))captureFolder.Text=folder;captureFps.SelectedIndex=Data.Number(data,"fps",30)==60?1:0;captureCursor.Checked=!Data.Bool(data,"hideCursor");capturePreviewToggle.Checked=!Data.Bool(data,"hidePreview");if(Data.Get(data,"startHotkey")!=null)captureStartKey=(Keys)Data.Number(data,"startHotkey");if(Data.Get(data,"pauseHotkey")!=null)capturePauseKey=(Keys)Data.Number(data,"pauseHotkey");if(!ValidCaptureKey(captureStartKey))captureStartKey=Keys.Control|Keys.Shift|Keys.F9;if(!ValidCaptureKey(capturePauseKey))capturePauseKey=Keys.Control|Keys.Shift|Keys.F10;captureResolution.SelectedIndex=Math.Max(0,Math.Min(4,Data.Number(data,"resolution")));int rate=Data.Number(data,"bitrate",8000000);for(int i=0;i<captureBitrate.Items.Count;i++)if(Convert.ToString(captureBitrate.Items[i])==(rate/1000000)+" Mbps")captureBitrate.SelectedIndex=i;}catch{}}
-        void SaveCapturePreferences(){Directory.CreateDirectory(Settings.Folder);string temp=CapturePreferencesPath+".tmp";File.WriteAllText(temp,Data.Serialize(Data.Map("folder",captureFolder.Text.Trim(),"fps",captureFps.SelectedIndex==1?60:30,"hideCursor",!captureCursor.Checked,"hidePreview",!capturePreviewToggle.Checked,"startHotkey",(int)captureStartKey,"pauseHotkey",(int)capturePauseKey,"resolution",captureResolution.SelectedIndex,"bitrate",SelectedCaptureBitrate(),"outputDevice",CaptureDeviceId(captureSystem,captureOutputs),"inputDevice",CaptureDeviceId(captureMic,captureMics),"systemEnabled",captureSystem.SelectedIndex>0,"micEnabled",captureMic.SelectedIndex>0)));if(File.Exists(CapturePreferencesPath))File.Replace(temp,CapturePreferencesPath,null);else File.Move(temp,CapturePreferencesPath);}
+        void LoadCapturePreferences(){try{captureLoadingPreferences=true;if(!File.Exists(CapturePreferencesPath))return;var data=Data.Parse(File.ReadAllText(CapturePreferencesPath));string folder=Data.Text(data,"folder");if(!String.IsNullOrWhiteSpace(folder))captureFolder.Text=folder;captureFps.SelectedIndex=Data.Number(data,"fps",30)==60?1:0;captureCursor.Checked=!Data.Bool(data,"hideCursor");capturePreviewToggle.Checked=!Data.Bool(data,"hidePreview");captureFloatingAuto.Checked=!Data.Bool(data,"disableAutoFloating");if(Data.Get(data,"startHotkey")!=null)captureStartKey=(Keys)Data.Number(data,"startHotkey");if(Data.Get(data,"pauseHotkey")!=null)capturePauseKey=(Keys)Data.Number(data,"pauseHotkey");if(!ValidCaptureKey(captureStartKey))captureStartKey=Keys.Control|Keys.Shift|Keys.F9;if(!ValidCaptureKey(capturePauseKey))capturePauseKey=Keys.Control|Keys.Shift|Keys.F10;captureResolution.SelectedIndex=Math.Max(0,Math.Min(4,Data.Number(data,"resolution")));int rate=Data.Number(data,"bitrate",8000000);for(int i=0;i<captureBitrate.Items.Count;i++)if(Convert.ToString(captureBitrate.Items[i])==(rate/1000000)+" Mbps")captureBitrate.SelectedIndex=i;}catch{}finally{captureLoadingPreferences=false;}}
+        void SaveCapturePreferences(){if(captureLoadingPreferences)return;Directory.CreateDirectory(Settings.Folder);string temp=CapturePreferencesPath+".tmp";File.WriteAllText(temp,Data.Serialize(Data.Map("folder",captureFolder.Text.Trim(),"fps",captureFps.SelectedIndex==1?60:30,"hideCursor",!captureCursor.Checked,"hidePreview",!capturePreviewToggle.Checked,"disableAutoFloating",!captureFloatingAuto.Checked,"startHotkey",(int)captureStartKey,"pauseHotkey",(int)capturePauseKey,"resolution",captureResolution.SelectedIndex,"bitrate",SelectedCaptureBitrate(),"outputDevice",CaptureDeviceId(captureSystem,captureOutputs),"inputDevice",CaptureDeviceId(captureMic,captureMics),"systemEnabled",captureSystem.SelectedIndex>0,"micEnabled",captureMic.SelectedIndex>0)));if(File.Exists(CapturePreferencesPath))File.Replace(temp,CapturePreferencesPath,null);else File.Move(temp,CapturePreferencesPath);}
         async Task<bool> StopRecordingBeforeExit(){if(capturePreparing)return false;await StopCapture();return capture==null||!capture.Active;}
-        void DisposeRecording(){UnregisterCaptureKeys();capturePreviewDisposed=true;if(capturePreview!=null&&capturePreview.Image!=null){capturePreview.Image.Dispose();capturePreview.Image=null;}if(captureTimer!=null){captureTimer.Stop();captureTimer.Dispose();}if(capture!=null)capture.Dispose();}
+        void DisposeRecording(){if(captureFloating!=null)captureFloating.Dispose();UnregisterCaptureKeys();capturePreviewDisposed=true;if(capturePreview!=null&&capturePreview.Image!=null){capturePreview.Image.Dispose();capturePreview.Image=null;}if(captureTimer!=null){captureTimer.Stop();captureTimer.Dispose();}if(capture!=null)capture.Dispose();}
 #else
         internal static readonly bool RecordingBuild=false;
+        void UpdateCaptureFloatingTheme(){}
         void BuildRecording(){}
         Task<bool> StopRecordingBeforeExit(){return Task.FromResult(true);}
         void DisposeRecording(){}
