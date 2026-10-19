@@ -9,7 +9,26 @@ local exportJob=nil
 local function clean(e) return tostring(e):gsub('^.-:%d+: ','') end
 local function emit(value) print('XIAOLU:'..M.json(value)) end
 -- Keep diagnostic events outside the response protocol; the desktop log records them.
-M.sync_trace=function(event,data) print('XIAOLU_SYNC '..M.json({event=event,data=data})) end
+local auditRequest=nil
+local inventories={}
+local function audit_emit(event,data)
+    print('XIAOLU_SYNC '..M.json({event=event,data=data,session=os.getenv('XIAOLU_SESSION_ID') or '',version=os.getenv('XIAOLU_APP_VERSION') or '',requestId=auditRequest and auditRequest.id or '',action=auditRequest and auditRequest.action or '',projectId=(auditRequest and auditRequest.projectId and auditRequest.projectId~='' and auditRequest.projectId) or activeId or ''}))
+end
+local function audit_chunks(event,folderId,items,phase)
+    for offset=1,#items,40 do local chunk={};for index=offset,math.min(offset+39,#items) do chunk[#chunk+1]=items[index] end
+        audit_emit(event,{folderId=folderId,phase=phase,offset=offset,total=#items,clips=chunk,attribution='observed_only'})
+    end
+end
+M.sync_trace=function(event,data)
+    if (event=='root_before' or event=='root_after' or event=='folder_inventory') and data.clips then
+        local old=inventories[data.folderId];local current={};local added,removed={},{}
+        for _,clip in ipairs(data.clips) do local key=clip.id or clip.path;current[key]=clip;if not old or not old[key] or old[key].path~=clip.path then added[#added+1]=clip end end
+        if old then for key,clip in pairs(old) do if not current[key] or current[key].path~=clip.path then removed[#removed+1]=clip end end end
+        audit_emit(event,{folderId=data.folderId,clipCount=#data.clips,added=#added,removed=#removed,baseline=old==nil,attribution='observed_only'})
+        audit_chunks(old and 'inventory_added' or 'inventory_baseline',data.folderId,added,event);audit_chunks('inventory_removed',data.folderId,removed,event)
+        inventories[data.folderId]=current
+    else audit_emit(event,data) end
+end
 local function identity(obj)
     if not obj then return '' end
     local ok,value=pcall(function() return obj:GetUniqueId() end)
@@ -103,7 +122,7 @@ local function sync_step(p,s,immediate)
             if #s.rows<2000 then s.rows[#s.rows+1]={kind='文件夹',path=node.relative=='' and s.rootName or node.relative,target=targetPath,status=created and '已新建' or '已存在'} end
         elseif node.kind=='file' then
             s.seen[M.sync_key(node.path)]=true
-            local kind,message=M.sync_file(p:GetMediaPool(),assert(s.bins[node.parent]),node,s.records,s.observed,s.failed,immediate or s.retry,s.indexes)
+            local kind,message=M.sync_file(p:GetMediaPool(),assert(s.bins[node.parent]),node,s.records,s.observed,s.failed,immediate or s.retry,s.indexes,{source=s.source,projectId=s.projectId})
             s.counts[kind]=s.counts[kind]+1
             if #s.rows<2000 then s.rows[#s.rows+1]={kind='素材',path=node.relative,target=targetPath,status=message} end
         elseif node.kind=='error' then s.counts.failed=s.counts.failed+1 end
@@ -275,7 +294,9 @@ print('XIAOLU_READY')
 for line in io.lines() do
     local parsed,req=pcall(decode,line)
     if parsed and type(req)=='table' then
+        auditRequest=req;audit_emit("request_begin",{args=req.args or {}})
         local ok,data=pcall(execute,req)
+        audit_emit("request_end",{ok=ok,error=ok and "" or clean(data),result=(ok and req.action~="tick" and req.action~="snapshot") and data or nil});auditRequest=nil
         emit({type='response',id=tostring(req.id or ''),ok=ok,data=ok and data or {},error=ok and '' or clean(data)})
         if req.action=='exit' then break end
     else emit({type='protocol_error',message='请求数据无效'}) end

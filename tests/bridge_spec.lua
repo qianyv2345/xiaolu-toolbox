@@ -41,8 +41,10 @@ local t1=a.timeline('0000');local t2=a.timeline('10');b.timeline('另一个项�
 local failProjectRead=false
 local resolve={GetProjectManager=function() return {GetCurrentProject=function() if failProjectRead then failProjectRead=false;error('temporary project API failure') end;return active end} end};bmd={scriptapp=function() return resolve end}
 local checks,responses=0,{}
+local auditEvents={}
 local originalPrint=print
 print=function(text)
+    if text:sub(1,12)=='XIAOLU_SYNC ' then auditEvents[#auditEvents+1]=decode(text:sub(13)) end
     if text:sub(1,7)=='XIAOLU:' then local message=decode(text:sub(8));if message.type=='response' then responses[message.id]=message end end
 end
 local function check(condition,message) checks=checks+1;assert(condition,message) end
@@ -152,6 +154,15 @@ for i=1,4 do request('tick',{},function(r) check(r.ok,'saved recording stable re
 request('tick',{},function(r) check(imports==6,'saved recording notification completes automatically') end)
 request('sync_stop',{},function(r) check(r.ok,'stop after recording checks') end)
 request('sync_saved',{path=saved},function(r) check(r.ok and r.data.sync.state=='stopped' and imports==6,'late save notification preserves manual stop') end)
+local externallyAdded='D:\\下载\\external-observed.jpg'
+request('snapshot',{},function(r)
+    for _,bin in ipairs(a.root.children) do if bin.name=='SyncInput' then
+        local external={id=uid(),GetUniqueId=function(self) return self.id end,GetClipProperty=function(_,key) return key=='Date Added' and 'external-test-time' or externallyAdded end}
+        bin.clips[#bin.clips+1]=external
+    end end
+end)
+request('sync_start',{sources={source},targetId='unique:'..a.root.id,interval=180},function(r) check(r.ok and imports==6,'observing outside media does not import it') end)
+request('sync_stop',{},function(r) check(r.ok,'stop after external observation') end)
 request('exit',{},function(r) check(r.ok,'graceful exit') end)
 local index=0;local oldLines=io.lines
 io.lines=function()
@@ -168,4 +179,26 @@ end
 assert(loadfile('src/connectors/resolve/bridge.lua'))(read)
 if previous and previous.after then previous.after(assert(responses[previous.request.id])) end
 io.lines=oldLines;print=originalPrint;os.time=realTime
+local beginEvent,inventoryEvent,verifiedEvent=false,false,false
+for _,event in ipairs(auditEvents) do
+ if event.event=='request_begin' then beginEvent=event.requestId~='' and event.action~='' end
+ if event.event=='inventory_baseline' or event.event=='inventory_added' then inventoryEvent=event.data.attribution=='observed_only' and #event.data.clips<=40 end
+ if event.event=='import_verified' then verifiedEvent=event.data.path~='' and event.data.clipId~='' end
+end
+local observedExternal,importedExternal=false,false
+for _,event in ipairs(auditEvents) do
+ if event.event=='inventory_added' then for _,clip in ipairs(event.data.clips) do if clip.path==externallyAdded:lower() then observedExternal=event.data.attribution=='observed_only' end end end
+ if event.event=='import_request' and event.data.path==externallyAdded then importedExternal=true end
+end
+check(observedExternal and not importedExternal,'external media-pool change is observed without falsely claiming this app imported it')
+check(beginEvent and inventoryEvent and verifiedEvent,'audit events carry request correlation, chunked inventory attribution and verified imports')
+local outside=pcall(M.sync_file,{}, {},{path=root..'\\outside.wav'}, {},{},{},false,{}, {source=source})
+check(not outside,'out-of-source paths reject before any media-pool write')
+check(not pcall(M.sync_path,source..'\\..\\outside.wav'),'parent traversal cannot bypass source-directory boundary')
+local foreign={GetUniqueId=function() return 'foreign-id' end,GetClipProperty=function() return 'D:\\下载\\image[1-5].png' end}
+local bin={GetUniqueId=function() return 'bin-id' end,GetClipList=function() return {foreign} end}
+local fakePool={GetCurrentFolder=function() return bin end,SetCurrentFolder=function() return true end,ImportMedia=function() return {foreign} end}
+local key=M.sync_key(source..'\\music.wav')
+local matched=pcall(M.sync_file,fakePool,bin,{path=source..'\\music.wav',age=30,fingerprint='stable'},{[key]={clipId='unique:foreign-id',fingerprint='stable'}},{},{},false,{}, {source=source})
+check(not matched,'foreign image-sequence path cannot count as existing or pass import verification')
 print('PASS '..checks..' bridge checks: JSON, project guards, rename, copy, tracks, render, SRT, recursive sync, pause/resume and stop')

@@ -31,12 +31,13 @@ namespace Xiaolu.Recording {
             string folder=Path.GetFullPath(request.Folder);Directory.CreateDirectory(folder);
             reservedName=RecordingName.Reserve(folder,request.Target.Window==IntPtr.Zero?"":request.Target.Title,DateTime.Now);FilePath=reservedName.Path;
             try{
-                string logs=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),@"XiaoluToolbox\6.0\logs");Directory.CreateDirectory(logs);
+                string diagnostics=Environment.GetEnvironmentVariable("XIAOLU_RECORDING_DIAGNOSTICS");string logs=String.IsNullOrEmpty(diagnostics)?Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),@"XiaoluToolbox\6.0\logs"):Path.Combine(diagnostics,"logs");Directory.CreateDirectory(logs);
                 string stem=Path.Combine(logs,"run-recording-"+DateTime.Now.ToString("yyyyMMdd-HHmmss-fff")+"-"+Guid.NewGuid().ToString("N").Substring(0,6));
                 nativeLog=stem+"-native.txt";sessionStem=stem+"-session";sessionLog=sessionStem+".txt";DiagnosticPath=sessionLog;
                 Xiaolu.Desktop.LogStore.Cleanup(new[]{logs},sessionLog,DateTime.Now);
             }catch{DiagnosticPath="";sessionStem="";}
             Trace("NATIVE_LOG "+nativeLog);
+            Trace("OUTPUT "+FilePath);
             Trace("START window="+request.Target.Window+" pid="+request.Target.ProcessId+" fps="+request.Fps+" resolution="+request.Resolution+" bitrate="+request.Bitrate+" system="+request.SystemAudio+" mic="+request.Microphone+" preview="+request.Preview);
             previewEnabled=request.Preview;Error="";clock.Reset();elapsedBase=TimeSpan.Zero;completion=new TaskCompletionSource<bool>();State=CaptureState.Starting;
             try{

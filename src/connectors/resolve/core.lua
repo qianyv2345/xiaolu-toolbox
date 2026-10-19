@@ -1016,6 +1016,7 @@ function M.sync_path(path)
     path=tostring(path or ''):gsub('/','\\'):gsub('^\\\\%?\\UNC\\','\\\\'):gsub('^\\\\%?\\','')
     path=path:gsub('\\+$','');if path:match('^%a:$') then path=path..'\\' end
     assert(path:match('^%a:\\') or path:match('^\\\\[^\\]+\\[^\\]+'),'请选择绝对路径的源文件夹')
+    for component in path:gmatch('[^\\]+') do assert(component~='.' and component~='..','同步路径必须规范化，不能包含 . 或 .. 目录') end
     return path
 end
 function M.sync_key(path) return M.sync_path(path):lower() end
@@ -1098,6 +1099,7 @@ function M.sync_load(file,binding)
         end
         return result
     end)
+    if M.sync_trace then local count=0;if ok then for _ in pairs(result) do count=count+1 end end;M.sync_trace('journal_load',{file=file,exists=M.exists(file),ok=ok,records=count,error=not ok and M.exists(file) and tostring(result) or ''}) end
     return ok and result or {}
 end
 function M.sync_storage(binding)
@@ -1140,29 +1142,48 @@ local function syncClipPath(clip)
     if not ok or type(path)~='string' or path=='' then return nil end
     local valid,key=pcall(M.sync_key,path);return valid and key or nil
 end
+local syncAuditMetadata={}
+local syncWaiting={}
+local function syncAuditClip(clip,id,path)
+    local key=id or path;local old=syncAuditMetadata[key]
+    if not old or old.path~=path then
+        local ok,added=pcall(function() return clip:GetClipProperty('Date Added') end)
+        old={id=id,path=path or '',dateAdded=ok and type(added)=='string' and added or ''};syncAuditMetadata[key]=old
+    end
+    return old
+end
 function M.sync_inventory(folder)
     local clips={}
     for _,clip in ipairs(folder:GetClipList() or {}) do
-        clips[#clips+1]={id=identity(clip),path=syncClipPath(clip) or ''}
+        clips[#clips+1]=syncAuditClip(clip,identity(clip),syncClipPath(clip) or '')
     end
     return clips
 end
-function M.sync_file(pool,folder,node,records,observed,failed,retry,indexes)
+local function syncPathMatches(actual,key)
+    return actual==key or (actual and actual:find('%[') and actual:match('^(.*)\\')==key:match('^(.*)\\'))
+end
+function M.sync_file(pool,folder,node,records,observed,failed,retry,indexes,context)
     local key=M.sync_key(node.path);local record=records[key]
+    if context and context.source then
+        local root=M.sync_key(context.source):gsub('\\+$','')..'\\'
+        assert(key:sub(1,#root)==root,'拒绝同步源目录以外的文件：'..node.path)
+    end
     local folderKey=identity(folder) or tostring(folder)
     local index=indexes and indexes[folderKey]
     if not index then
-        index={byId={},byPath={},paths={}}
+        index={byId={},byPath={},paths={}};local inventory={}
         for _,clip in ipairs(folder:GetClipList() or {}) do
             local id=identity(clip);local path=syncClipPath(clip)
             if id then index.byId[id]=clip;index.paths[id]=path end
             if path then index.byPath[path]=clip end
+            inventory[#inventory+1]=syncAuditClip(clip,id,path or '')
         end
+        if M.sync_trace then M.sync_trace('folder_inventory',{folderId=folderKey,clips=inventory}) end
         if indexes then indexes[folderKey]=index end
     end
     local existing=record and index.byId[record.clipId]
     local actual=record and index.paths[record.clipId]
-    if actual and actual~=key and not actual:find('%[') then existing=nil end
+    if actual and not syncPathMatches(actual,key) then existing=nil end
     existing=existing or index.byPath[key]
     if existing then
         local id=identity(existing) or ''
@@ -1172,22 +1193,35 @@ function M.sync_file(pool,folder,node,records,observed,failed,retry,indexes)
     end
     if not retry and failed[key]==node.fingerprint then return 'failed','导入失败，点击立即同步重试' end
     local ready,reason=M.sync_ready(node,observed)
-    if not ready then return 'waiting',reason or '等待文件写入完成' end
+    if not ready then
+        reason=reason or '等待文件写入完成'
+        if syncWaiting[key]~=reason and M.sync_trace then M.sync_trace('file_wait',{path=node.path,reason=reason,source=context and context.source or ''}) end
+        syncWaiting[key]=reason;return 'waiting',reason
+    end
+    if syncWaiting[key] then if M.sync_trace then M.sync_trace('file_ready',{path=node.path}) end;syncWaiting[key]=nil end
     local original=assert(pool:GetCurrentFolder(),'无法读取媒体池当前位置')
+    local anomalous=false
     local ok,message=pcall(function()
         assert(pool:SetCurrentFolder(folder)==true and sameFolder(pool:GetCurrentFolder(),folder),'无法切换到同步文件夹')
-        if M.sync_trace then M.sync_trace('import_request',{path=node.path,folderId=identity(folder)}) end
+        if M.sync_trace then M.sync_trace('import_request',{path=node.path,folderId=identity(folder),source=context and context.source or '',originalFolderId=identity(original)}) end
         local clips=pool:ImportMedia({node.path});assert(type(clips)=='table' and next(clips),'格式不支持或导入失败')
         if M.sync_trace then
             local returned={}
             for _,clip in pairs(clips) do returned[#returned+1]={id=identity(clip),path=syncClipPath(clip) or ''} end
             M.sync_trace('import_result',{requested=node.path,folderId=identity(folder),clips=returned})
         end
+        for _,clip in pairs(clips) do
+            local returnedPath=syncClipPath(clip)
+            if identity(clip) and returnedPath and not syncPathMatches(returnedPath,key) then
+                if M.sync_trace then M.sync_trace('import_anomaly',{requested=node.path,returned=returnedPath,folderId=identity(folder)}) end
+                anomalous=true;error('导入返回了其他路径的素材，已停止该同步任务，请检查详细日志')
+            end
+        end
         local present={};for _,clip in ipairs(folder:GetClipList() or {}) do local id=identity(clip);if id then present[id]=true end end
         local verified
         for _,clip in pairs(clips) do
             local id=identity(clip);local path=syncClipPath(clip)
-            if id and present[id] and (not path or path==key or path:find('%[')) then verified=id;break end
+            if id and present[id] and (not path or syncPathMatches(path,key)) then verified=id;break end
         end
         assert(verified,'未能在目标文件夹确认素材，未移动现有素材')
         records[key]={fingerprint=node.fingerprint,clipId=verified};failed[key]=nil
@@ -1195,7 +1229,9 @@ function M.sync_file(pool,folder,node,records,observed,failed,retry,indexes)
     end)
     local restoreOk,restored=pcall(function() return pool:SetCurrentFolder(original)==true and sameFolder(pool:GetCurrentFolder(),original) end)
     assert(restoreOk and restored,'无法恢复媒体池位置，自动同步已暂停')
-    if not ok then failed[key]=node.fingerprint;return 'failed',tostring(message):gsub('^.-:%d+: ','') end
+    if anomalous then error(message) end
+    if not ok then if M.sync_trace then M.sync_trace('import_failed',{path=node.path,folderId=identity(folder),error=tostring(message)}) end;failed[key]=node.fingerprint;return 'failed',tostring(message):gsub('^.-:%d+: ','') end
+    if M.sync_trace then M.sync_trace('import_verified',{path=node.path,clipId=records[key].clipId,folderId=identity(folder),restoredFolderId=identity(original)}) end
     return 'imported','已同步'
 end
 
