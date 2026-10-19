@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.Threading.Tasks;
 using Xiaolu.Desktop;
@@ -7,7 +7,7 @@ internal static class SyncRecoverySpec {
     static int checks;
     static void Check(bool value,string label){if(!value)throw new Exception(label);checks++;}
     sealed class Fake {
-        internal int Generation=1,Starts;
+        internal int Generation=1,Starts;internal object LastArgs;
         internal string Active="a",State="stopped",Target,Source;
         internal Exception Failure;
         internal readonly List<string> Logs=new List<string>();
@@ -19,7 +19,7 @@ internal static class SyncRecoverySpec {
                 Starts++;
                 if(Failure!=null){var error=Failure;Failure=null;throw error;}
                 if(id!=Active)throw new BackendCommandException("项目已切换");
-                Target=Data.Text(args,"targetId");Source=Data.Text(args,"source");State="running";
+                LastArgs=args;Target=Data.Text(args,"targetId");Source=Data.Text(args,"source");State="running";
             }
             if(action=="sync_stop")State="stopped";
             return Task.FromResult<object>(Data.Map("projectId",Active,"sync",Data.Map("state",State,"message",State,"rows",new object[0])));
@@ -51,6 +51,10 @@ internal static class SyncRecoverySpec {
         f=new Fake();await f.Start();f.Restart();f.Recovery.Cancel("a");await f.Call("tick");Check(f.Starts==1,"stop intent cancels even before transport is available");
         f=new Fake();await f.Start();f.Restart();f.Failure=new BackendCommandException("项目已切换，操作已停止，请刷新列表");restored=await f.Call("tick");Check(Data.Text(Data.Get(restored,"sync"),"state")=="paused","project race pauses recovery");await f.Call("tick");Check(f.Starts==3,"project race retains original intent");
         f=new Fake();await f.Start();f.Active="b";await f.Start();f.Restart();await f.Call("tick");f.Active="a";f.State="stopped";await f.Call("snapshot");Check(f.Starts==4,"multiple projects independently recover");
+        var paths=new[]{@"C:\素材甲",@"D:\素材乙"};f=new Fake();await f.Call("sync_start",Data.Map("sources",paths,"targetId","multi-target","interval",3));paths[0]="changed";f.Restart();await f.Call("tick");
+        Check(f.Starts==2&&Data.Items(Data.Get(f.LastArgs,"sources")).Length==2,"reconnect restores every source");
+        Check(Convert.ToString(Data.Items(Data.Get(f.LastArgs,"sources"))[0])==@"C:\素材甲"&&f.Target=="multi-target","reconnect keeps independent multi-source bindings");
+        await f.Call("sync_stop");f.Restart();await f.Call("snapshot");Check(f.Starts==2,"multi-source stop clears whole intent");
         var fresh=new Fake();fresh.Generation=9;await fresh.Call("tick");Check(fresh.Starts==0,"new desktop lifetime never restores old tasks");
         Check(f.Logs.Contains("SYNC restored"),"restoration has diagnostic log");
         Console.WriteLine("PASS "+checks+" sync recovery checks");

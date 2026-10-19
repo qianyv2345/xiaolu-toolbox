@@ -78,19 +78,28 @@ namespace Xiaolu.Desktop {
             [PreserveSig]int Show(IntPtr owner);void SetFileTypes(uint count,IntPtr specs);void SetFileTypeIndex(uint index);void GetFileTypeIndex(out uint index);void Advise(IntPtr sink,out uint cookie);void Unadvise(uint cookie);
             void SetOptions(uint options);void GetOptions(out uint options);void SetDefaultFolder(IShellItem item);void SetFolder(IShellItem item);void GetFolder(out IShellItem item);void GetCurrentSelection(out IShellItem item);
             void SetFileName([MarshalAs(UnmanagedType.LPWStr)]string value);void GetFileName(out IntPtr value);void SetTitle([MarshalAs(UnmanagedType.LPWStr)]string title);void SetOkButtonLabel([MarshalAs(UnmanagedType.LPWStr)]string title);void SetFileNameLabel([MarshalAs(UnmanagedType.LPWStr)]string title);
-            void GetResult(out IShellItem item);void AddPlace(IShellItem item,uint alignment);void SetDefaultExtension([MarshalAs(UnmanagedType.LPWStr)]string ext);void Close(int result);void SetClientGuid(ref Guid id);void ClearClientData();void SetFilter(IntPtr filter);void GetResults(out IntPtr results);void GetSelectedItems(out IntPtr results);
+            void GetResult(out IShellItem item);void AddPlace(IShellItem item,uint alignment);void SetDefaultExtension([MarshalAs(UnmanagedType.LPWStr)]string ext);void Close(int result);void SetClientGuid(ref Guid id);void ClearClientData();void SetFilter(IntPtr filter);void GetResults(out IShellItemArray results);void GetSelectedItems(out IntPtr results);
         }
         [DllImport("shell32.dll",CharSet=CharSet.Unicode,PreserveSig=false)]static extern void SHCreateItemFromParsingName(string path,IntPtr context,ref Guid iid,[MarshalAs(UnmanagedType.Interface)]out IShellItem item);
-        internal static string Choose(IWin32Window owner,string title,string initial){
+        [ComImport,Guid("B63EA76D-1F85-456F-A19C-48159EFA858B"),InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]interface IShellItemArray{
+            void BindToHandler(IntPtr context,ref Guid handler,ref Guid iid,out IntPtr value);void GetPropertyStore(int flags,ref Guid iid,out IntPtr value);void GetPropertyDescriptionList(IntPtr key,ref Guid iid,out IntPtr value);void GetAttributes(uint flags,uint mask,out uint attributes);void GetCount(out uint count);void GetItemAt(uint index,out IShellItem item);void EnumItems(out IntPtr enumerator);
+        }
+        internal static string Choose(IWin32Window owner,string title,string initial){var paths=ChooseFolders(owner,title,initial,false);return paths==null||paths.Length==0?null:paths[0];}
+        internal static string[] ChooseMany(IWin32Window owner,string title,string initial){return ChooseFolders(owner,title,initial,true);}
+        static string ItemPath(IShellItem item){IntPtr path;item.GetDisplayName(0x80058000,out path);try{return Marshal.PtrToStringUni(path);}finally{Marshal.FreeCoTaskMem(path);}}
+        static string[] ChooseFolders(IWin32Window owner,string title,string initial,bool multiple){
             object dialog=null;try{
-                dialog=new FileOpenDialog();var picker=(IFileOpenDialog)dialog;picker.GetOptions(out varOptions);picker.SetOptions(varOptions|0x20|0x40|0x800|0x1000);picker.SetTitle(title);picker.SetOkButtonLabel("选择此文件夹");
+                dialog=new FileOpenDialog();var picker=(IFileOpenDialog)dialog;uint flags;picker.GetOptions(out flags);picker.SetOptions(flags|0x20|0x40|0x800|0x1000|(multiple?0x200u:0u));picker.SetTitle(title);picker.SetOkButtonLabel(multiple?"选择文件夹":"选择此文件夹");
                 if(!String.IsNullOrWhiteSpace(initial)&&System.IO.Directory.Exists(initial)){
                     IShellItem start;Guid iid=typeof(IShellItem).GUID;SHCreateItemFromParsingName(initial,IntPtr.Zero,ref iid,out start);try{picker.SetFolder(start);}finally{Marshal.ReleaseComObject(start);}
                 }
                 if(picker.Show(owner.Handle)!=0)return null;
-                IShellItem result;picker.GetResult(out result);try{IntPtr path;result.GetDisplayName(0x80058000,out path);try{return Marshal.PtrToStringUni(path);}finally{Marshal.FreeCoTaskMem(path);}}finally{Marshal.ReleaseComObject(result);}
+                var paths=new List<string>();
+                if(multiple){IShellItemArray results;picker.GetResults(out results);try{uint count;results.GetCount(out count);for(uint index=0;index<count;index++){IShellItem item;results.GetItemAt(index,out item);try{paths.Add(ItemPath(item));}finally{Marshal.ReleaseComObject(item);}}}finally{Marshal.ReleaseComObject(results);}}
+                else{IShellItem item;picker.GetResult(out item);try{paths.Add(ItemPath(item));}finally{Marshal.ReleaseComObject(item);}}
+                return paths.ToArray();
             }finally{if(dialog!=null)Marshal.FinalReleaseComObject(dialog);}
         }
-        [ThreadStatic]static uint varOptions;
+
     }
 }

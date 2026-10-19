@@ -12,7 +12,7 @@ namespace Xiaolu.Recording {
     internal sealed class RecordingSession:IDisposable {
         readonly SynchronizationContext context;
         readonly Stopwatch clock=new Stopwatch();TimeSpan elapsedBase;
-        Process worker;StreamWriter input;TaskCompletionSource<bool> completion;
+        RecordingName reservedName;Process worker;StreamWriter input;TaskCompletionSource<bool> completion;
         internal CaptureState State=CaptureState.Idle;
         internal string FilePath="",Error="";internal int OutputWidth,OutputHeight;
         internal event Action<byte[]> PreviewFrame;int previewPending;bool previewEnabled=true;
@@ -28,14 +28,14 @@ namespace Xiaolu.Recording {
             string exe=Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"小鹿录屏后台.exe");
             if(!File.Exists(exe))throw new FileNotFoundException("缺少录屏后台，请保留完整试验包。",exe);
             string folder=Path.GetFullPath(request.Folder);Directory.CreateDirectory(folder);
-            FilePath=Path.Combine(folder,"录屏_"+DateTime.Now.ToString("yyyyMMdd_HHmmss_fff")+"_"+Guid.NewGuid().ToString("N")+".mp4");
-            previewEnabled=request.Preview;Error="";clock.Reset();elapsedBase=TimeSpan.Zero;completion=new TaskCompletionSource<bool>();State=CaptureState.Starting;Notify();
+            reservedName=RecordingName.Reserve(folder,request.Target.Window==IntPtr.Zero?"":request.Target.Title,DateTime.Now);FilePath=reservedName.Path;
+            previewEnabled=request.Preview;Error="";clock.Reset();elapsedBase=TimeSpan.Zero;completion=new TaskCompletionSource<bool>();State=CaptureState.Starting;
             try{
                 var info=new ProcessStartInfo(exe){UseShellExecute=false,CreateNoWindow=true,RedirectStandardInput=true,RedirectStandardOutput=true,RedirectStandardError=true,StandardOutputEncoding=System.Text.Encoding.UTF8,StandardErrorEncoding=System.Text.Encoding.UTF8,WorkingDirectory=AppDomain.CurrentDomain.BaseDirectory};
                 worker=Process.Start(info);input=worker.StandardInput;input.AutoFlush=true;
                 worker.ErrorDataReceived+=(s,e)=>{};worker.BeginErrorReadLine();
                 var child=worker;Task.Run(()=>ReadEvents(child));var r=request.Target.Crop;
-                input.WriteLine(new JavaScriptSerializer().Serialize(new {path=FilePath,display=request.Target.Display,window=request.Target.Window.ToInt64(),x=r.X,y=r.Y,width=r.Width,height=r.Height,fps=request.Fps,system=request.SystemAudio,mic=request.Microphone,cursor=request.Cursor,resolution=request.Resolution,bitrate=request.Bitrate,outputDevice=request.OutputDevice,inputDevice=request.InputDevice,preview=request.Preview}));
+                input.WriteLine(new JavaScriptSerializer().Serialize(new {path=FilePath,display=request.Target.Display,window=request.Target.Window.ToInt64(),x=r.X,y=r.Y,width=r.Width,height=r.Height,fps=request.Fps,system=request.SystemAudio,mic=request.Microphone,cursor=request.Cursor,resolution=request.Resolution,bitrate=request.Bitrate,outputDevice=request.OutputDevice,inputDevice=request.InputDevice,preview=request.Preview}));Notify();
             }catch(Exception error){Finish(error.Message);}
         }
         void ReadEvents(Process child){
@@ -63,6 +63,7 @@ namespace Xiaolu.Recording {
             clock.Stop();elapsedBase=Elapsed;clock.Reset();Error=error??"";
             if(input!=null){input.Dispose();input=null;}if(worker!=null){worker.Dispose();worker=null;}
             if(Error==""&&(!File.Exists(FilePath)||new FileInfo(FilePath).Length==0))Error="录制结束但未生成有效文件。";
+            if(reservedName!=null){reservedName.Dispose();reservedName=null;}
             State=Error==""?CaptureState.Idle:CaptureState.Failed;
             if(completion!=null)completion.TrySetResult(Error=="");Notify();
         }

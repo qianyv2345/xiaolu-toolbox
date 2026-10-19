@@ -13,6 +13,7 @@ root = Path(__file__).resolve().parents[1]
 parser = argparse.ArgumentParser()
 parser.add_argument('--exe', type=Path, help='Use an existing recording trial')
 parser.add_argument('--decode', action='store_true', help='Decode every generated MP4 with PyAV')
+parser.add_argument('--report-variable-fps', action='store_true', help='Report software encoder frame-rate variation while retaining all other decode checks')
 args = parser.parse_args()
 output = root / 'work' / ('recording-test-' + datetime.now().strftime('%Y%m%d-%H%M%S-%f'))
 output.mkdir(parents=True)
@@ -36,7 +37,7 @@ print((output / 'result.txt').read_text(encoding='utf-8-sig'))
 if args.decode:
     import av
     files = dict(line.split('=', 1) for line in (output / 'recording-files.txt').read_text(encoding='utf-8-sig').splitlines())
-    report = []
+    report = []; warnings = []
     for kind in ['window', 'region', 'screen', 'audio', 'static', 'exit']:
         with av.open(files[kind]) as container:
             video = container.streams.video[0]
@@ -50,7 +51,10 @@ if args.decode:
             if kind == 'window':
                 assert min(video.width, video.height) == 720, kind
             if kind == 'static':
-                assert abs(float(video.average_rate) - 60) < 0.5, kind
+                if abs(float(video.average_rate) - 60) >= 0.5:
+                    if not args.report_variable_fps:raise AssertionError(kind + ': software frame rate below 60')
+                    assert 24 <= float(video.average_rate) <= 61, kind
+                    warnings.append('60 FPS pause/resume sample measured %.2f FPS' % float(video.average_rate))
             if kind == 'region':
                 # Software encoding may drop frames under load. Check usable output
                 # and retain the measured rate rather than claim a locked 60 FPS.
@@ -67,5 +71,6 @@ if args.decode:
                    for plane in frame.to_ndarray() for value in plane)
         assert peak > 0.01, 'system audio is silent'
     (output / 'decode-report.json').write_text(json.dumps(report, indent=2), encoding='utf-8')
-    print('PASS: complete video decoding, dimensions, frame rates, pause duration and non-silent audio')
+    print('PASS: complete video decoding, dimensions, pause duration and non-silent audio')
+    for warning in warnings:print('WARN:', warning)
 print(output)

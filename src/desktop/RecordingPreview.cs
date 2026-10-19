@@ -70,7 +70,7 @@ namespace Xiaolu.Desktop {
             capturePreview.Paint+=(s,e)=>{if(captureSelection.Width<1)return;using(var brush=new SolidBrush(Color.FromArgb(40,CurrentPalette.Accent)))e.Graphics.FillRectangle(brush,captureSelection);using(var pen=new Pen(CurrentPalette.Accent,2))e.Graphics.DrawRectangle(pen,captureSelection);};
         }
         async void RefreshCapturePreview(){
-            if(capturePreviewDisposed||IsDisposed||capturePreviewBusy||capturePreparing||captureDragging||!Visible||WindowState==FormWindowState.Minimized||!pages["录屏"].Visible||(capture!=null&&capture.Active))return;
+            if(!capturePreviewToggle.Checked||capturePreviewDisposed||IsDisposed||capturePreviewBusy||capturePreparing||captureDragging||!Visible||WindowState==FormWindowState.Minimized||!pages["录屏"].Visible||(capture!=null&&capture.Active))return;
             Rectangle bounds=CaptureTargetBounds();if(bounds.Width<16||bounds.Height<16||bounds.Width>16384||bounds.Height>16384)return;
             int version=capturePreviewVersion;capturePreviewBusy=true;Bitmap image=null;
             try{
@@ -89,7 +89,7 @@ namespace Xiaolu.Desktop {
             finally{capturePreviewBusy=false;}
         }
         void ShowCapturePreview(byte[] bytes){
-            if(capturePreviewDisposed||IsDisposed)return;
+            if(!capturePreviewToggle.Checked||capturePreviewDisposed||IsDisposed)return;
             try{using(var memory=new MemoryStream(bytes))using(var decoded=Image.FromStream(memory)){
                 var image=new Bitmap(decoded);var old=capturePreview.Image;capturePreview.Image=image;if(old!=null)old.Dispose();
                 capturePreviewHint.Text="录制画面预览 · "+capture.OutputWidth+"×"+capture.OutputHeight+"　目标 "+captureBitrate.Text;

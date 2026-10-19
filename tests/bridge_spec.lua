@@ -76,6 +76,32 @@ request('tick',{},function(r) check(r.ok and r.data.sync.state=='stopped','reope
 request('sync_now',{source=source,targetId='unique:'..a.root.id,interval=2},function(r) check(r.ok,'one-off sync') end)
 request('sync_stop',{},function(r) check(r.ok,'one-off stop') end)
 request('tick',{},function(r) check(r.ok and r.data.sync.state=='stopped','one-off stop is not resurrected') end)
+-- Multiple roots preserve their own journals and run round-robin under one project.
+local other=root..'\\OtherInput'
+request('sync_start',{sources={source,source..'\\',other},targetId='unique:'..a.root.id,interval=2},function(r) check(r.ok and #r.data.sync.sources==2,'multiple sources deduplicate') end)
+for i=1,4 do request('tick',{},function(r) check(r.ok,'multi-source tick') end) end
+request('tick',{},function(r) check(imports==4 and wrongImports==0,'both roots sync without repeating existing imports');active=b end)
+request('tick',{},function(r) check(r.ok and r.data.paused==1,'multiple roots pause together');active=a end)
+request('tick',{},function(r) check(r.ok and #r.data.sync.sources==2 and r.data.sync.state=='running','multiple roots resume together') end)
+request('sync_stop',{},function(r) check(r.ok and r.data.sync.state=='stopped','multiple roots stop together') end)
+request('sync_start',{sources={root..'\\queued_folder',root..'\\missing'},targetId='unique:'..a.root.id},function(r)
+    check(not r.ok and imports==4,'invalid second root prevents importing valid first root')
+    local found=false;for _,child in ipairs(a.root.children) do if child.name=='queued_folder' then found=true end end
+    check(not found,'all roots validate before creating media pool folders')
+end)
+request('sync_start',{sources={source,source..'\\音乐'},targetId='unique:'..a.root.id},function(r) check(not r.ok and imports==4,'nested roots rejected without writes') end)
+request('sync_start',{sources={source,root..'\\alias\\SyncInput'},targetId='unique:'..a.root.id},function(r) check(not r.ok and imports==4,'same-name roots rejected without writes') end)
+local heldLock
+request('snapshot',{},function(r) heldLock=M.sync_lock(M.sync_storage(a.id..'\nunique:'..a.root.id..'\n'..M.sync_key(other))) end)
+request('sync_start',{sources={root..'\\queued_folder',other},targetId='unique:'..a.root.id},function(r)
+    check(not r.ok and imports==4,'busy second source prevents partial imports')
+    M.sync_unlock(heldLock);heldLock=nil
+    local firstLock=M.sync_lock(M.sync_storage(a.id..'\nunique:'..a.root.id..'\n'..M.sync_key(root..'\\queued_folder')));M.sync_unlock(firstLock)
+    check(true,'failed group start releases earlier source locks')
+end)
+request('sync_now',{sources={source,other},targetId='unique:'..a.root.id},function(r) check(r.ok,'multi-source one-off starts') end)
+for i=1,4 do request('tick',{},function(r) check(r.ok,'multi-source one-off tick') end) end
+request('tick',{},function(r) check(r.data.sync.state=='stopped' and imports==4,'one-off waits for all roots and preserves existing imports') end)
 request('exit',{},function(r) check(r.ok,'graceful exit') end)
 local index=0;local oldLines=io.lines
 io.lines=function()

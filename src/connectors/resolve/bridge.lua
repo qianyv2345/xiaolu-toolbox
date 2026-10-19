@@ -37,9 +37,9 @@ local function chosen(p,ids)
     assert(#list>0,'请至少勾选一条时间线');return list
 end
 local function save_session(s)
-    if s.file then M.sync_save(s.file,s.binding,s.records) end
+    if s.file and s.lock then M.sync_save(s.file,s.binding,s.records) end
 end
-local function pause(s,message)
+local function pause_one(s,message)
     s.next=0
     if not s.desired then s.once=false end
     if s.scanClose then s.scanClose();s.scanClose=nil;s.scan=nil end
@@ -48,9 +48,25 @@ local function pause(s,message)
     s.state=s.desired and 'paused' or 'stopped';s.message=ok and message or ('同步记录保存失败：'..clean(err))
     if not ok then s.desired=false;s.state='error' end
 end
+-- A project owns a group; each source retains its original binding and journal.
+local function pause(s,message)
+    if not s.children then return pause_one(s,message) end
+    s.scan=nil;s.next=0;if not s.desired then s.once=false end
+    local failed=false
+    for _,child in ipairs(s.children) do child.desired=s.desired;pause_one(child,message);if child.state=='error' then failed=true end end
+    s.state=s.desired and 'paused' or 'stopped';s.message=message
+    if failed then s.desired=false;s.state='error';s.message='同步记录保存失败，请检查日志后重试' end
+end
 local function sync_status(s)
     if not s then return {state='stopped',message='未启动',source='',targetId='',interval=5,rows={}} end
-    return {state=s.state,message=s.message,source=s.source,targetId=s.targetId,interval=s.interval,rows=s.rows or {},counts=s.counts or {}}
+    if not s.children then return {state=s.state,message=s.message,source=s.source,sources={s.source},targetId=s.targetId,interval=s.interval,rows=s.rows or {},counts=s.counts or {}} end
+    local rows,sources,counts={},{},{imported=0,existing=0,updated=0,waiting=0,failed=0,removed=0}
+    for _,child in ipairs(s.children) do
+        sources[#sources+1]=child.source
+        for key,value in pairs(child.counts or {}) do counts[key]=(counts[key] or 0)+value end
+        for index,row in ipairs(child.rows or {}) do if #rows<2000 then rows[#rows+1]={kind=row.kind,path=index==1 and row.kind=='文件夹' and row.path==child.rootName and child.rootName or child.rootName..' / '..row.path,target=row.target,status=row.status} end end
+    end
+    return {state=s.state,message=s.message,source=sources[1] or '',sources=sources,targetId=s.targetId,interval=s.interval,rows=rows,counts=counts}
 end
 local function sync_step(p,s,immediate)
     guard(s.projectId)
@@ -94,6 +110,37 @@ local function sync_step(p,s,immediate)
     end
     s.message='正在同步：新增 '..s.counts.imported..'，已有 '..s.counts.existing..'，等待 '..s.counts.waiting
 end
+local function sync_group_step(p,s,immediate)
+    if not s.children then return sync_step(p,s,immediate) end
+    guard(s.projectId)
+    local index=s.cursor or 1;s.cursor=index%#s.children+1;local child=s.children[index]
+    if s.desired or not child.completed then
+        local ok,err=pcall(sync_step,p,child,immediate)
+        if not ok then error(child.rootName..'：'..clean(err)) end
+        if not child.scan and child.next and child.next>0 then child.completed=true end
+    end
+    s.scan=nil;for _,entry in ipairs(s.children) do if entry.scan or not entry.completed then s.scan=true end end
+    s.state='running';s.message='共 '..#s.children..' 个源文件夹；'..child.rootName..'：'..child.message
+end
+local function validate_sources(a)
+    local raw=a.sources;if type(raw)~='table' or #raw==0 then raw={a.source} end
+    local paths,keys,names={},{},{}
+    for _,value in ipairs(raw) do
+        assert(type(value)=='string','请选择源文件夹')
+        local source=M.sync_path(value);local key=M.sync_key(source)
+        local exists,isdir=M.exists(source);assert(exists and isdir,'源文件夹不存在：'..source)
+        if not keys[key] then
+            local name=source:match('([^\\]+)$') or source:sub(1,1)..'盘'
+            assert(not names[name:lower()],'源文件夹同名，会混入同一媒体池目录：'..name)
+            for _,old in ipairs(paths) do
+                local left=key:gsub('\\+$','')..'\\';local right=M.sync_key(old):gsub('\\+$','')..'\\'
+                assert(left:sub(1,#right)~=right and right:sub(1,#left)~=left,'源文件夹互相包含，请只选择父文件夹')
+            end
+            paths[#paths+1]=source;keys[key]=true;names[name:lower()]=true
+        end
+    end
+    assert(#paths>0,'请至少选择一个源文件夹');return paths
+end
 local function tick()
     local p=project();local id=p and p:GetUniqueId() or false
     if id~=activeId then
@@ -102,7 +149,7 @@ local function tick()
     end
     local s=id and sessions[id] or nil
     if s and (s.desired or s.once) then
-        local ok,err=pcall(sync_step,p,s,false)
+        local ok,err=pcall(sync_group_step,p,s,false)
         if ok and s.once and not s.scan then s.once=false;pause(s,s.message) end
         if not ok then
             local current=project()
@@ -134,19 +181,24 @@ local function execute(req)
     if action=='sync_start' or action=='sync_now' then
         local existing=sessions[req.projectId]
         if existing and existing.desired then
-            if action=='sync_now' then existing.next=0;existing.retry=true end;return tick()
+            if action=='sync_now' then for _,child in ipairs(existing.children or {existing}) do child.next=0;child.retry=true;child.completed=false end end;return tick()
         end
+        -- Validate every source and the target before acquiring locks or touching the media pool.
+        local sources=validate_sources(a);folder_by_id(p,a.targetId)
         if existing then existing.desired=false;pause(existing,'已停止') end
-        local source=M.sync_path(a.source);local exists,isdir=M.exists(source);assert(exists and isdir,'源文件夹不存在')
-        local target=folder_by_id(p,a.targetId);local binding=req.projectId..'\n'..a.targetId..'\n'..M.sync_key(source)
-        local file=M.sync_storage(binding)
-        local s={source=source,rootName=source:match('([^\\]+)$') or source:sub(1,1)..'盘',targetId=a.targetId,projectId=req.projectId,binding=binding,file=file,
-            records=M.sync_load(file,binding),observed={},failed={},retry=true,desired=action=='sync_start',state='running',message='正在启动',interval=math.max(2,math.min(300,tonumber(a.interval) or 5)),rows={}}
-        s.lock=M.sync_lock(file);sessions[req.projectId]=s
-        local ok,err=pcall(sync_step,p,s,true)
+        local s={children={},targetId=a.targetId,projectId=req.projectId,desired=action=='sync_start',state='running',message='正在启动',interval=math.max(2,math.min(300,tonumber(a.interval) or 5)),cursor=1}
+        local ok,err=pcall(function()
+            for _,source in ipairs(sources) do
+                local binding=req.projectId..'\n'..a.targetId..'\n'..M.sync_key(source);local file=M.sync_storage(binding)
+                local child={source=source,rootName=source:match('([^\\]+)$') or source:sub(1,1)..'盘',targetId=a.targetId,projectId=req.projectId,binding=binding,file=file,
+                    records=M.sync_load(file,binding),observed={},failed={},retry=true,desired=s.desired,state='running',message='等待检查',interval=s.interval,rows={}}
+                s.children[#s.children+1]=child;child.lock=M.sync_lock(file)
+            end
+            sync_group_step(p,s,true)
+        end)
         if not ok then s.desired=false;pause(s,clean(err));error(err) end
-        if not s.desired then s.once=true end
-        return {sync=sync_status(s),message='同步已启动'}
+        sessions[req.projectId]=s;if not s.desired then s.once=true end
+        return {sync=sync_status(s),message='同步已启动，共 '..#sources..' 个源文件夹'}
     end
     local entries=chosen(p,a.ids)
     if action=='rename' then

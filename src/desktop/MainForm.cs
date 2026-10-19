@@ -24,7 +24,7 @@ namespace Xiaolu.Desktop {
         DataGridView syncGrid;Label syncMessage;string syncState="stopped",lastSyncRows="";
         internal MainForm(EventWaitHandle wakeEvent,bool test=false){
             wake=wakeEvent;testMode=test;Preferences=Settings.Load();CurrentPalette=Palette.Find(Preferences.Theme);Backend=new ResolveBackend(Preferences);
-            Text=RecordingBuild?"小鹿的妙妙工具箱 · 独立版 6.2.3 · 轻量录屏试验版":"小鹿的妙妙工具箱 · 独立版 6.1.6";Icon=Icon.ExtractAssociatedIcon(Application.ExecutablePath);Font=new Font("Microsoft YaHei UI",10);
+            Text=RecordingBuild?"小鹿的妙妙工具箱 · 独立版 6.2.4 · 本地更新版":"小鹿的妙妙工具箱 · 独立版 6.1.6";Icon=Icon.ExtractAssociatedIcon(Application.ExecutablePath);Font=new Font("Microsoft YaHei UI",10);
             Size=new Size(1360,880);MinimumSize=new Size(1100,720);StartPosition=FormStartPosition.CenterScreen;AutoScaleMode=AutoScaleMode.Dpi;
             BuildShell();BuildHome();BuildResolveModule();BuildTimelines();BuildSync();BuildJianying();BuildRecording();BuildSettings();SelectResolveView("时间线");Navigate("首页");ApplyTheme();
             Backend.Progress+=data=>Dispatch(()=>{
@@ -51,7 +51,7 @@ namespace Xiaolu.Desktop {
             connectionLabel=UI.Label("未连接达芬奇",170);
             header.Controls.Add(projectLabel,0,0);shell.Controls.Add(header,1,0);
             var rail=new FlowLayoutPanel{Dock=DockStyle.Fill,Padding=new Padding(12,12,4,12),FlowDirection=FlowDirection.TopDown,WrapContents=false};
-            foreach(string title in (RecordingBuild?new[]{"首页","达芬奇模块","录屏","剪映","设置"}:new[]{"首页","达芬奇模块","剪映","设置"})){
+            foreach(string title in (RecordingBuild?new[]{"首页","达芬奇","录屏","剪映","设置"}:new[]{"首页","达芬奇","剪映","设置"})){
                 string name=title;var button=UI.Button(name,(s,e)=>Navigate(name),158);button.Navigation=true;button.Height=46;button.Margin=new Padding(0,0,0,8);rail.Controls.Add(button);navigation[name]=button;
             }
             shell.Controls.Add(rail,0,1);shell.SetRowSpan(rail,2);content=new Panel{Dock=DockStyle.Fill};shell.Controls.Add(content,1,1);
@@ -67,7 +67,7 @@ namespace Xiaolu.Desktop {
         }
         void ChooseRuntime(){using(var picker=new OpenFileDialog{Title="选择达芬奇安装目录中的 fuscript.exe",Filter="达芬奇脚本运行库|fuscript.exe"})if(picker.ShowDialog(this)==DialogResult.OK){Preferences.RuntimePath=picker.FileName;Preferences.Save();SetStatus("运行库位置已保存");}}
         void BuildResolveModule(){
-            var layout=UI.Stack(Page("达芬奇模块"),50,0);layout.Padding=new Padding(18,12,18,0);
+            var layout=UI.Stack(Page("达芬奇"),50,0);layout.Padding=new Padding(18,12,18,0);
             var timeline=UI.Button("时间线工具",(s,e)=>SelectResolveView("时间线"),140);var sync=UI.Button("文件夹同步",(s,e)=>SelectResolveView("文件夹同步"),140);timeline.Navigation=true;sync.Navigation=true;resolveTabs["时间线"]=timeline;resolveTabs["文件夹同步"]=sync;
             layout.Controls.Add(UI.Row(timeline,sync,UI.Button("连接达芬奇",async(s,e)=>await RefreshCatalog(true),140),UI.Button("选择运行库",(s,e)=>ChooseRuntime(),130),connectionLabel),0,0);
             resolveContent=new Panel{Dock=DockStyle.Fill};layout.Controls.Add(resolveContent,0,1);
@@ -103,7 +103,7 @@ namespace Xiaolu.Desktop {
         void BuildSync(){
             var layout=UI.Stack(ResolvePage("文件夹同步"),50,48,48,50,0,76);layout.Padding=new Padding(0,8,0,12);
             layout.Controls.Add(new Label{Text="文件夹同步",Dock=DockStyle.Fill,Font=new Font(Font.FontFamily,17,FontStyle.Bold)},0,0);
-            syncSource=UI.Text(610);syncBrowse=UI.Button("选择源文件夹",(s,e)=>Pick(syncSource,"选择同步的源文件夹"),150);layout.Controls.Add(UI.Row(UI.Label("源文件夹",110),syncSource,syncBrowse),0,1);
+            syncSource=UI.Text(610);syncSource.ReadOnly=true;syncBrowse=UI.Button("选择源文件夹",(s,e)=>EditSyncSources(),150);layout.Controls.Add(UI.Row(UI.Label("源文件夹",110),syncSource,syncBrowse),0,1);
             syncTarget=UI.Combo(610);layout.Controls.Add(UI.Row(UI.Label("媒体池父文件夹",110),syncTarget,UI.Button("刷新文件夹",async(s,e)=>await RefreshCatalog(true),150)),0,2);
             syncInterval=UI.Number(5,2,300,85);syncStart=UI.Button("开始自动同步",async(s,e)=>await StartSync(false),160,true);syncNow=UI.Button("立即同步",async(s,e)=>await StartSync(true),120);syncStop=UI.Button("停止同步",async(s,e)=>await StopSync(),120);
             layout.Controls.Add(UI.Row(UI.Label("检查间隔（秒）",110),syncInterval,syncStart,syncNow,syncStop),0,3);
@@ -112,14 +112,14 @@ namespace Xiaolu.Desktop {
         }
         async Task StartSync(bool once){try{
             var folder=syncTarget.SelectedItem as MediaFolder;if(folder==null)throw new InvalidOperationException("请连接达芬奇并选择媒体池父文件夹。");
-            SaveProjectSync();var result=await RunCommand(once?"sync_now":"sync_start",Data.Map("source",syncSource.Text,"targetId",folder.Id,"interval",(int)syncInterval.Value),false);if(result!=null)UpdateSync(Data.Get(result,"sync"));
+            SaveProjectSync();var result=await RunCommand(once?"sync_now":"sync_start",Data.Map("source",syncSources.Count==0?"":syncSources[0],"sources",SyncSources.Validated(syncSources,true),"targetId",folder.Id,"interval",(int)syncInterval.Value),false);if(result!=null)UpdateSync(Data.Get(result,"sync"));
         }catch(Exception error){SetStatus(error.Message);}}
         async Task StopSync(){var result=await RunCommand("sync_stop",Data.Map(),false);if(result!=null)UpdateSync(Data.Get(result,"sync"));}
-        void SaveProjectSync(){var existing=Data.Obj(Preferences.Project(CurrentId));existing["syncSource"]=syncSource.Text;existing["syncTarget"]=(syncTarget.SelectedItem as MediaFolder)==null?"":((MediaFolder)syncTarget.SelectedItem).Id;existing["syncInterval"]=(int)syncInterval.Value;Preferences.Projects[CurrentId]=existing;Preferences.Save();}
+        void SaveProjectSync(){var existing=Data.Obj(Preferences.Project(CurrentId));existing["syncSource"]=syncSources.Count==0?"":syncSources[0];existing["syncSources"]=syncSources.ToArray();existing["syncTarget"]=(syncTarget.SelectedItem as MediaFolder)==null?"":((MediaFolder)syncTarget.SelectedItem).Id;existing["syncInterval"]=(int)syncInterval.Value;Preferences.Projects[CurrentId]=existing;Preferences.Save();}
         void UpdateSync(object state){
             syncState=Data.Text(state,"state");string message=Data.Text(state,"message");syncMessage.Text=String.IsNullOrEmpty(message)?"未启动":message;
             bool running=syncState=="running";syncStart.Enabled=!running&&!busy;syncStop.Enabled=running&&!busy;syncSource.Enabled=!running;syncTarget.Enabled=!running;syncBrowse.Enabled=!running;syncInterval.Enabled=!running;syncNow.Enabled=!busy;
-            if(running){syncSource.Text=Data.Text(state,"source");syncInterval.Value=Math.Max(2,Math.Min(300,Data.Number(state,"interval",5)));string id=Data.Text(state,"targetId");for(int i=0;i<syncTarget.Items.Count;i++)if(((MediaFolder)syncTarget.Items[i]).Id==id)syncTarget.SelectedIndex=i;}
+            if(running){SetSyncSources(SyncSources.Read(state,"sources","source"));syncInterval.Value=Math.Max(2,Math.Min(300,Data.Number(state,"interval",5)));string id=Data.Text(state,"targetId");for(int i=0;i<syncTarget.Items.Count;i++)if(((MediaFolder)syncTarget.Items[i]).Id==id)syncTarget.SelectedIndex=i;}
             object[] rows=Data.Items(Data.Get(state,"rows"));string encoded=Data.Serialize(rows);if(encoded!=lastSyncRows){lastSyncRows=encoded;syncGrid.Rows.Clear();foreach(var row in rows)syncGrid.Rows.Add(Data.Text(row,"kind"),Data.Text(row,"path"),Data.Text(row,"target"),Data.Text(row,"status"));}
         }
         void BuildJianying(){var layout=UI.Stack(Page("剪映"),72,48,0);layout.Controls.Add(new Label{Text="剪映",Dock=DockStyle.Fill,Font=new Font(Font.FontFamily,20,FontStyle.Bold)},0,0);layout.Controls.Add(UI.Label("尚未接入",600),0,1);}
@@ -161,7 +161,7 @@ namespace Xiaolu.Desktop {
             finally{polling=false;}
         }
         void UpdateStatus(object state){
-            bool connected=Data.Bool(state,"connected");connectionLabel.Text=connected?"达芬奇已连接":"未连接达芬奇";projectLabel.Text=CurrentId==""?"尚未打开项目":"当前项目："+CurrentName;homeProject.Text=projectLabel.Text;homeState.Text=connected?"达芬奇模块已就绪，共 "+Timelines.Count+" 条时间线。":"启动达芬奇后自动连接。";
+            bool connected=Data.Bool(state,"connected");connectionLabel.Text=connected?"达芬奇已连接":"未连接达芬奇";projectLabel.Text=CurrentId==""?"尚未打开项目":"当前项目："+CurrentName;homeProject.Text=projectLabel.Text;homeState.Text=connected?"达芬奇已就绪，共 "+Timelines.Count+" 条时间线。":"启动达芬奇后自动连接。";
             string stateName=Data.Text(Data.Get(state,"sync"),"state");int paused=Data.Number(state,"paused");tray.Text=stateName=="running"?"小鹿的妙妙工具箱 · 自动同步中":paused>0?"小鹿的妙妙工具箱 · 原项目同步已暂停":"小鹿的妙妙工具箱 · 后台运行";
         }
         internal void ApplySnapshot(object state){
@@ -171,7 +171,7 @@ namespace Xiaolu.Desktop {
             Folders.Clear();foreach(var value in Data.Items(Data.Get(state,"folders")))Folders.Add(new MediaFolder{Id=Data.Text(value,"id"),Path=Data.Text(value,"path")});Presets=Data.Items(Data.Get(state,"presets")).Select(Convert.ToString).ToArray();
             string target=changed?Data.Text(Preferences.Project(id),"syncTarget"):(syncTarget.SelectedItem as MediaFolder)==null?"":((MediaFolder)syncTarget.SelectedItem).Id;
             syncTarget.Items.Clear();syncTarget.Items.AddRange(Folders.ToArray());if(Folders.Count>0)syncTarget.SelectedIndex=Math.Max(0,Folders.FindIndex(f=>f.Id==target));
-            if(changed){var saved=Preferences.Project(id);syncSource.Text=Data.Text(saved,"syncSource");syncInterval.Value=Math.Max(2,Math.Min(300,Data.Number(saved,"syncInterval",5)));}
+            if(changed){var saved=Preferences.Project(id);SetSyncSources(SyncSources.Read(saved,"syncSources","syncSource"));syncInterval.Value=Math.Max(2,Math.Min(300,Data.Number(saved,"syncInterval",5)));}
             BuildTimelineRows();UpdateSync(Data.Get(state,"sync"));UpdateStatus(state);
         }
         void OpenFolder(string path){try{FolderLauncher.Open(path);}catch(Exception error){SetStatus("无法打开目录："+error.Message);}}

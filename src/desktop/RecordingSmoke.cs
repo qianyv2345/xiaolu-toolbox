@@ -22,6 +22,20 @@ namespace Xiaolu.Desktop {
             Check(CaptureGeometry.OutputSize(1080,1920,2)==new Size(1080,1920),"portrait output preserves aspect");
             Check(MapCaptureSelection(new Rectangle(0,0,720,405),new Rectangle(0,0,360,203),new Size(1920,1080))==new Rectangle(0,0,960,540),"thumbnail selection maps to physical source pixels");
             Check(CaptureRegionPicker.Normalized(new Point(201,151),new Point(10,10))==new Rectangle(10,10,190,140),"reverse region drag uses even pixels");
+            Keys newStart=Keys.Control|Keys.Alt|Keys.F7,newPause=Keys.Control|Keys.Alt|Keys.F8;
+            Check(TryApplyCaptureKeys(newStart,newPause)=="","custom hotkey settings accepted");captureStartKey=Keys.None;capturePauseKey=Keys.None;LoadCapturePreferences();
+            Check(captureStartKey==newStart&&capturePauseKey==newPause,"custom hotkeys persist");Check(TryApplyCaptureKeys(newStart,newStart)!=""&&capturePauseKey==newPause,"duplicate hotkeys reject without changing original");
+            using(var dialog=new CaptureHotkeyDialog(CurrentPalette,newStart,newPause,TryApplyCaptureKeys)){dialog.Show(this);CaptureWindow(dialog,Path.Combine(folder,"hotkeys.png"));dialog.Close();}
+            using(var blocker=new Form()){
+                Keys blocked=Keys.None;for(int key=(int)Keys.F2;key<=(int)Keys.F11;key++){
+                    var candidate=Keys.Control|Keys.Alt|Keys.Shift|(Keys)key;if(RegisterHotKey(blocker.Handle,0x6240,CaptureKeyModifiers(candidate),(uint)(candidate&Keys.KeyCode))){blocked=candidate;break;}
+                }
+                Check(blocked!=Keys.None,"test can reserve an unused native hotkey");
+                try{captureWorkbench=true;Keys previous=captureStartKey;Check(TryApplyCaptureKeys(blocked,Keys.None)!=""&&captureStartKey==previous,"native hotkey conflict rolls back settings");}
+                finally{UnregisterHotKey(blocker.Handle,0x6240);}
+                try{Check(TryApplyCaptureKeys(blocked,Keys.None)==""&&hotkeyStart,"custom native hotkey registers after conflict is removed");}
+                finally{UnregisterCaptureKeys();captureWorkbench=false;TryApplyCaptureKeys(newStart,newPause);}
+            }
             var log=new System.Collections.Generic.List<string>();
             using(var fixture=new RecordingFixture()){
                 fixture.Show();await Task.Delay(600);
@@ -34,6 +48,9 @@ namespace Xiaolu.Desktop {
                 var startClock=Stopwatch.StartNew();await StartCapture();await WaitCapture(CaptureState.Recording);log.Add("first_start_ms="+startClock.ElapsedMilliseconds);
                 int previewBefore=capturePreviewFrames;await Task.Delay(1800);Check(capturePreviewFrames>previewBefore,"native recording frames reach preview");
                 Check(Math.Min(capture.OutputWidth,capture.OutputHeight)==720,"720p reaches worker output");
+                capturePreviewToggle.Checked=false;await Task.Delay(350);int offFrames=capturePreviewFrames;double offElapsed=capture.Elapsed.TotalSeconds;await Task.Delay(400);
+                Check(capturePreviewFrames==offFrames&&capturePreview.Image==null,"preview off stops frame delivery and clears image");Check(capture.Elapsed.TotalSeconds>offElapsed&&capture.Active,"recording continues with preview disabled");
+                capturePreviewToggle.Checked=true;await Task.Delay(700);Check(capturePreviewFrames>offFrames,"preview can be enabled during recording");
                 bool duplicate=false;try{capture.Start(new CaptureRequest{Target=window,Folder=captureFolder.Text});}catch(InvalidOperationException){duplicate=true;}Check(duplicate,"double start rejected");
                 capture.PauseResume();await WaitCapture(CaptureState.Paused);double elapsed=capture.Elapsed.TotalSeconds;await Task.Delay(1200);Check(Math.Abs(capture.Elapsed.TotalSeconds-elapsed)<0.1,"paused elapsed frozen");
                 capture.PauseResume();await WaitCapture(CaptureState.Recording);await Task.Delay(1700);Check(await StopCapture(),"window recording saved");log.Add("window="+capture.FilePath);log.Add("active_seconds="+capture.Elapsed.TotalSeconds.ToString(System.Globalization.CultureInfo.InvariantCulture));
