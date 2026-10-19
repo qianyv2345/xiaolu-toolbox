@@ -24,9 +24,9 @@ namespace Xiaolu.Desktop {
         DataGridView syncGrid;Label syncMessage;string syncState="stopped",lastSyncRows="";
         internal MainForm(EventWaitHandle wakeEvent,bool test=false){
             wake=wakeEvent;testMode=test;Preferences=Settings.Load();CurrentPalette=Palette.Find(Preferences.Theme);Backend=new ResolveBackend(Preferences);
-            Text="小鹿的妙妙工具箱 · 独立版 6.1.6";Icon=Icon.ExtractAssociatedIcon(Application.ExecutablePath);Font=new Font("Microsoft YaHei UI",10);
+            Text=RecordingBuild?"小鹿的妙妙工具箱 · 独立版 6.2.3 · 轻量录屏试验版":"小鹿的妙妙工具箱 · 独立版 6.1.6";Icon=Icon.ExtractAssociatedIcon(Application.ExecutablePath);Font=new Font("Microsoft YaHei UI",10);
             Size=new Size(1360,880);MinimumSize=new Size(1100,720);StartPosition=FormStartPosition.CenterScreen;AutoScaleMode=AutoScaleMode.Dpi;
-            BuildShell();BuildHome();BuildResolveModule();BuildTimelines();BuildSync();BuildJianying();BuildSettings();SelectResolveView("时间线");Navigate("首页");ApplyTheme();
+            BuildShell();BuildHome();BuildResolveModule();BuildTimelines();BuildSync();BuildJianying();BuildRecording();BuildSettings();SelectResolveView("时间线");Navigate("首页");ApplyTheme();
             Backend.Progress+=data=>Dispatch(()=>{
                 int value=Data.Number(data,"index"),total=Data.Number(data,"total",1);progress.Visible=true;progress.Value=Math.Min(100,value*100/Math.Max(1,total));SetStatus(value+" / "+total+"　"+Data.Text(data,"message"));
                 var timeline=Timelines.FirstOrDefault(t=>t.Id==Data.Text(data,"timelineId"));if(timeline!=null){timeline.Result=Data.Text(data,"message");foreach(DataGridViewRow row in TimelineGrid.Rows)if(row.Tag==timeline)row.Cells[6].Value=timeline.Result;}
@@ -35,10 +35,11 @@ namespace Xiaolu.Desktop {
             Backend.Disconnected+=message=>Dispatch(()=>{connectionLabel.Text="连接已断开";homeState.Text="达芬奇连接已断开";if(!exiting)SetStatus(message);});
             trayMenu=new RoundedTrayMenu();trayMenu.Items.Add("打开工具箱",null,(s,e)=>Restore());trayMenu.Items.Add("隐藏到托盘",null,(s,e)=>Hide());trayMenu.Items.Add("查看日志",null,(s,e)=>OpenLogs());trayMenu.Items.Add(new ToolStripSeparator());trayMenu.Items.Add("退出工具箱",null,async(s,e)=>await ExitAsync()).ForeColor=Color.FromArgb(190,58,71);
             tray=new NotifyIcon{Icon=Icon,Text="小鹿的妙妙工具箱 · 独立版",ContextMenuStrip=trayMenu,Visible=!test};tray.DoubleClick+=(s,e)=>Restore();
+            ConfigureRecordingTray();
             timer=new System.Windows.Forms.Timer{Interval=1000};timer.Tick+=async(s,e)=>{if(wake!=null&&wake.WaitOne(0))Restore();if(!testMode)await PollAsync();};timer.Start();
             Shown+=async(s,e)=>{if(!testMode)await RefreshCatalog(false);};
             FormClosing+=(s,e)=>{if(!exiting&&e.CloseReason!=CloseReason.WindowsShutDown){e.Cancel=true;Hide();}};
-            FormClosed+=(s,e)=>{timer.Stop();timer.Dispose();tray.Visible=false;tray.Dispose();trayMenu.Dispose();Backend.Dispose();};
+            FormClosed+=(s,e)=>{DisposeRecording();timer.Stop();timer.Dispose();tray.Visible=false;tray.Dispose();trayMenu.Dispose();Backend.Dispose();};
         }
         internal event Action<object> OperationProgress;
         void Dispatch(Action action){if(!IsDisposed&&IsHandleCreated)try{BeginInvoke(action);}catch{}}
@@ -50,7 +51,7 @@ namespace Xiaolu.Desktop {
             connectionLabel=UI.Label("未连接达芬奇",170);
             header.Controls.Add(projectLabel,0,0);shell.Controls.Add(header,1,0);
             var rail=new FlowLayoutPanel{Dock=DockStyle.Fill,Padding=new Padding(12,12,4,12),FlowDirection=FlowDirection.TopDown,WrapContents=false};
-            foreach(string title in new[]{"首页","达芬奇模块","剪映","设置"}){
+            foreach(string title in (RecordingBuild?new[]{"首页","达芬奇模块","录屏","剪映","设置"}:new[]{"首页","达芬奇模块","剪映","设置"})){
                 string name=title;var button=UI.Button(name,(s,e)=>Navigate(name),158);button.Navigation=true;button.Height=46;button.Margin=new Padding(0,0,0,8);rail.Controls.Add(button);navigation[name]=button;
             }
             shell.Controls.Add(rail,0,1);shell.SetRowSpan(rail,2);content=new Panel{Dock=DockStyle.Fill};shell.Controls.Add(content,1,1);
@@ -176,7 +177,7 @@ namespace Xiaolu.Desktop {
         void OpenFolder(string path){try{FolderLauncher.Open(path);}catch(Exception error){SetStatus("无法打开目录："+error.Message);}}
         void OpenLogs(){OpenFolder(ResolveBackend.Logs);}
         internal void Restore(){Show();WindowState=FormWindowState.Normal;Activate();}
-        internal async Task ExitAsync(){if(busy){tray.ShowBalloonTip(2500,"小鹿的妙妙工具箱","任务正在处理中，请完成后退出。",ToolTipIcon.Info);return;}timer.Stop();exiting=true;try{await Backend.Stop();}catch{}Close();}
+        internal async Task ExitAsync(){if(busy){tray.ShowBalloonTip(2500,"小鹿的妙妙工具箱","任务正在处理中，请完成后退出。",ToolTipIcon.Info);return;}if(!await StopRecordingBeforeExit())return;timer.Stop();exiting=true;try{await Backend.Stop();}catch{}Close();}
         internal void TestClose(){exiting=true;Close();}
     }
 }

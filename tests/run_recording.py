@@ -1,0 +1,71 @@
+"""Build/run real recording checks in an isolated folder (never connects to Resolve).
+
+Optional media decoding: install PyAV in the test Python, then pass --decode.
+"""
+import argparse
+import json
+from pathlib import Path
+import subprocess
+import sys
+from datetime import datetime
+
+root = Path(__file__).resolve().parents[1]
+parser = argparse.ArgumentParser()
+parser.add_argument('--exe', type=Path, help='Use an existing recording trial')
+parser.add_argument('--decode', action='store_true', help='Decode every generated MP4 with PyAV')
+args = parser.parse_args()
+output = root / 'work' / ('recording-test-' + datetime.now().strftime('%Y%m%d-%H%M%S-%f'))
+output.mkdir(parents=True)
+if args.exe:
+    exe = args.exe.resolve()
+else:
+    package = output / 'app'
+    subprocess.run([sys.executable, str(root / 'build/build_desktop.py'), '--recording',
+                    '--no-zip', '--output', str(package)], check=True)
+    exe = package / '小鹿的妙妙工具箱.exe'
+process = subprocess.Popen([str(exe), '--recording-self-test', str(output)])
+try:
+    code = process.wait(timeout=100)
+except subprocess.TimeoutExpired:
+    process.terminate()
+    raise SystemExit('录屏测试超时，检查本地输出：' + str(output))
+if code or not (output / 'result.txt').exists():
+    error = output / 'error.txt'
+    raise SystemExit(error.read_text(encoding='utf-8-sig') if error.exists() else '测试未完成：' + str(output))
+print((output / 'result.txt').read_text(encoding='utf-8-sig'))
+if args.decode:
+    import av
+    files = dict(line.split('=', 1) for line in (output / 'recording-files.txt').read_text(encoding='utf-8-sig').splitlines())
+    report = []
+    for kind in ['window', 'region', 'screen', 'audio', 'static', 'exit']:
+        with av.open(files[kind]) as container:
+            video = container.streams.video[0]
+            count = sum(1 for _ in container.decode(video=0))
+            duration = container.duration / av.time_base
+            assert count > 0 and duration > 0, kind
+            if kind in ['audio', 'static']:
+                assert (video.width, video.height) == (640, 360), kind
+            if kind == 'region':
+                assert (video.width, video.height) == (1920, 1080), kind
+            if kind == 'window':
+                assert min(video.width, video.height) == 720, kind
+            if kind == 'static':
+                assert abs(float(video.average_rate) - 60) < 0.5, kind
+            if kind == 'region':
+                # Software encoding may drop frames under load. Check usable output
+                # and retain the measured rate rather than claim a locked 60 FPS.
+                assert 10 <= float(video.average_rate) <= 31, kind
+            if kind == 'window':
+                assert abs(duration - float(files['active_seconds'])) < 0.5, 'pause duration'
+            if kind == 'audio':
+                assert len(container.streams.audio) == 1
+            report.append(dict(kind=kind, width=video.width, height=video.height,
+                               duration=duration, frames=count, fps=float(video.average_rate), audio=len(container.streams.audio)))
+    with av.open(files['audio']) as container:
+        # Confirm audible samples, rather than merely the presence of an AAC track.
+        peak = max(abs(float(value)) for frame in container.decode(audio=0)
+                   for plane in frame.to_ndarray() for value in plane)
+        assert peak > 0.01, 'system audio is silent'
+    (output / 'decode-report.json').write_text(json.dumps(report, indent=2), encoding='utf-8')
+    print('PASS: complete video decoding, dimensions, frame rates, pause duration and non-silent audio')
+print(output)

@@ -11,7 +11,7 @@ namespace Xiaolu.Desktop {
         static void CaptureWindow(Form form,string path){Application.DoEvents();form.Refresh();using(var image=new Bitmap(form.Width,form.Height)){form.DrawToBitmap(image,new Rectangle(Point.Empty,form.Size));image.Save(path,System.Drawing.Imaging.ImageFormat.Png);}}
         internal void RunUiSmoke(string folder){
             Check(Owner==null,"standalone window is not owned by Resolve");
-            Check(navigation.Count==4&&navigation.ContainsKey("达芬奇模块")&&!navigation.ContainsKey("文件夹同步"),"module navigation hierarchy");
+            Check(navigation.Count==(RecordingBuild?5:4)&&navigation.ContainsKey("达芬奇模块")&&!navigation.ContainsKey("文件夹同步"),"module navigation hierarchy");
             Check(!pages["首页"].Controls.Cast<Control>().SelectMany(Descendants).Any(c=>c is SoftButton),"home quick actions removed");
             Check(statusLabel.Text=="","no startup footer remark");
             string mixed=Path.Combine(folder,"中文 日志目录").Replace('\\','/');string prepared=FolderLauncher.Prepare(mixed);Check(Directory.Exists(prepared)&&!prepared.Contains("/"),"normalized directory path with spaces and Chinese");

@@ -1,0 +1,70 @@
+﻿#if RECORDING
+using System;
+using System.IO;
+using System.Drawing;
+using System.Linq;
+using System.Diagnostics;
+using System.Threading.Tasks;
+using System.Windows.Forms;
+using Xiaolu.Recording;
+
+namespace Xiaolu.Desktop {
+    internal sealed partial class MainForm {
+        async Task WaitCapture(CaptureState wanted,int timeout=15000){
+            var watch=Stopwatch.StartNew();while(capture.State!=wanted){if(capture.State==CaptureState.Failed)throw new Exception(capture.Error);if(watch.ElapsedMilliseconds>timeout)throw new TimeoutException("等待录屏状态："+wanted+"，实际："+capture.State);await Task.Delay(50);}
+        }
+        internal async Task RunRecordingSmoke(string folder){
+            Navigate("录屏");EnsureCapture();
+            foreach(var palette in Palette.All){CurrentPalette=palette;ApplyTheme();Application.DoEvents();Check(captureFolder.Parent is RoundedInputFrame,"recording rounded field");Check(captureStart.Palette==palette,"recording theme");CheckComboPopup(captureMode);CaptureWindow(this,Path.Combine(folder,"recording-"+palette.Name+".png"));}
+            CurrentPalette=Palette.Find("浅樱粉");ApplyTheme();
+            captureFolder.Text=Path.Combine(folder,"中文 视频输出");captureFps.SelectedIndex=1;SaveCapturePreferences();captureFolder.Text="";captureFps.SelectedIndex=0;LoadCapturePreferences();Check(captureFps.SelectedIndex==1&&captureFolder.Text.EndsWith("中文 视频输出"),"recording preferences round trip");
+            Check(CaptureGeometry.OutputSize(1920,1080,1)==new Size(1280,720),"720p output preserves aspect");
+            Check(CaptureGeometry.OutputSize(1080,1920,2)==new Size(1080,1920),"portrait output preserves aspect");
+            Check(MapCaptureSelection(new Rectangle(0,0,720,405),new Rectangle(0,0,360,203),new Size(1920,1080))==new Rectangle(0,0,960,540),"thumbnail selection maps to physical source pixels");
+            Check(CaptureRegionPicker.Normalized(new Point(201,151),new Point(10,10))==new Rectangle(10,10,190,140),"reverse region drag uses even pixels");
+            var log=new System.Collections.Generic.List<string>();
+            using(var fixture=new RecordingFixture()){
+                fixture.Show();await Task.Delay(600);
+                var screen=Screen.FromControl(fixture);var client=fixture.RectangleToScreen(fixture.ClientRectangle);
+                var crop=new Rectangle(client.X-screen.Bounds.X,client.Y-screen.Bounds.Y,640,360);
+                var window=new CaptureTarget{Title="测试窗口",Window=fixture.Handle};
+                captureMode.SelectedIndex=1;RefreshCaptureTargets();
+                for(int i=0;i<captureTarget.Items.Count;i++)if(((CaptureTarget)captureTarget.Items[i]).Window==fixture.Handle)captureTarget.SelectedIndex=i;
+                captureResolution.SelectedIndex=1;captureBitrate.SelectedIndex=0;captureFps.SelectedIndex=0;captureSystem.SelectedIndex=0;captureMic.SelectedIndex=0;
+                var startClock=Stopwatch.StartNew();await StartCapture();await WaitCapture(CaptureState.Recording);log.Add("first_start_ms="+startClock.ElapsedMilliseconds);
+                int previewBefore=capturePreviewFrames;await Task.Delay(1800);Check(capturePreviewFrames>previewBefore,"native recording frames reach preview");
+                Check(Math.Min(capture.OutputWidth,capture.OutputHeight)==720,"720p reaches worker output");
+                bool duplicate=false;try{capture.Start(new CaptureRequest{Target=window,Folder=captureFolder.Text});}catch(InvalidOperationException){duplicate=true;}Check(duplicate,"double start rejected");
+                capture.PauseResume();await WaitCapture(CaptureState.Paused);double elapsed=capture.Elapsed.TotalSeconds;await Task.Delay(1200);Check(Math.Abs(capture.Elapsed.TotalSeconds-elapsed)<0.1,"paused elapsed frozen");
+                capture.PauseResume();await WaitCapture(CaptureState.Recording);await Task.Delay(1700);Check(await StopCapture(),"window recording saved");log.Add("window="+capture.FilePath);log.Add("active_seconds="+capture.Elapsed.TotalSeconds.ToString(System.Globalization.CultureInfo.InvariantCulture));
+                string first=capture.FilePath;long length=new FileInfo(first).Length;
+                capture.Start(new CaptureRequest{Target=new CaptureTarget{Title="框选测试",Display=screen.DeviceName,Crop=crop},Folder=captureFolder.Text,Fps=30,Resolution=2,Bitrate=12000000});await WaitCapture(CaptureState.Recording);await Task.Delay(2000);Check(await StopCapture(),"region recording saved");log.Add("region="+capture.FilePath);Check(capture.OutputWidth==1920&&capture.OutputHeight==1080,"1080p reaches worker output");Check(new FileInfo(first).Length==length&&capture.FilePath!=first,"previous MP4 preserved");
+                capture.Start(new CaptureRequest{Target=new CaptureTarget{Title="屏幕测试",Display=screen.DeviceName},Folder=captureFolder.Text});await WaitCapture(CaptureState.Recording);await Task.Delay(1500);Check(await StopCapture(),"display recording saved");log.Add("screen="+capture.FilePath);
+                string tone=Path.Combine(folder,"tone.wav");WriteTestTone(tone);
+                using(var sound=new System.Media.SoundPlayer(tone)){
+                    sound.Load();sound.PlayLooping();
+                    try{capture.Start(new CaptureRequest{Target=new CaptureTarget{Title="声音测试",Display=screen.DeviceName,Crop=crop},Folder=captureFolder.Text,SystemAudio=true,OutputDevice=captureOutputs.Where(d=>Data.Bool(d,"isDefault")).Select(d=>Data.Text(d,"id")).FirstOrDefault()??""});await WaitCapture(CaptureState.Recording);await Task.Delay(2000);Check(await StopCapture(),"system audio recording saved");log.Add("audio="+capture.FilePath);}finally{sound.Stop();}
+                }
+                fixture.Freeze();await Task.Delay(200);
+                capture.Start(new CaptureRequest{Target=new CaptureTarget{Title="静态区域测试",Display=screen.DeviceName,Crop=crop},Folder=captureFolder.Text,Fps=60});await WaitCapture(CaptureState.Recording);await Task.Delay(1500);
+                capture.PauseResume();await WaitCapture(CaptureState.Paused);await Task.Delay(600);capture.PauseResume();await WaitCapture(CaptureState.Recording);await Task.Delay(1000);Check(await StopCapture(),"static region after pause saved");log.Add("static="+capture.FilePath);
+                capture.Start(new CaptureRequest{Target=new CaptureTarget{Title="失效窗口",Window=new IntPtr(1)},Folder=captureFolder.Text});await WaitCapture(CaptureState.Failed);Check(!capture.Active&&capture.Error!="","invalid window reports failure without closing toolbox");
+                // Exercise the same exit path as the tray while a real encoder is active.
+                capture.Start(new CaptureRequest{Target=window,Folder=captureFolder.Text});await WaitCapture(CaptureState.Recording);await Task.Delay(1000);
+                Close();Check(!Visible&&capture.Active,"close hides while recording continues");Restore();await ExitAsync();Check(!capture.Active,"tray exit finalizes recording");log.Add("exit="+capture.FilePath);
+                fixture.Close();
+            }
+            File.WriteAllLines(Path.Combine(folder,"recording-files.txt"),log);
+            File.WriteAllText(Path.Combine(folder,"result.txt"),"PASS: resolution / bitrate worker settings, native preview, physical selection, seven-theme UI self-checks, settings, even region, actual window / region / display / system-audio / static recordings, pause clock, repeat start, no overwrite, invalid target recovery, hide continues and exit finalizes. Microphone not verified.");
+        }
+        static void WriteTestTone(string path){using(var writer=new BinaryWriter(File.Create(path))){int samples=44100;writer.Write(System.Text.Encoding.ASCII.GetBytes("RIFF"));writer.Write(36+samples*2);writer.Write(System.Text.Encoding.ASCII.GetBytes("WAVEfmt "));writer.Write(16);writer.Write((short)1);writer.Write((short)1);writer.Write(44100);writer.Write(88200);writer.Write((short)2);writer.Write((short)16);writer.Write(System.Text.Encoding.ASCII.GetBytes("data"));writer.Write(samples*2);for(int i=0;i<samples;i++)writer.Write((short)(Math.Sin(2*Math.PI*440*i/44100)*3500));}}
+    }
+    internal sealed class RecordingFixture:Form {
+        readonly Timer animation=new Timer{Interval=33};int frame;
+        internal RecordingFixture(){Text="小鹿录屏测试画面";ClientSize=new Size(640,360);StartPosition=FormStartPosition.Manual;Location=new Point(Screen.PrimaryScreen.WorkingArea.X+60,Screen.PrimaryScreen.WorkingArea.Y+80);TopMost=true;DoubleBuffered=true;animation.Tick+=(s,e)=>{frame++;Invalidate();};animation.Start();}
+        protected override void OnPaint(PaintEventArgs e){base.OnPaint(e);e.Graphics.Clear(Color.FromArgb(30,45,65));using(var brush=new SolidBrush(Color.FromArgb(252,108,133)))e.Graphics.FillEllipse(brush,30+frame*5%500,130,70,70);using(var font=new Font("Microsoft YaHei UI",24))using(var brush=new SolidBrush(Color.White))e.Graphics.DrawString("小鹿录屏测试\n帧 "+frame,font,brush,25,20);}
+        internal void Freeze(){animation.Stop();}
+        protected override void Dispose(bool disposing){if(disposing)animation.Dispose();base.Dispose(disposing);}
+    }
+}
+#endif

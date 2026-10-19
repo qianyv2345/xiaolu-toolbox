@@ -1,0 +1,170 @@
+﻿using System;
+using System.Threading.Tasks;
+#if RECORDING
+using System.Collections.Generic;
+using System.Drawing;
+using System.IO;
+using System.Linq;
+using System.Runtime.InteropServices;
+using System.Windows.Forms;
+using Xiaolu.Recording;
+#endif
+
+namespace Xiaolu.Desktop {
+    internal sealed partial class MainForm {
+#if RECORDING
+        internal static readonly bool RecordingBuild=true;
+        RecordingSession capture;
+        ComboBox captureMode,captureTarget,captureFps;
+        TextBox captureFolder;
+        CheckBox captureCursor;ComboBox captureSystem,captureMic,captureResolution,captureBitrate;
+        object[] captureOutputs=new object[0],captureMics=new object[0];PictureBox capturePreview;Label capturePreviewHint;bool captureFilling;int capturePreviewFrames;
+        SoftButton captureStart,capturePause,captureStop,captureRefresh,captureRegion;
+        Label captureStatus,captureTime,captureResult,captureKeys;
+        Rectangle captureCrop;
+        readonly List<Control> captureInputs=new List<Control>();
+        System.Windows.Forms.Timer captureTimer;
+        bool capturePreparing,hotkeyStart,hotkeyPause;
+        bool captureWorkbench;string captureNotice="";ToolStripItem captureTrayStop;
+        [DllImport("user32.dll")]static extern bool RegisterHotKey(IntPtr hwnd,int id,uint mods,uint key);
+        [DllImport("user32.dll")]static extern bool UnregisterHotKey(IntPtr hwnd,int id);
+        delegate bool CaptureWindowEnum(IntPtr window,IntPtr data);
+        [DllImport("user32.dll")]static extern bool EnumWindows(CaptureWindowEnum callback,IntPtr data);
+        [DllImport("user32.dll")]static extern bool IsWindowVisible(IntPtr hwnd);
+        [DllImport("user32.dll",CharSet=CharSet.Unicode)]static extern int GetWindowText(IntPtr hwnd,System.Text.StringBuilder text,int count);
+        const int RecordHotkey=0x5841,PauseHotkey=0x5842;
+        void BuildRecording(){
+            var layout=UI.Stack(Page("录屏"),48,44,44,44,44,44,46,46,0);
+            layout.Controls.Add(new Label{Text="录屏",Dock=DockStyle.Fill,Font=new Font(Font.FontFamily,18,FontStyle.Bold)},0,0);
+            captureFolder=UI.Text(470);captureFolder.Text=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyVideos),"小鹿录屏");
+            var browse=UI.Button("选择文件夹",(s,e)=>{string path=FolderPicker.Choose(this,"选择录屏保存目录",captureFolder.Text);if(path!=null)captureFolder.Text=path;},130);
+            layout.Controls.Add(UI.Row(UI.Label("保存位置",90),captureFolder,browse,UI.Button("打开目录",(s,e)=>OpenFolder(captureFolder.Text),110)),0,1);
+            captureMode=UI.Combo(150,"整个显示器","指定窗口","屏幕区域");captureTarget=UI.Combo(380);captureRefresh=UI.Button("刷新列表",(s,e)=>RefreshCaptureTargets(),105);
+            layout.Controls.Add(UI.Row(UI.Label("采集方式",90),captureMode,captureTarget,captureRefresh),0,2);
+            captureResolution=UI.Combo(180,"原始尺寸","720p（等比）","1080p（等比）","1440p（等比）","2160p（等比）");
+            captureBitrate=UI.Combo(120,"4 Mbps","8 Mbps","12 Mbps","20 Mbps","30 Mbps");captureBitrate.SelectedIndex=1;
+            captureFps=UI.Combo(100,"30 FPS","60 FPS");
+            layout.Controls.Add(UI.Row(UI.Label("输出分辨率",90),captureResolution,UI.Label("视频码率",80),captureBitrate,UI.Label("帧率",50),captureFps),0,3);
+            captureRegion=UI.Button("框选区域",(s,e)=>ChooseCaptureRegion(),120);
+            captureCursor=new CheckBox{Text="录制鼠标",Checked=true,AutoSize=true,Margin=new Padding(12,8,12,0)};
+            captureKeys=new Label{Text="Ctrl+Shift+F9 开始/停止　Ctrl+Shift+F10 暂停/继续",AutoSize=true,Margin=new Padding(12,8,0,0)};
+            layout.Controls.Add(UI.Row(captureRegion,captureCursor,captureKeys),0,4);
+            captureSystem=UI.Combo(260,"不录制","默认播放设备");captureMic=UI.Combo(260,"不录制","默认麦克风");captureSystem.SelectedIndex=1;
+            var refreshAudio=UI.Button("刷新声音",async(s,e)=>await RefreshCaptureAudio(),110);
+            layout.Controls.Add(UI.Row(UI.Label("系统声音",90),captureSystem,UI.Label("麦克风",60),captureMic,refreshAudio),0,5);
+            captureStart=UI.Button("开始录制",async(s,e)=>await StartCapture(),140,true);capturePause=UI.Button("暂停",(s,e)=>PauseCapture(),90);captureStop=UI.Button("停止并保存",async(s,e)=>await StopCapture(),140);
+            layout.Controls.Add(UI.Row(captureStart,capturePause,captureStop,UI.Button("查看录制文件",(s,e)=>OpenCaptureFile(),140)),0,6);
+            captureStatus=UI.Label("就绪",690);captureTime=UI.Label("00:00:00",130);captureTime.Font=new Font(Font.FontFamily,16,FontStyle.Bold);
+            layout.Controls.Add(UI.Row(captureTime,captureStatus),0,7);
+            var previewHost=new TableLayoutPanel{Dock=DockStyle.Fill,ColumnCount=1,RowCount=3,Margin=Padding.Empty};
+            previewHost.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));previewHost.RowStyles.Add(new RowStyle(SizeType.Absolute,28));previewHost.RowStyles.Add(new RowStyle(SizeType.Percent,100));previewHost.RowStyles.Add(new RowStyle(SizeType.Absolute,48));
+            capturePreviewHint=new Label{Text="预览 · 在全屏画面上拖动可框选；窗口待机预览显示桌面上的对应区域。",Dock=DockStyle.Fill,AutoEllipsis=true};
+            capturePreview=new PictureBox{Dock=DockStyle.Fill,SizeMode=PictureBoxSizeMode.Zoom,Margin=Padding.Empty};
+            captureResult=new Label{Text="MP4（H.264）· 视频码率可选 · 关闭窗口继续录制，从托盘退出时先保存。",Dock=DockStyle.Fill,AutoEllipsis=true,Padding=new Padding(0,8,0,0)};
+            previewHost.Controls.Add(capturePreviewHint,0,0);previewHost.Controls.Add(capturePreview,0,1);previewHost.Controls.Add(captureResult,0,2);layout.Controls.Add(previewHost,0,8);
+            captureInputs.AddRange(new Control[]{captureMode,captureTarget,captureFps,captureCursor,captureSystem,captureMic,captureResolution,captureBitrate,captureFolder,browse,captureRefresh,captureRegion,refreshAudio});
+            captureMode.SelectedIndexChanged+=(s,e)=>{if(captureFilling)return;captureCrop=Rectangle.Empty;RefreshCaptureTargets();};
+            captureTarget.SelectedIndexChanged+=(s,e)=>{if(captureFilling)return;captureCrop=Rectangle.Empty;captureNotice="";InvalidateCapturePreview();UpdateCaptureUi();};
+            captureResolution.SelectedIndexChanged+=(s,e)=>{InvalidateCapturePreview();UpdateCaptureUi();};
+            captureTimer=new System.Windows.Forms.Timer{Interval=250};captureTimer.Tick+=(s,e)=>{UpdateCaptureUi();RefreshCapturePreview();};captureTimer.Start();
+            InitializeCapturePreview();LoadCapturePreferences();RefreshCaptureTargets();UpdateCaptureUi();
+            captureSystem.SelectedIndexChanged+=(s,e)=>{if(!captureFilling)SaveCapturePreferences();};
+            captureMic.SelectedIndexChanged+=(s,e)=>{if(!captureFilling)SaveCapturePreferences();};
+            Shown+=async(s,e)=>await RefreshCaptureAudio();
+            HandleCreated+=(s,e)=>RegisterCaptureKeys();HandleDestroyed+=(s,e)=>UnregisterCaptureKeys();
+        }
+        void EnsureCapture(){if(capture==null){capture=new RecordingSession();capture.Changed+=UpdateCaptureUi;capture.PreviewFrame+=bytes=>{if(pages["录屏"].Visible&&Visible&&WindowState!=FormWindowState.Minimized){ShowCapturePreview(bytes);capturePreviewFrames++;}};}}
+        void RefreshCaptureTargets(){
+            if(capture!=null&&capture.Active)return;InvalidateCapturePreview();captureTarget.Items.Clear();
+            try{
+                if(captureMode.SelectedIndex==1){EnumWindows((window,data)=>{var title=new System.Text.StringBuilder(512);GetWindowText(window,title,title.Capacity);if(IsWindowVisible(window)&&title.Length>0)captureTarget.Items.Add(new CaptureTarget{Title=title.ToString(),Window=window});return true;},IntPtr.Zero);}
+                else foreach(var screen in Screen.AllScreens)captureTarget.Items.Add(new CaptureTarget{Title=screen.DeviceName+"  "+screen.Bounds.Width+"×"+screen.Bounds.Height+(screen.Primary?"（主屏）":""),Display=screen.DeviceName});
+                if(captureTarget.Items.Count>0)captureTarget.SelectedIndex=0;
+                captureStatus.Text=captureTarget.Items.Count==0?"没有可录制的目标，请刷新。":"就绪";
+            }catch(Exception error){captureStatus.Text="无法加载录屏组件："+error.Message;}
+            UpdateCaptureUi();
+        }
+        void ChooseCaptureRegion(){
+            var target=captureTarget.SelectedItem as CaptureTarget;if(target==null)return;
+            var screen=Screen.AllScreens.FirstOrDefault(s=>s.DeviceName==target.Display);if(screen==null){RefreshCaptureTargets();return;}
+            using(var picker=new CaptureRegionPicker(screen.Bounds,CurrentPalette.Accent)){
+                if(picker.ShowDialog(this)==DialogResult.OK){captureCrop=picker.Selection;InvalidateCapturePreview();captureNotice="区域 "+captureCrop.Width+"×"+captureCrop.Height+"（"+captureCrop.X+", "+captureCrop.Y+"）";}
+            }
+            UpdateCaptureUi();
+        }
+        async Task StartCapture(){
+            if(capturePreparing||(capture!=null&&capture.Active))return;
+            capturePreparing=true;UpdateCaptureUi();
+            captureNotice="";
+            try{
+                
+                var target=captureTarget.SelectedItem as CaptureTarget;if(target==null)throw new InvalidOperationException("请选择录制目标。");
+                if(captureMode.SelectedIndex==2&&captureCrop.IsEmpty)throw new InvalidOperationException("请先点击“框选区域”。");
+                var selected=new CaptureTarget{Title=target.Title,Display=target.Display,Window=target.Window,Crop=captureMode.SelectedIndex==2?captureCrop:Rectangle.Empty};
+                string folder=Path.GetFullPath(captureFolder.Text.Trim());
+                EnsureCapture();SaveCapturePreferences();
+                captureStatus.Text="准备录制…";await Task.Yield();
+                capture.Start(new CaptureRequest{Target=selected,Folder=folder,Fps=captureFps.SelectedIndex==1?60:30,SystemAudio=captureSystem.SelectedIndex>0,Microphone=captureMic.SelectedIndex>0,Cursor=captureCursor.Checked,Resolution=captureResolution.SelectedIndex,Bitrate=SelectedCaptureBitrate(),OutputDevice=CaptureDeviceId(captureSystem,captureOutputs),InputDevice=CaptureDeviceId(captureMic,captureMics)});
+            }catch(Exception error){captureNotice="未开始："+error.Message;}
+            finally{capturePreparing=false;UpdateCaptureUi();}
+        }
+        void PauseCapture(){try{if(capture!=null)capture.PauseResume();}catch(Exception error){captureStatus.Text=error.Message;}}
+        async Task<bool> StopCapture(){
+            if(capture==null)return true;
+            var stop=capture.Stop();if(await Task.WhenAny(stop,Task.Delay(30000))!=stop){captureStatus.Text="仍在保存，请稍候；文件完成前不会退出工具箱。";return false;}
+            return await stop;
+        }
+        void UpdateCaptureUi(){
+            if(captureStart==null||IsDisposed)return;
+            bool active=capture!=null&&capture.Active;
+            if(active)capture.SetPreviewEnabled(Visible&&WindowState!=FormWindowState.Minimized&&pages["录屏"].Visible);
+            foreach(var control in captureInputs)control.Enabled=!active&&!capturePreparing;
+            captureRegion.Enabled=!active&&!capturePreparing&&captureMode.SelectedIndex==2&&captureTarget.SelectedIndex>=0;
+            captureStart.Enabled=!active&&!capturePreparing&&captureTarget.SelectedIndex>=0;
+            capturePause.Enabled=active&&(capture.State==CaptureState.Recording||capture.State==CaptureState.Paused);
+            captureStop.Enabled=active&&capture.State!=CaptureState.Stopping;
+            capturePause.Text=capture!=null&&capture.State==CaptureState.Paused?"继续":"暂停";
+            if(captureTrayStop!=null){captureTrayStop.Visible=active;captureTrayStop.Enabled=active&&capture.State!=CaptureState.Stopping;}
+            if(active&&tray!=null)tray.Text="小鹿的妙妙工具箱 · "+(capture.State==CaptureState.Paused?"录屏已暂停":capture.State==CaptureState.Stopping?"录屏保存中":"正在录屏")+" "+capture.Elapsed.ToString(@"hh\:mm\:ss");
+            if(capture==null){if(captureNotice!="")captureStatus.Text=captureNotice;return;}
+            captureTime.Text=capture.Elapsed.ToString(@"hh\:mm\:ss");
+            if(active)captureStatus.Text=capture.State==CaptureState.Starting?"正在启动录制…":capture.State==CaptureState.Paused?"已暂停":capture.State==CaptureState.Stopping?"正在保存 MP4…":"正在录制";
+            else if(capture.State==CaptureState.Failed)captureStatus.Text="录制失败："+capture.Error;
+            else if(capture.FilePath!="")captureStatus.Text="已保存";
+            if(active&&capture.OutputWidth>0)captureStatus.Text+="　"+capture.OutputWidth+"×"+capture.OutputHeight+"　目标 "+captureBitrate.Text;
+            if(!active&&captureNotice!="")captureStatus.Text=captureNotice;
+            if(capture.FilePath!="")captureResult.Text=(active?"当前文件：":capture.Error==""?"已保存：":"未完成文件（请勿当作成片）：")+capture.FilePath+"\n关闭窗口后继续录制；从托盘退出时先停止并保存。";
+        }
+        void RegisterCaptureKeys(){if(testMode&&!captureWorkbench)return;hotkeyStart=RegisterHotKey(Handle,RecordHotkey,0x4006,(uint)Keys.F9);hotkeyPause=RegisterHotKey(Handle,PauseHotkey,0x4006,(uint)Keys.F10);captureKeys.Text="Ctrl+Shift+F9 开始 / 停止"+(hotkeyStart?"":"（注册失败，使用按钮）")+"　Ctrl+Shift+F10 暂停 / 继续"+(hotkeyPause?"":"（注册失败，使用按钮）");}
+        void UnregisterCaptureKeys(){if(hotkeyStart)UnregisterHotKey(Handle,RecordHotkey);if(hotkeyPause)UnregisterHotKey(Handle,PauseHotkey);hotkeyStart=hotkeyPause=false;}
+        protected override void WndProc(ref Message m){if(m.Msg==0x0312){if(m.WParam.ToInt32()==RecordHotkey){ToggleCapture();return;}if(m.WParam.ToInt32()==PauseHotkey){PauseCapture();return;}}base.WndProc(ref m);}
+        async void ToggleCapture(){if(capturePreparing)return;if(capture!=null&&capture.Active)await StopCapture();else await StartCapture();}
+        void ConfigureRecordingTray(){captureTrayStop=new ToolStripMenuItem("停止录屏并保存",null,async(s,e)=>await StopCapture()){Visible=false};trayMenu.Items.Insert(2,captureTrayStop);}
+        internal void ShowRecordingWorkbench(){captureWorkbench=true;tray.Visible=true;Text="小鹿的妙妙工具箱 · 6.2.3 轻量录屏独立试用（不连接达芬奇）";Restore();Navigate("录屏");RegisterCaptureKeys();}
+        string CapturePreferencesPath {get{return Path.Combine(Settings.Folder,"录屏设置.json");}}
+        void LoadCapturePreferences(){try{if(!File.Exists(CapturePreferencesPath))return;var data=Data.Parse(File.ReadAllText(CapturePreferencesPath));string folder=Data.Text(data,"folder");if(!String.IsNullOrWhiteSpace(folder))captureFolder.Text=folder;captureFps.SelectedIndex=Data.Number(data,"fps",30)==60?1:0;captureCursor.Checked=!Data.Bool(data,"hideCursor");captureResolution.SelectedIndex=Math.Max(0,Math.Min(4,Data.Number(data,"resolution")));int rate=Data.Number(data,"bitrate",8000000);for(int i=0;i<captureBitrate.Items.Count;i++)if(Convert.ToString(captureBitrate.Items[i])==(rate/1000000)+" Mbps")captureBitrate.SelectedIndex=i;}catch{}}
+        void SaveCapturePreferences(){Directory.CreateDirectory(Settings.Folder);string temp=CapturePreferencesPath+".tmp";File.WriteAllText(temp,Data.Serialize(Data.Map("folder",captureFolder.Text.Trim(),"fps",captureFps.SelectedIndex==1?60:30,"hideCursor",!captureCursor.Checked,"resolution",captureResolution.SelectedIndex,"bitrate",SelectedCaptureBitrate(),"outputDevice",CaptureDeviceId(captureSystem,captureOutputs),"inputDevice",CaptureDeviceId(captureMic,captureMics),"systemEnabled",captureSystem.SelectedIndex>0,"micEnabled",captureMic.SelectedIndex>0)));if(File.Exists(CapturePreferencesPath))File.Replace(temp,CapturePreferencesPath,null);else File.Move(temp,CapturePreferencesPath);}
+        async Task<bool> StopRecordingBeforeExit(){if(capturePreparing)return false;await StopCapture();return capture==null||!capture.Active;}
+        void DisposeRecording(){UnregisterCaptureKeys();capturePreviewDisposed=true;if(capturePreview!=null&&capturePreview.Image!=null){capturePreview.Image.Dispose();capturePreview.Image=null;}if(captureTimer!=null){captureTimer.Stop();captureTimer.Dispose();}if(capture!=null)capture.Dispose();}
+#else
+        internal static readonly bool RecordingBuild=false;
+        void BuildRecording(){}
+        Task<bool> StopRecordingBeforeExit(){return Task.FromResult(true);}
+        void DisposeRecording(){}
+        void ConfigureRecordingTray(){}
+#endif
+    }
+#if RECORDING
+    internal sealed class CaptureRegionPicker:Form {
+        readonly Rectangle screenBounds;internal Rectangle Selection;Point start,current;bool dragging;readonly Color accent;
+        internal CaptureRegionPicker(Rectangle bounds,Color color){screenBounds=bounds;AutoScaleMode=AutoScaleMode.None;accent=color;Text="拖动框选录屏区域 · Esc 取消";FormBorderStyle=FormBorderStyle.None;StartPosition=FormStartPosition.Manual;Bounds=bounds;ShowInTaskbar=false;TopMost=true;BackColor=Color.Black;Opacity=0.45;Cursor=Cursors.Cross;DoubleBuffered=true;KeyPreview=true;}
+        protected override void OnShown(EventArgs e){base.OnShown(e);Bounds=screenBounds;Activate();Focus();}
+        protected override void OnMouseDown(MouseEventArgs e){base.OnMouseDown(e);if(e.Button!=MouseButtons.Left)return;start=current=e.Location;dragging=true;Capture=true;}
+        protected override void OnMouseMove(MouseEventArgs e){base.OnMouseMove(e);if(dragging){current=new Point(Math.Max(0,Math.Min(ClientSize.Width,e.X)),Math.Max(0,Math.Min(ClientSize.Height,e.Y)));Invalidate();}}
+        protected override void OnMouseUp(MouseEventArgs e){base.OnMouseUp(e);if(!dragging)return;dragging=false;Capture=false;Selection=Normalized(start,current);if(Selection.Width>=16&&Selection.Height>=16){DialogResult=DialogResult.OK;Close();}else Invalidate();}
+        internal static Rectangle Normalized(Point a,Point b){return new Rectangle(Math.Min(a.X,b.X),Math.Min(a.Y,b.Y),Math.Abs(a.X-b.X)/2*2,Math.Abs(a.Y-b.Y)/2*2);}
+        protected override void OnKeyDown(KeyEventArgs e){base.OnKeyDown(e);if(e.KeyCode==Keys.Escape){DialogResult=DialogResult.Cancel;Close();}}
+        protected override void OnPaint(PaintEventArgs e){base.OnPaint(e);using(var font=new Font("Microsoft YaHei UI",16))using(var brush=new SolidBrush(Color.White))e.Graphics.DrawString("拖动选择区域，松开确认 · Esc 取消",font,brush,24,24);if(dragging){var r=Normalized(start,current);using(var pen=new Pen(accent,3))e.Graphics.DrawRectangle(pen,r);using(var brush=new SolidBrush(Color.White))e.Graphics.DrawString(r.Width+" × "+r.Height,Font,brush,r.Left+8,r.Top+8);}}
+    }
+#endif
+}

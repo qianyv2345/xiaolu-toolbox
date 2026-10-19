@@ -55,7 +55,7 @@ namespace Xiaolu.Desktop {
             box.Items.AddRange(items);if(items.Length>0)box.SelectedIndex=0;return box;
         }
         internal static TextBox Text(int width=180){return new TextBox{Width=width,Margin=new Padding(0,5,8,0)};}
-        internal static NumericUpDown Number(int value,int min=0,int max=1000000000,int width=110){return new NumericUpDown{Value=value,Minimum=min,Maximum=max,Width=width,Margin=new Padding(0,4,8,0)};}
+        internal static NumericUpDown Number(int value,int min=0,int max=1000000000,int width=110){return new NumericUpDown{Minimum=min,Maximum=max,Value=value,Width=width,Margin=new Padding(0,4,8,0)};}
         internal static DataGridView Grid(){
             var grid=new RoundedGrid{Dock=DockStyle.Fill,AllowUserToAddRows=false,AllowUserToDeleteRows=false,AllowUserToResizeRows=false,AutoGenerateColumns=false,AutoSizeColumnsMode=DataGridViewAutoSizeColumnsMode.Fill,RowHeadersVisible=false,SelectionMode=DataGridViewSelectionMode.FullRowSelect,MultiSelect=true,ReadOnly=true,BorderStyle=BorderStyle.None,CellBorderStyle=DataGridViewCellBorderStyle.None,ColumnHeadersBorderStyle=DataGridViewHeaderBorderStyle.None,ColumnHeadersHeight=40,ColumnHeadersHeightSizeMode=DataGridViewColumnHeadersHeightSizeMode.DisableResizing,RowTemplate={Height=34},Margin=new Padding(0,8,0,8)};
             grid.CellPainting+=(s,e)=>{

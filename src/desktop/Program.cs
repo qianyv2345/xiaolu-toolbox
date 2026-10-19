@@ -8,13 +8,26 @@ using System.Runtime.InteropServices;
 
 [assembly:AssemblyTitle("小鹿的妙妙工具箱")]
 [assembly:AssemblyProduct("小鹿的妙妙工具箱")]
-[assembly:AssemblyVersion("6.1.6.0")]
+[assembly:AssemblyVersion("6.2.3.0")]
 namespace Xiaolu.Desktop {
     internal static class Program {
         [DllImport("user32.dll")]static extern bool SetProcessDPIAware();
         [STAThread]static int Main(string[] args){
             try{
                 SetProcessDPIAware();Application.EnableVisualStyles();Application.SetCompatibleTextRenderingDefault(false);
+#if RECORDING
+                if(args.Length>1&&(args[0]=="--recording-self-test"||args[0]=="--recording-workbench")){
+                    string folder=Path.GetFullPath(args[1]);Directory.CreateDirectory(folder);Settings.Folder=Path.Combine(folder,"settings");Settings.FilePath=Path.Combine(Settings.Folder,"设置.json");
+                    bool smoke=args[0]=="--recording-self-test";
+                    if(smoke){File.Delete(Path.Combine(folder,"result.txt"));File.Delete(Path.Combine(folder,"error.txt"));}
+                    Environment.SetEnvironmentVariable("XIAOLU_RECORDING_DIAGNOSTICS",folder);
+                    using(var form=new MainForm(null,true)){
+                        form.Shown+=async(s,e)=>{form.Navigate("录屏");if(!smoke){form.ShowRecordingWorkbench();return;}try{await form.RunRecordingSmoke(folder);}catch(Exception error){File.WriteAllText(Path.Combine(folder,"error.txt"),error.ToString());form.TestClose();}};
+                        Application.Run(form);
+                    }
+                    return !smoke||File.Exists(Path.Combine(folder,"result.txt"))?0:1;
+                }
+#endif
                 if(args.Length>1&&args[0]=="--probe"){
                     using(var backend=new ResolveBackend(Settings.Load())){
                         try{var result=backend.Call("snapshot","").GetAwaiter().GetResult();File.WriteAllText(args[1],Data.Serialize(Data.Map("ok",true,"snapshot",result)),new UTF8Encoding(false));backend.Stop().GetAwaiter().GetResult();return 0;}
