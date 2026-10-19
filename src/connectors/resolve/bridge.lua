@@ -8,6 +8,8 @@ local sessions,activeId,resolve={},false,nil
 local exportJob=nil
 local function clean(e) return tostring(e):gsub('^.-:%d+: ','') end
 local function emit(value) print('XIAOLU:'..M.json(value)) end
+-- Keep diagnostic events outside the response protocol; the desktop log records them.
+M.sync_trace=function(event,data) print('XIAOLU_SYNC '..M.json({event=event,data=data})) end
 local function identity(obj)
     if not obj then return '' end
     local ok,value=pcall(function() return obj:GetUniqueId() end)
@@ -58,6 +60,7 @@ local function sync_step(p,s,immediate)
     if not s.scan then
         if not immediate and s.next and now<s.next then return end
         s.target=folder_by_id(p,s.targetId)
+        M.sync_trace('scan_start',{projectId=s.projectId,source=s.source,targetId=s.targetId,target=s.target.path})
         if not s.lock then s.lock=M.sync_lock(s.file) end
         s.scan,s.scanClose=M.sync_scan(s.source)
         s.bins={};s.seen={};s.indexes={};s.rows={};s.counts={imported=0,existing=0,updated=0,waiting=0,failed=0,removed=0}
@@ -70,6 +73,8 @@ local function sync_step(p,s,immediate)
             for path in pairs(s.records) do if not s.seen[path] and not M.exists(path) then s.counts.removed=s.counts.removed+1 end end
             s.scanClose();s.scanClose=nil;s.scan=nil;s.retry=false;save_session(s);s.next=now+s.interval
             s.message='本轮完成：新增 '..s.counts.imported..'，已有 '..s.counts.existing..'，修改 '..s.counts.updated..'，等待 '..s.counts.waiting..'，失败 '..s.counts.failed..'，源文件移除 '..s.counts.removed
+            M.sync_trace('scan_complete',{projectId=s.projectId,source=s.source,counts=s.counts})
+            if s.bins[''] then M.sync_trace('root_after',{folderId=identity(s.bins['']),clips=M.sync_inventory(s.bins[''])}) end
             return
         end
         local targetPath=s.target.path..' / '..s.rootName
@@ -78,6 +83,7 @@ local function sync_step(p,s,immediate)
             if node.relative=='' then parent=s.target.folder;name=s.rootName
             else parent=assert(s.bins[node.relative:match('^(.*)\\[^\\]+$') or '']);name=node.relative:match('([^\\]+)$') end
             local bin,created=M.sync_child(p:GetMediaPool(),parent,name);s.bins[node.relative]=bin
+            if node.relative=='' then M.sync_trace('root_before',{folderId=identity(bin),clips=M.sync_inventory(bin)}) end
             if #s.rows<2000 then s.rows[#s.rows+1]={kind='文件夹',path=node.relative=='' and s.rootName or node.relative,target=targetPath,status=created and '已新建' or '已存在'} end
         elseif node.kind=='file' then
             s.seen[M.sync_key(node.path)]=true

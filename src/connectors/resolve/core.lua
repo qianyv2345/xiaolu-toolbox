@@ -1118,6 +1118,7 @@ function M.sync_child(pool,parent,name)
         if child:GetName()==name then assert(not found,'媒体池存在同名文件夹：'..name);found=child end
     end
     if found then return found,false end
+    if M.sync_trace then M.sync_trace('create_folder',{parentId=identity(parent),name=name}) end
     local created=assert(pool:AddSubFolder(parent,name),'无法创建媒体池文件夹：'..name)
     assert(created:GetName()==name,'新建文件夹名称不一致')
     local verified=false
@@ -1137,6 +1138,13 @@ local function syncClipPath(clip)
     local ok,path=pcall(function() return clip:GetClipProperty('File Path') end)
     if not ok or type(path)~='string' or path=='' then return nil end
     local valid,key=pcall(M.sync_key,path);return valid and key or nil
+end
+function M.sync_inventory(folder)
+    local clips={}
+    for _,clip in ipairs(folder:GetClipList() or {}) do
+        clips[#clips+1]={id=identity(clip),path=syncClipPath(clip) or ''}
+    end
+    return clips
 end
 function M.sync_file(pool,folder,node,records,observed,failed,retry,indexes)
     local key=M.sync_key(node.path);local record=records[key]
@@ -1166,7 +1174,13 @@ function M.sync_file(pool,folder,node,records,observed,failed,retry,indexes)
     local original=assert(pool:GetCurrentFolder(),'无法读取媒体池当前位置')
     local ok,message=pcall(function()
         assert(pool:SetCurrentFolder(folder)==true and sameFolder(pool:GetCurrentFolder(),folder),'无法切换到同步文件夹')
+        if M.sync_trace then M.sync_trace('import_request',{path=node.path,folderId=identity(folder)}) end
         local clips=pool:ImportMedia({node.path});assert(type(clips)=='table' and next(clips),'格式不支持或导入失败')
+        if M.sync_trace then
+            local returned={}
+            for _,clip in pairs(clips) do returned[#returned+1]={id=identity(clip),path=syncClipPath(clip) or ''} end
+            M.sync_trace('import_result',{requested=node.path,folderId=identity(folder),clips=returned})
+        end
         local present={};for _,clip in ipairs(folder:GetClipList() or {}) do local id=identity(clip);if id then present[id]=true end end
         local verified
         for _,clip in pairs(clips) do
