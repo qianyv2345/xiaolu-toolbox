@@ -28,7 +28,7 @@ namespace Xiaolu.Desktop {
             SetChecked(0,true);SetChecked(1,true);Check(Chosen().Count==2,"native checkbox selection");
             Navigate("达芬奇");SelectResolveView("时间线");Check(FolderFilter.Parent is RoundedInputFrame&&Search.Parent is RoundedInputFrame,"rounded timeline inputs");CaptureWindow(this,Path.Combine(folder,"02-timelines.png"));
             Check(TimelineGrid is RoundedGrid&&TimelineGrid.Region!=null&&!TimelineGrid.Region.IsVisible(0,0),"timeline grid actual rounded region");CheckComboPopup(FolderFilter);
-            foreach(var p in Palette.All){CurrentPalette=p;ApplyTheme();Check(TimelineGrid.DefaultCellStyle.BackColor==p.Surface,"theme grid colors");CheckComboPopup(FolderFilter);}
+            foreach(var p in Palette.All){CurrentPalette=p;ApplyTheme();CheckSoftCheckBoxPalette(p);Check(Descendants(this).OfType<CheckBox>().All(c=>c is SoftCheckBox&&((SoftCheckBox)c).Palette==p),"checkbox controls use shared theme");Check(Descendants(this).OfType<SoftCheckBox>().Where(c=>c.AutoSize).All(c=>c.Width>=c.GetPreferredSize(Size.Empty).Width),"automatic checkbox widths fit their complete labels");Check(TimelineGrid.DefaultCellStyle.BackColor==p.Surface,"theme grid colors");CheckComboPopup(FolderFilter);}
             CurrentPalette=Palette.Find("浅樱粉");ApplyTheme();CaptureWindow(this,Path.Combine(folder,"03-pink.png"));
             using(var dialog=CreateManagementDialog()){
                 dialog.Show(this);var start=(NumericUpDown)dialog.Controls.Find("RenameStart",true)[0];start.Value=293;
@@ -64,6 +64,16 @@ namespace Xiaolu.Desktop {
             var changed=Data.Obj(state);changed["projectId"]="different-project";changed["projectName"]="另一个项目";changed["timelines"]=new object[0];ApplySnapshot(changed);Check(Timelines.Count==0&&CurrentId=="different-project","project switch refresh");
             Close();Check(!IsDisposed&&!Visible&&timer.Enabled,"close hides while dispatcher remains alive");Restore();Check(Visible,"restore hidden standalone window");
             testMode=false;WindowState=FormWindowState.Minimized;Check(Visible&&ShowInTaskbar&&WindowState==FormWindowState.Minimized&&timer.Enabled,"minimize stays on taskbar");Restore();testMode=true;
+        }
+        static void CheckSoftCheckBoxPalette(Palette palette){
+            using(var check=new SoftCheckBox{Text="主题选项",Checked=true,Size=new Size(180,32)}){
+                palette.Apply(check);check.CreateControl();
+                Func<Color,int> pixels=color=>{int count=0;using(var bitmap=new Bitmap(check.Width,check.Height)){check.DrawToBitmap(bitmap,new Rectangle(Point.Empty,check.Size));for(int y=0;y<bitmap.Height;y++)for(int x=0;x<bitmap.Width;x++)if(bitmap.GetPixel(x,y).ToArgb()==color.ToArgb())count++;}return count;};
+                int selected=pixels(palette.Accent);Check(selected>30,"checked glyph uses palette accent: "+palette.Name);
+                check.Checked=false;Check(pixels(palette.Accent)<selected,"unchecked glyph clears accent fill: "+palette.Name);
+                typeof(CheckBox).GetMethod("OnClick",System.Reflection.BindingFlags.Instance|System.Reflection.BindingFlags.NonPublic).Invoke(check,new object[]{EventArgs.Empty});Check(check.Checked,"themed checkbox retains native toggling");
+                check.Enabled=false;Check(pixels(palette.Selection)>30,"disabled checked glyph uses muted theme fill: "+palette.Name);
+            }
         }
         static void CheckComboPopup(ComboBox combo){
             if(!combo.Visible||!combo.Enabled||combo.Items.Count==0)return;int before=combo.SelectedIndex;

@@ -21,6 +21,7 @@ namespace Xiaolu.Desktop {
         internal static Palette Find(string name){foreach(var p in All)if(p.Name==name)return p;return All[4];}
         internal void Apply(Control root){
             root.BackColor=root is TextBoxBase||root is ComboBox||root is DataGridView?Surface:Background;root.ForeColor=Text;
+            var check=root as SoftCheckBox;if(check!=null){check.Palette=this;check.Invalidate();}
             var button=root as SoftButton;if(button!=null){button.Palette=this;button.Invalidate();}
             var frame=root as RoundedInputFrame;if(frame!=null){frame.Palette=this;frame.Invalidate();}
             var combo=root as ComboBox;if(combo!=null){combo.Tag=this;var rounded=combo as SoftComboBox;if(rounded!=null)rounded.Palette=this;combo.Invalidate();}

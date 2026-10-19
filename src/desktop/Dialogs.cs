@@ -118,7 +118,7 @@ namespace Xiaolu.Desktop {
             layout.Controls.Add(UI.Label("已勾选 "+selected.Count+" 条时间线",800),0,0);
             var checks=new List<CheckBox>();var paths=new List<TextBox>();var saved=Preferences.Project(projectId);
             string[] keys={"drt","srt","media"},titles={"时间线 DRT","字幕 SRT","素材文件"};
-            for(int i=0;i<3;i++){var check=new CheckBox{Text=titles[i],Checked=true,Width=130,Height=36};var path=UI.Text(620);path.Text=Data.Text(saved,keys[i]+"Dir");checks.Add(check);paths.Add(path);TextBox field=path;string title=titles[i];layout.Controls.Add(UI.Row(check,path,UI.Button("选择目录",(s,e)=>Pick(field,"选择"+title+"输出目录"),120)),0,i+1);}
+            for(int i=0;i<3;i++){var check=new SoftCheckBox{Text=titles[i],Checked=true,Width=130,Height=36};var path=UI.Text(620);path.Text=Data.Text(saved,keys[i]+"Dir");checks.Add(check);paths.Add(path);TextBox field=path;string title=titles[i];layout.Controls.Add(UI.Row(check,path,UI.Button("选择目录",(s,e)=>Pick(field,"选择"+title+"输出目录"),120)),0,i+1);}
             var track=UI.Number(1,1,Math.Max(1,Timelines.Max(t=>t.Tracks)),90);var blank=UI.Combo(220,"去除空字幕占位","保留空字幕占位");layout.Controls.Add(UI.Row(UI.Label("字幕轨道",90),track,UI.Label("空字幕处理",110),blank),0,4);
             var message=new Label{Dock=DockStyle.Fill,Padding=new Padding(0,12,0,0)};layout.Controls.Add(message,0,5);var apply=UI.Button("导出勾选内容",null,240,true);var close=UI.Button("关闭",(s,e)=>dialog.Close());var bar=new ProgressBar{Width=250,Visible=false,Margin=new Padding(8,5,8,0)};layout.Controls.Add(UI.Row(apply,bar,close),0,6);BindOperation(dialog,message,bar);
             bool working=false;apply.Click+=async(s,e)=>{if(working)return;try{CheckContext(projectId);working=true;apply.Enabled=false;close.Enabled=false;

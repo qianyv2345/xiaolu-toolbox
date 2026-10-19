@@ -44,7 +44,7 @@ namespace Xiaolu.Desktop {
             captureFps=UI.Combo(100,"30 FPS","60 FPS");
             layout.Controls.Add(UI.Row(UI.Label("输出分辨率",90),captureResolution,UI.Label("视频码率",80),captureBitrate,UI.Label("帧率",50),captureFps),0,3);
             captureRegion=UI.Button("框选区域",(s,e)=>ChooseCaptureRegion(),120);
-            captureCursor=new CheckBox{Text="录制鼠标",Checked=true,AutoSize=true,Margin=new Padding(12,8,12,0)};
+            captureCursor=new SoftCheckBox{Text="录制鼠标",Checked=true,AutoSize=true,Margin=new Padding(12,8,12,0)};
             captureKeys=new Label{Text="Ctrl+Shift+F9 开始/停止　Ctrl+Shift+F10 暂停/继续",AutoSize=true,Margin=new Padding(12,8,0,0)};
             layout.Controls.Add(UI.Row(captureRegion,captureCursor,captureKeys),0,4);
             captureSystem=UI.Combo(260,"不录制","默认播放设备");captureMic=UI.Combo(260,"不录制","默认麦克风");captureSystem.SelectedIndex=1;
@@ -59,7 +59,7 @@ namespace Xiaolu.Desktop {
             capturePreviewHint=new Label{Text="预览 · 在全屏画面上拖动可框选；窗口待机预览显示桌面上的对应区域。",Width=850,Height=26,AutoEllipsis=true};
             capturePreview=new PictureBox{Dock=DockStyle.Fill,SizeMode=PictureBoxSizeMode.Zoom,Margin=Padding.Empty};
             captureResult=new Label{Text="MP4（H.264）· 视频码率可选 · 关闭窗口继续录制，从托盘退出时先保存。",Dock=DockStyle.Fill,AutoEllipsis=true,Padding=new Padding(0,8,0,0)};
-            capturePreviewToggle=new CheckBox{Text="显示预览",Checked=true,AutoSize=true,Margin=new Padding(0,3,12,0)};
+            capturePreviewToggle=new SoftCheckBox{Text="显示预览",Checked=true,AutoSize=true,Margin=new Padding(0,3,12,0)};
             previewHost.Controls.Add(UI.Row(capturePreviewToggle,capturePreviewHint),0,0);previewHost.Controls.Add(capturePreview,0,1);previewHost.Controls.Add(captureResult,0,2);layout.Controls.Add(previewHost,0,9);BuildCaptureFloatingControls(layout);
             captureInputs.AddRange(new Control[]{captureMode,captureTarget,captureFps,captureCursor,captureSystem,captureMic,captureResolution,captureBitrate,captureFolder,browse,captureRefresh,captureRegion,refreshAudio});
             captureMode.SelectedIndexChanged+=(s,e)=>{if(captureFilling)return;captureCrop=Rectangle.Empty;RefreshCaptureTargets();};
@@ -165,7 +165,7 @@ namespace Xiaolu.Desktop {
         protected override void WndProc(ref Message m){if(m.Msg==0x0312){if(captureEditingHotkeys)return;if(m.WParam.ToInt32()==RecordHotkey){ToggleCapture();return;}if(m.WParam.ToInt32()==PauseHotkey){PauseCapture();return;}}base.WndProc(ref m);}
         async void ToggleCapture(){if(capturePreparing)return;if(capture!=null&&capture.Active)await StopCapture();else await StartCapture();}
         void ConfigureRecordingTray(){captureTrayStop=new ToolStripMenuItem("停止录屏并保存",null,async(s,e)=>await StopCapture()){Visible=false};trayMenu.Items.Insert(2,captureTrayStop);}
-        internal void ShowRecordingWorkbench(){captureWorkbench=true;tray.Visible=true;Text="小鹿的妙妙工具箱 · 6.2.8 轻量录屏独立试用（不连接达芬奇）";Restore();Navigate("录屏");RegisterCaptureKeys();}
+        internal void ShowRecordingWorkbench(){captureWorkbench=true;tray.Visible=true;Text="小鹿的妙妙工具箱 · 6.2.9 轻量录屏独立试用（不连接达芬奇）";Restore();Navigate("录屏");RegisterCaptureKeys();}
         bool captureLoadingPreferences;
         string CapturePreferencesPath {get{return Path.Combine(Settings.Folder,"录屏设置.json");}}
         void LoadCapturePreferences(){try{captureLoadingPreferences=true;if(!File.Exists(CapturePreferencesPath))return;var data=Data.Parse(File.ReadAllText(CapturePreferencesPath));string folder=Data.Text(data,"folder");if(!String.IsNullOrWhiteSpace(folder))captureFolder.Text=folder;captureFps.SelectedIndex=Data.Number(data,"fps",30)==60?1:0;captureCursor.Checked=!Data.Bool(data,"hideCursor");capturePreviewToggle.Checked=!Data.Bool(data,"hidePreview");captureFloatingAuto.Checked=!Data.Bool(data,"disableAutoFloating");if(Data.Get(data,"startHotkey")!=null)captureStartKey=(Keys)Data.Number(data,"startHotkey");if(Data.Get(data,"pauseHotkey")!=null)capturePauseKey=(Keys)Data.Number(data,"pauseHotkey");if(!ValidCaptureKey(captureStartKey))captureStartKey=Keys.Control|Keys.Shift|Keys.F9;if(!ValidCaptureKey(capturePauseKey))capturePauseKey=Keys.Control|Keys.Shift|Keys.F10;captureResolution.SelectedIndex=Math.Max(0,Math.Min(4,Data.Number(data,"resolution")));int rate=Data.Number(data,"bitrate",8000000);for(int i=0;i<captureBitrate.Items.Count;i++)if(Convert.ToString(captureBitrate.Items[i])==(rate/1000000)+" Mbps")captureBitrate.SelectedIndex=i;}catch{}finally{captureLoadingPreferences=false;}}
