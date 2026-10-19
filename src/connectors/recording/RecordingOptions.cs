@@ -5,12 +5,16 @@ using ScreenRecorderLib;
 namespace Xiaolu.Recording { internal static class RecordingOptions {
 [DllImport("user32.dll")]static extern bool IsWindow(IntPtr hwnd);
 [DllImport("user32.dll")]static extern bool IsIconic(IntPtr hwnd);
+[DllImport("user32.dll")]static extern bool IsWindowVisible(IntPtr hwnd);
+[DllImport("user32.dll")]static extern uint GetWindowThreadProcessId(IntPtr hwnd,out uint processId);
         internal static RecorderOptions Options(CaptureRequest request){
             if(request.Target==null)throw new InvalidOperationException("请选择录制目标。");
             if(request.Fps!=30&&request.Fps!=60)throw new InvalidOperationException("帧率仅支持 30 或 60。");
             RecordingSourceBase source;
             if(request.Target.Window!=IntPtr.Zero){
-                if(!IsWindow(request.Target.Window)||IsIconic(request.Target.Window))throw new InvalidOperationException("目标窗口已关闭或最小化，请恢复窗口并刷新列表。");
+                if(!IsWindow(request.Target.Window)||IsIconic(request.Target.Window)||!IsWindowVisible(request.Target.Window))throw new InvalidOperationException("目标窗口已关闭、隐藏或最小化，请恢复窗口并刷新列表。");
+                uint processId;GetWindowThreadProcessId(request.Target.Window,out processId);
+                if(request.Target.ProcessId!=0&&request.Target.ProcessId!=processId)throw new InvalidOperationException("目标窗口已更换，请重新选择录制窗口。");
                 source=new WindowRecordingSource(request.Target.Window);
             }else{
                 if(String.IsNullOrWhiteSpace(request.Target.Display))throw new InvalidOperationException("未找到录制屏幕，请刷新列表。");

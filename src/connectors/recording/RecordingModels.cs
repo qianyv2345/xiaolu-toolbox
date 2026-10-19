@@ -1,9 +1,9 @@
-﻿using System;
+using System;
 using System.Drawing;
 namespace Xiaolu.Recording {
     internal enum CaptureState { Idle, Starting, Recording, Paused, Stopping, Failed }
     internal sealed class CaptureTarget {
-        internal string Title="", Display=""; internal IntPtr Window; internal Rectangle Crop;
+        internal string Title="", Display=""; internal IntPtr Window;internal uint ProcessId; internal Rectangle Crop;
         public override string ToString(){return Title;}
     }
     internal sealed class CaptureRequest {

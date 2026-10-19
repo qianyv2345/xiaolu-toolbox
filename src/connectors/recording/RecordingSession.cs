@@ -14,7 +14,7 @@ namespace Xiaolu.Recording {
         readonly Stopwatch clock=new Stopwatch();TimeSpan elapsedBase;
         RecordingName reservedName;Process worker;StreamWriter input;TaskCompletionSource<bool> completion;
         internal CaptureState State=CaptureState.Idle;
-        internal string FilePath="",Error="";internal int OutputWidth,OutputHeight;
+        internal string FilePath="",Error="",DiagnosticPath="";string sessionLog="",sessionStem="",nativeLog="";internal int OutputWidth,OutputHeight;
         internal event Action<byte[]> PreviewFrame;int previewPending;bool previewEnabled=true;
         internal event Action Changed;
         internal RecordingSession(){context=SynchronizationContext.Current;if(context==null)throw new InvalidOperationException("录屏必须在界面线程初始化。");}
@@ -22,6 +22,7 @@ namespace Xiaolu.Recording {
         internal TimeSpan Elapsed {get{return elapsedBase+clock.Elapsed;}}
         void Notify(){if(Changed!=null)Changed();}
         void Post(Action action){context.Post(_=>action(),null);}
+        void Trace(string message){try{if(sessionStem!="")sessionLog=Xiaolu.Desktop.LogStore.Append(sessionLog,sessionStem,DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss.fff")+" "+message);}catch{}}
         internal void Start(CaptureRequest request){
             if(Active)throw new InvalidOperationException("当前录制尚未结束。");
             if(request.Target==null)throw new InvalidOperationException("请选择录制目标。");
@@ -29,13 +30,22 @@ namespace Xiaolu.Recording {
             if(!File.Exists(exe))throw new FileNotFoundException("缺少录屏后台，请保留完整试验包。",exe);
             string folder=Path.GetFullPath(request.Folder);Directory.CreateDirectory(folder);
             reservedName=RecordingName.Reserve(folder,request.Target.Window==IntPtr.Zero?"":request.Target.Title,DateTime.Now);FilePath=reservedName.Path;
+            try{
+                string logs=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),@"XiaoluToolbox\6.0\logs");Directory.CreateDirectory(logs);
+                string stem=Path.Combine(logs,"run-recording-"+DateTime.Now.ToString("yyyyMMdd-HHmmss-fff")+"-"+Guid.NewGuid().ToString("N").Substring(0,6));
+                nativeLog=stem+"-native.txt";sessionStem=stem+"-session";sessionLog=sessionStem+".txt";DiagnosticPath=sessionLog;
+                Xiaolu.Desktop.LogStore.Cleanup(new[]{logs},sessionLog,DateTime.Now);
+            }catch{DiagnosticPath="";sessionStem="";}
+            Trace("NATIVE_LOG "+nativeLog);
+            Trace("START window="+request.Target.Window+" pid="+request.Target.ProcessId+" fps="+request.Fps+" resolution="+request.Resolution+" bitrate="+request.Bitrate+" system="+request.SystemAudio+" mic="+request.Microphone+" preview="+request.Preview);
             previewEnabled=request.Preview;Error="";clock.Reset();elapsedBase=TimeSpan.Zero;completion=new TaskCompletionSource<bool>();State=CaptureState.Starting;
             try{
                 var info=new ProcessStartInfo(exe){UseShellExecute=false,CreateNoWindow=true,RedirectStandardInput=true,RedirectStandardOutput=true,RedirectStandardError=true,StandardOutputEncoding=System.Text.Encoding.UTF8,StandardErrorEncoding=System.Text.Encoding.UTF8,WorkingDirectory=AppDomain.CurrentDomain.BaseDirectory};
+                if(DiagnosticPath!="")info.EnvironmentVariables["XIAOLU_RECORDING_LOG_PATH"]=nativeLog;
                 worker=Process.Start(info);input=worker.StandardInput;input.AutoFlush=true;
-                worker.ErrorDataReceived+=(s,e)=>{};worker.BeginErrorReadLine();
+                worker.ErrorDataReceived+=(s,e)=>{if(!String.IsNullOrEmpty(e.Data))Trace("STDERR "+e.Data);};worker.BeginErrorReadLine();
                 var child=worker;Task.Run(()=>ReadEvents(child));var r=request.Target.Crop;
-                input.WriteLine(new JavaScriptSerializer().Serialize(new {path=FilePath,display=request.Target.Display,window=request.Target.Window.ToInt64(),x=r.X,y=r.Y,width=r.Width,height=r.Height,fps=request.Fps,system=request.SystemAudio,mic=request.Microphone,cursor=request.Cursor,resolution=request.Resolution,bitrate=request.Bitrate,outputDevice=request.OutputDevice,inputDevice=request.InputDevice,preview=request.Preview}));Notify();
+                input.WriteLine(new JavaScriptSerializer().Serialize(new {path=FilePath,display=request.Target.Display,window=request.Target.Window.ToInt64(),processId=request.Target.ProcessId,x=r.X,y=r.Y,width=r.Width,height=r.Height,fps=request.Fps,system=request.SystemAudio,mic=request.Microphone,cursor=request.Cursor,resolution=request.Resolution,bitrate=request.Bitrate,outputDevice=request.OutputDevice,inputDevice=request.InputDevice,preview=request.Preview}));Notify();
             }catch(Exception error){Finish(error.Message);}
         }
         void ReadEvents(Process child){
@@ -50,6 +60,7 @@ namespace Xiaolu.Recording {
                         byte[] bytes=Convert.FromBase64String(Convert.ToString(data["image"]));
                         Post(()=>{try{if(worker==child&&Active&&PreviewFrame!=null)PreviewFrame(bytes);}finally{Interlocked.Exchange(ref previewPending,0);}});continue;
                     }
+                    Trace(line);
                     if(type=="format"){int width=Convert.ToInt32(data["width"]),height=Convert.ToInt32(data["height"]);Post(()=>{if(worker==child){OutputWidth=width;OutputHeight=height;Notify();}});continue;}
                     if(type=="done")done=data;
                     else Post(()=>{if(worker!=child||!Active)return;var state=(CaptureState)Convert.ToInt32(data["state"]);if(State==CaptureState.Stopping&&state!=CaptureState.Stopping)return;elapsedBase=TimeSpan.FromMilliseconds(Convert.ToDouble(data["elapsed"]));clock.Reset();State=state;if(state==CaptureState.Recording)clock.Start();Notify();});
@@ -64,6 +75,7 @@ namespace Xiaolu.Recording {
             if(input!=null){input.Dispose();input=null;}if(worker!=null){worker.Dispose();worker=null;}
             if(Error==""&&(!File.Exists(FilePath)||new FileInfo(FilePath).Length==0))Error="录制结束但未生成有效文件。";
             if(reservedName!=null){reservedName.Dispose();reservedName=null;}
+            Trace("FINISH "+(Error==""?"saved":"failed: "+Error));
             State=Error==""?CaptureState.Idle:CaptureState.Failed;
             if(completion!=null)completion.TrySetResult(Error=="");Notify();
         }

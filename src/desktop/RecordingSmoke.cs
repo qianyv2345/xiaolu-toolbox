@@ -44,6 +44,21 @@ namespace Xiaolu.Desktop {
                 var window=new CaptureTarget{Title="测试窗口",Window=fixture.Handle};
                 captureMode.SelectedIndex=1;RefreshCaptureTargets();
                 for(int i=0;i<captureTarget.Items.Count;i++)if(((CaptureTarget)captureTarget.Items[i]).Window==fixture.Handle)captureTarget.SelectedIndex=i;
+                Check(captureTarget.Items.Cast<CaptureTarget>().Any(item=>item.Window==fixture.Handle),"normal application window is listed");
+                using(var transient=new Form{Text="新打开的测试窗口",ShowInTaskbar=true})using(var tool=new Form{Text="输入法样式辅助工具条",FormBorderStyle=FormBorderStyle.FixedToolWindow,ShowInTaskbar=false}){
+                    transient.Show();tool.Show();await Task.Delay(2400);
+                    Check(captureTarget.Items.Cast<CaptureTarget>().Any(item=>item.Window==transient.Handle),"timer discovers a newly opened window");
+                    Check(!captureTarget.Items.Cast<CaptureTarget>().Any(item=>item.Window==tool.Handle),"tool windows are filtered");
+                    Check(((CaptureTarget)captureTarget.SelectedItem).Window==fixture.Handle,"automatic refresh preserves selection");
+                    fixture.Text="已更名的测试窗口";await Task.Delay(2400);
+                    Check(((CaptureTarget)captureTarget.SelectedItem).Title==fixture.Text,"window title updates without losing selection");
+                    IntPtr closed=transient.Handle;transient.Close();await Task.Delay(2400);
+                    Check(!captureTarget.Items.Cast<CaptureTarget>().Any(item=>item.Window==closed),"timer removes closed windows");
+                    fixture.WindowState=FormWindowState.Minimized;RefreshCaptureTargets();
+                    Check(captureTarget.SelectedIndex<0&&!captureStart.Enabled,"lost target never falls back to another window");
+                    fixture.WindowState=FormWindowState.Normal;RefreshCaptureTargets();
+                    Check(((CaptureTarget)captureTarget.SelectedItem).Window==fixture.Handle,"restored original window regains selection");
+                }
                 captureResolution.SelectedIndex=1;captureBitrate.SelectedIndex=0;captureFps.SelectedIndex=0;captureSystem.SelectedIndex=0;captureMic.SelectedIndex=0;
                 var startClock=Stopwatch.StartNew();await StartCapture();await WaitCapture(CaptureState.Recording);log.Add("first_start_ms="+startClock.ElapsedMilliseconds);
                 int previewBefore=capturePreviewFrames;await Task.Delay(1800);Check(capturePreviewFrames>previewBefore,"native recording frames reach preview");
@@ -65,14 +80,14 @@ namespace Xiaolu.Desktop {
                 fixture.Freeze();await Task.Delay(200);
                 capture.Start(new CaptureRequest{Target=new CaptureTarget{Title="静态区域测试",Display=screen.DeviceName,Crop=crop},Folder=captureFolder.Text,Fps=60});await WaitCapture(CaptureState.Recording);await Task.Delay(1500);
                 capture.PauseResume();await WaitCapture(CaptureState.Paused);await Task.Delay(600);capture.PauseResume();await WaitCapture(CaptureState.Recording);await Task.Delay(1000);Check(await StopCapture(),"static region after pause saved");log.Add("static="+capture.FilePath);
-                capture.Start(new CaptureRequest{Target=new CaptureTarget{Title="失效窗口",Window=new IntPtr(1)},Folder=captureFolder.Text});await WaitCapture(CaptureState.Failed);Check(!capture.Active&&capture.Error!="","invalid window reports failure without closing toolbox");
+                capture.Start(new CaptureRequest{Target=new CaptureTarget{Title="失效窗口",Window=new IntPtr(1)},Folder=captureFolder.Text});await WaitCapture(CaptureState.Failed);Check(!capture.Active&&capture.Error!="","invalid window reports failure without closing toolbox");Check(File.Exists(capture.DiagnosticPath)&&File.ReadAllText(capture.DiagnosticPath).Contains("FINISH failed"),"failure has a readable persistent session log");
                 // Exercise the same exit path as the tray while a real encoder is active.
                 capture.Start(new CaptureRequest{Target=window,Folder=captureFolder.Text});await WaitCapture(CaptureState.Recording);await Task.Delay(1000);
                 Close();Check(!Visible&&capture.Active,"close hides while recording continues");Restore();await ExitAsync();Check(!capture.Active,"tray exit finalizes recording");log.Add("exit="+capture.FilePath);
                 fixture.Close();
             }
             File.WriteAllLines(Path.Combine(folder,"recording-files.txt"),log);
-            File.WriteAllText(Path.Combine(folder,"result.txt"),"PASS: resolution / bitrate worker settings, native preview, physical selection, seven-theme UI self-checks, settings, even region, actual window / region / display / system-audio / static recordings, pause clock, repeat start, no overwrite, invalid target recovery, hide continues and exit finalizes. Microphone not verified.");
+            File.WriteAllText(Path.Combine(folder,"result.txt"),"PASS: resolution / bitrate worker settings, native preview, physical selection, seven-theme UI self-checks, automatic window discovery / rename / removal, stable selection, helper filtering, lost-target safety, persistent failure logs, settings, even region, actual window / region / display / system-audio / static recordings, pause clock, repeat start, no overwrite, invalid target recovery, hide continues and exit finalizes. Microphone not verified.");
         }
         static void WriteTestTone(string path){using(var writer=new BinaryWriter(File.Create(path))){int samples=44100;writer.Write(System.Text.Encoding.ASCII.GetBytes("RIFF"));writer.Write(36+samples*2);writer.Write(System.Text.Encoding.ASCII.GetBytes("WAVEfmt "));writer.Write(16);writer.Write((short)1);writer.Write((short)1);writer.Write(44100);writer.Write(88200);writer.Write((short)2);writer.Write((short)16);writer.Write(System.Text.Encoding.ASCII.GetBytes("data"));writer.Write(samples*2);for(int i=0;i<samples;i++)writer.Write((short)(Math.Sin(2*Math.PI*440*i/44100)*3500));}}
     }
