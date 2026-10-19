@@ -12,7 +12,7 @@ namespace Xiaolu.Desktop {
         void BuildCaptureFloatingControls(TableLayoutPanel layout){
             captureFloatingAuto=new SoftCheckBox{Text="录制时自动显示悬浮窗",Checked=true,AutoSize=true,Margin=new Padding(0,8,16,0)};
             captureFloatingToggle=UI.Button("显示悬浮窗",(s,e)=>ToggleCaptureFloating(),125);
-            layout.Controls.Add(UI.Row(captureFloatingAuto,captureFloatingToggle,UI.Label("单击开始 / 结束；长按拖动，右键更多操作。",420)),0,8);
+            layout.Controls.Add(UI.Row(captureFloatingAuto,captureFloatingToggle,UI.Label("点内侧按钮录制 / 结束，点外圈展开；长按拖动。",420)),0,8);
             captureFloatingAuto.CheckedChanged+=(s,e)=>{captureFloatingSuppressed=false;SaveCapturePreferences();UpdateCaptureFloating();};
         }
         void UpdateCaptureFloatingTheme(){UpdateCaptureFloating();}

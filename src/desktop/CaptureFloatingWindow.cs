@@ -17,7 +17,7 @@ namespace Xiaolu.Desktop {
         readonly Timer animation=new Timer{Interval=15};readonly Stopwatch tween=new Stopwatch();
         readonly ToolTip hint=new ToolTip();readonly RoundedTrayMenu menu=new RoundedTrayMenu();
         readonly ToolStripMenuItem modeItem,pauseItem,stopItem,sizeItem;
-        readonly float dpiScale;Palette palette;bool compact=true,active,preparing,invoking,pressed,moved;
+        readonly float dpiScale;Palette palette;bool compact=true,active,preparing,invoking,pressed,moved,pressedAction;
         int percent=100;Point dragStart,windowStart;long pressedAt;
         Size fromSize,targetSize;CaptureState recordingState;string timeText="00:00:00";
         internal ContextMenuStrip Actions {get{return menu;}}
@@ -25,6 +25,12 @@ namespace Xiaolu.Desktop {
         internal int SizePercent {get{return percent;}}
         internal bool Animating {get{return animation.Enabled;}}
         internal bool Capsule {get{return compact&&active;}}
+        bool StopGlyph {get{return active&&recordingState!=CaptureState.Starting&&recordingState!=CaptureState.Stopping&&!preparing;}}
+        internal Rectangle CompactActionBounds {get{int diameter=S(StopGlyph?18:24);return new Rectangle(S(30)-diameter/2,(Height-diameter)/2,diameter,diameter);}}
+        internal bool HitCompactAction(Point point){
+            var bounds=CompactActionBounds;if(!bounds.Contains(point))return false;if(StopGlyph)return true;
+            double x=(point.X-bounds.Left-bounds.Width/2.0)/(bounds.Width/2.0),y=(point.Y-bounds.Top-bounds.Height/2.0)/(bounds.Height/2.0);return x*x+y*y<=1;
+        }
         [DllImport("user32.dll")]static extern bool SetWindowDisplayAffinity(IntPtr window,uint affinity);
         protected override bool ShowWithoutActivation{get{return true;}}
         protected override CreateParams CreateParams{get{var value=base.CreateParams;value.ExStyle|=0x80;return value;}}
@@ -94,7 +100,7 @@ namespace Xiaolu.Desktop {
         }
         async Task InvokeStop(){if(invoking||!StopButton.Enabled)return;invoking=true;try{await stopRecording();}finally{invoking=false;Invalidate();}}
         void BeginPress(Control surface,MouseEventArgs e){
-            if(e.Button!=MouseButtons.Left)return;pressed=true;moved=false;dragStart=Cursor.Position;windowStart=Location;pressedAt=Stopwatch.GetTimestamp();surface.Capture=true;
+            if(e.Button!=MouseButtons.Left||animation.Enabled)return;pressed=true;moved=false;pressedAction=HitCompactAction(PointToClient(surface.PointToScreen(e.Location)));dragStart=Cursor.Position;windowStart=Location;pressedAt=Stopwatch.GetTimestamp();surface.Capture=true;
         }
         void MovePress(){
             if(!pressed)return;var point=Cursor.Position;int dx=point.X-dragStart.X,dy=point.Y-dragStart.Y;
@@ -106,7 +112,9 @@ namespace Xiaolu.Desktop {
             if(e.Button==MouseButtons.Right){surface.Capture=false;pressed=false;menu.Show(Cursor.Position);return;}
             if(e.Button!=MouseButtons.Left||!pressed)return;
             bool tap=!moved&&(Stopwatch.GetTimestamp()-pressedAt)*1000.0/Stopwatch.Frequency<300;
-            pressed=false;surface.Capture=false;Cursor=Cursors.Hand;KeepOnScreen();if(tap&&compact)await ActivateCompact();
+            bool releaseAction=HitCompactAction(PointToClient(surface.PointToScreen(e.Location)));
+            pressed=false;surface.Capture=false;Cursor=Cursors.Hand;KeepOnScreen();
+            if(tap&&compact&&!animation.Enabled&&pressedAction==releaseAction){if(releaseAction)await ActivateCompact();else SetPresentation(false);}
         }
         void HideFloating(){menu.Close();Hide();if(hidden!=null)hidden();}
         internal void ShowFloating(){KeepOnScreen();Show();}
@@ -121,7 +129,7 @@ namespace Xiaolu.Desktop {
             StartButton.Enabled=start;PauseButton.Enabled=pause;StopButton.Enabled=stop;PauseButton.Text=value==CaptureState.Paused?"继续":"暂停";
             if(wasActive!=active)ResizePresentation(true);UpdateHint();Invalidate();
         }
-        void UpdateHint(){string text=compact?(active?state.Text+" "+timeText+"；单击结束并保存":"单击开始录制"):"录屏悬浮面板";hint.SetToolTip(this,text+"；长按拖动，右键更多操作");AccessibleName=text;}
+        void UpdateHint(){string text=compact?(active?state.Text+" "+timeText+"；点内侧按钮结束并保存，点外圈或时间展开面板":"点中心圆点开始录制，点外圈展开面板"):"录屏悬浮面板";hint.SetToolTip(this,text+"；长按拖动，右键更多操作");AccessibleName=text;}
         protected override void OnHandleCreated(EventArgs e){base.OnHandleCreated(e);if(excludeCapture)SetWindowDisplayAffinity(Handle,0x11);}
         protected override void OnResize(EventArgs e){base.OnResize(e);if(Width<24||Height<24)return;int radius=compact?Height/2:Math.Min(Height/2,16);using(var shape=RoundedTrayMenu.Shape(ClientRectangle,radius)){var old=Region;Region=new Region(shape);if(old!=null)old.Dispose();}}
         protected override void OnPaint(PaintEventArgs e){
@@ -129,10 +137,10 @@ namespace Xiaolu.Desktop {
             int radius=compact?Height/2:Math.Min(Height/2,16);
             using(var shape=RoundedTrayMenu.Shape(new Rectangle(0,0,Width-1,Height-1),radius))using(var pen=new Pen(p.Line))e.Graphics.DrawPath(pen,shape);
             if(!compact)return;
-            int diameter=S(24),x=S(30)-diameter/2,y=(Height-diameter)/2;
+            var action=CompactActionBounds;
             using(var brush=new SolidBrush(recordingState==CaptureState.Paused?p.Muted:p.Accent)){
-                if(active&&recordingState!=CaptureState.Starting&&recordingState!=CaptureState.Stopping&&!preparing)e.Graphics.FillRectangle(brush,x+S(3),y+S(3),S(18),S(18));
-                else e.Graphics.FillEllipse(brush,x,y,diameter,diameter);
+                if(StopGlyph)e.Graphics.FillRectangle(brush,action);
+                else e.Graphics.FillEllipse(brush,action);
             }
             if(active&&Width>S(110))using(var font=new Font(Font.FontFamily,12*percent/100f,FontStyle.Bold)){
                 string text=preparing||recordingState==CaptureState.Starting?"准备中…":recordingState==CaptureState.Stopping?"保存中…":timeText;
