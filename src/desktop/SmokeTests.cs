@@ -36,15 +36,16 @@ namespace Xiaolu.Desktop {
             using(var dialog=CreateExportDialog()){dialog.Show(this);CheckDialogCorners(dialog);CaptureWindow(dialog,Path.Combine(folder,"08-export.png"));dialog.Close();}
             Navigate("达芬奇");SelectResolveView("文件夹同步");Check(resolvePages["文件夹同步"].Parent==resolveContent,"sync nested in Resolve module");Check(syncSource.Parent is RoundedInputFrame&&syncTarget.Parent is RoundedInputFrame,"rounded sync inputs");CaptureWindow(this,Path.Combine(folder,"09-sync.png"));
 #if RECORDING
-            using(var keysDialog=new CaptureHotkeyDialog(CurrentPalette,captureStartKey,capturePauseKey,TryApplyCaptureKeys)){
-                keysDialog.Show(this);var input=(TextBox)keysDialog.Controls.Find("CaptureStartKey",true)[0];
+            using(var keysDialog=new CaptureHotkeyDialog(this,CurrentPalette,captureStartKey,capturePauseKey,TryApplyCaptureKeys)){
+                keysDialog.Show(this);CheckDialogCorners(keysDialog);var input=(TextBox)keysDialog.Controls.Find("CaptureStartKey",true)[0];
                 var command=typeof(CaptureKeyBox).GetMethod("ProcessCmdKey",System.Reflection.BindingFlags.Instance|System.Reflection.BindingFlags.NonPublic);
                 var args=new object[]{Message.Create(input.Handle,0x0100,IntPtr.Zero,IntPtr.Zero),Keys.Control|Keys.Alt|Keys.F7};command.Invoke(input,args);
                 Check(input.Text=="Ctrl+Alt+F7","hotkey input captures command-key combinations");CaptureWindow(keysDialog,Path.Combine(folder,"custom-hotkeys.png"));keysDialog.Close();
             }
+            foreach(var palette in Palette.All){using(var dialog=new CaptureHotkeyDialog(this,palette,captureStartKey,capturePauseKey,TryApplyCaptureKeys)){dialog.Show(this);Application.DoEvents();CheckDialogCorners(dialog);dialog.Close();}}
 #endif
             SetSyncSources(new[]{@"C:\素材甲",@"D:\素材乙"});Check(syncSource.ReadOnly&&syncSources.Count==2&&syncSource.Text.Contains("2 个"),"multi-folder source summary");
-            foreach(var palette in Palette.All){using(var dialog=new SyncSourcesDialog(palette,syncSources)){dialog.Show(this);Application.DoEvents();CheckDialogCorners(dialog);CaptureWindow(dialog,Path.Combine(folder,"sync-sources-"+palette.Name+".png"));dialog.Close();}}
+            foreach(var palette in Palette.All){using(var dialog=new SyncSourcesDialog(this,palette,syncSources)){dialog.Show(this);Application.DoEvents();CheckDialogCorners(dialog);CaptureWindow(dialog,Path.Combine(folder,"sync-sources-"+palette.Name+".png"));dialog.Close();}}
             Navigate("设置");
             var note=(Label)Controls.Find("SettingsNote",true)[0];Check(note.ClientSize.Height-note.Padding.Vertical>=note.Font.Height*2,"settings note fits both lines");CaptureWindow(this,Path.Combine(folder,"10-settings.png"));
             foreach(var combo in Descendants(pages["设置"]).OfType<ComboBox>())CheckComboPopup(combo);
@@ -63,7 +64,18 @@ namespace Xiaolu.Desktop {
             if(!combo.Visible||!combo.Enabled||combo.Items.Count==0)return;int before=combo.SelectedIndex;
             combo.DroppedDown=true;Application.DoEvents();Check(combo is SoftComboBox&&((SoftComboBox)combo).PopupRounded,"dropdown actual native rounded region");Check(((SoftComboBox)combo).PopupBorderless,"dropdown native border and sunken edges removed");combo.DroppedDown=false;Application.DoEvents();Check(combo.SelectedIndex==before,"rounding preserves dropdown selection");
         }
-        static void CheckDialogCorners(Form dialog){
+        void CheckDialogCorners(Form dialog){
+            Check(dialog.ShowIcon&&dialog.Icon!=null,"dialog has application icon: "+dialog.Text);
+            using(var expected=Icon.ToBitmap())using(var actual=dialog.Icon.ToBitmap()){
+                Check(expected.Size==actual.Size,"dialog icon size: "+dialog.Text);
+                for(int y=0;y<expected.Height;y++)for(int x=0;x<expected.Width;x++)Check(expected.GetPixel(x,y)==actual.GetPixel(x,y),"dialog uses application icon: "+dialog.Text);
+            }
+            var themed=dialog as ThemedForm;Check(themed!=null&&themed.WindowPalette!=null,"dialog uses window theme: "+dialog.Text);
+            foreach(var attribute in new[]{35,36,34}){
+                int actual;int hr=WindowChrome.DwmGetWindowAttribute(dialog.Handle,attribute,out actual,4);
+                Color expected=attribute==35?themed.WindowPalette.Background:attribute==36?themed.WindowPalette.Text:themed.WindowPalette.Line;
+                if(hr==0)Check(actual==WindowChrome.ColorRef(expected),"dialog native chrome matches palette: "+dialog.Text+" / "+attribute);
+            }
             foreach(var grid in Descendants(dialog).OfType<DataGridView>())Check(grid is RoundedGrid&&grid.Region!=null&&!grid.Region.IsVisible(0,0),"management grid rounded region");
             foreach(var combo in Descendants(dialog).OfType<ComboBox>())CheckComboPopup(combo);
         }

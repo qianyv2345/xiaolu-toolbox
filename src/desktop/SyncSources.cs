@@ -34,15 +34,15 @@ namespace Xiaolu.Desktop {
         void SetSyncSources(IEnumerable<string> paths){syncSources.Clear();syncSources.AddRange(paths);syncSource.Text=syncSources.Count>1?"已选择 "+syncSources.Count+" 个文件夹："+String.Join("；",syncSources):syncSources.FirstOrDefault()??"";}
         void EditSyncSources(){
             if(syncState=="running"||busy)return;
-            using(var dialog=new SyncSourcesDialog(CurrentPalette,syncSources)){
+            using(var dialog=new SyncSourcesDialog(this,CurrentPalette,syncSources)){
                 if(dialog.ShowDialog(this)!=DialogResult.OK)return;SetSyncSources(dialog.Sources);if(!String.IsNullOrEmpty(CurrentId))SaveProjectSync();
             }
         }
     }
-    internal sealed class SyncSourcesDialog:Form {
+    internal sealed class SyncSourcesDialog:ThemedForm {
         readonly DataGridView grid;readonly Label message;internal string[] Sources;
-        internal SyncSourcesDialog(Palette palette,IEnumerable<string> current){
-            Text="选择同步源文件夹";Font=new Font("Microsoft YaHei UI",10);Size=new Size(900,510);MinimumSize=new Size(700,400);StartPosition=FormStartPosition.CenterParent;ShowInTaskbar=false;
+        internal SyncSourcesDialog(Form owner,Palette palette,IEnumerable<string> current){
+            Icon=owner.Icon;Text="选择同步源文件夹";Font=new Font("Microsoft YaHei UI",10);Size=new Size(900,510);MinimumSize=new Size(700,400);StartPosition=FormStartPosition.CenterParent;ShowInTaskbar=false;
             var layout=UI.Stack(this,48,0,52,48);layout.Controls.Add(UI.Label("可一次多选，也可以分批添加；每个源目录保留自己的名称和层级。",820),0,0);
             grid=UI.Grid();grid.Name="SyncSourcesGrid";UI.Column(grid,"path","源文件夹",800);foreach(string path in current)grid.Rows.Add(path);layout.Controls.Add(grid,0,1);
             var add=UI.Button("添加文件夹",(s,e)=>{
@@ -56,7 +56,7 @@ namespace Xiaolu.Desktop {
             var clear=UI.Button("清空",(s,e)=>grid.Rows.Clear(),90);
             var confirm=UI.Button("确定",(s,e)=>{try{Sources=grid.Rows.Count==0?new string[0]:SyncSources.Validated(Rows(),true);DialogResult=DialogResult.OK;Close();}catch(Exception error){message.Text=error.Message;}},110,true);
             var cancel=UI.Button("取消",(s,e)=>{DialogResult=DialogResult.Cancel;Close();},100);
-            layout.Controls.Add(UI.Row(add,remove,clear,confirm,cancel),0,2);message=new Label{Dock=DockStyle.Fill,AutoEllipsis=true};layout.Controls.Add(message,0,3);palette.Apply(this);
+            layout.Controls.Add(UI.Row(add,remove,clear,confirm,cancel),0,2);message=new Label{Dock=DockStyle.Fill,AutoEllipsis=true};layout.Controls.Add(message,0,3);palette.Apply(this);ApplyWindowTheme(palette);
         }
         IEnumerable<string> Rows(){return grid.Rows.Cast<DataGridViewRow>().Select(row=>Convert.ToString(row.Cells[0].Value));}
     }

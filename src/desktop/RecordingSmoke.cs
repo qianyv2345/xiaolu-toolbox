@@ -25,7 +25,7 @@ namespace Xiaolu.Desktop {
             Keys newStart=Keys.Control|Keys.Alt|Keys.F7,newPause=Keys.Control|Keys.Alt|Keys.F8;
             Check(TryApplyCaptureKeys(newStart,newPause)=="","custom hotkey settings accepted");captureStartKey=Keys.None;capturePauseKey=Keys.None;LoadCapturePreferences();
             Check(captureStartKey==newStart&&capturePauseKey==newPause,"custom hotkeys persist");Check(TryApplyCaptureKeys(newStart,newStart)!=""&&capturePauseKey==newPause,"duplicate hotkeys reject without changing original");
-            using(var dialog=new CaptureHotkeyDialog(CurrentPalette,newStart,newPause,TryApplyCaptureKeys)){dialog.Show(this);CaptureWindow(dialog,Path.Combine(folder,"hotkeys.png"));dialog.Close();}
+            using(var dialog=new CaptureHotkeyDialog(this,CurrentPalette,newStart,newPause,TryApplyCaptureKeys)){dialog.Show(this);CaptureWindow(dialog,Path.Combine(folder,"hotkeys.png"));dialog.Close();}
             using(var blocker=new Form()){
                 Keys blocked=Keys.None;for(int key=(int)Keys.F2;key<=(int)Keys.F11;key++){
                     var candidate=Keys.Control|Keys.Alt|Keys.Shift|(Keys)key;if(RegisterHotKey(blocker.Handle,0x6240,CaptureKeyModifiers(candidate),(uint)(candidate&Keys.KeyCode))){blocked=candidate;break;}

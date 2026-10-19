@@ -19,7 +19,7 @@ namespace Xiaolu.Desktop {
         void UpdateCaptureKeyText(){captureKeys.Text=CaptureKeyText(captureStartKey)+" 开始 / 停止"+(captureStartKey!=Keys.None&&!hotkeyStart&&(!testMode||captureWorkbench)?"（占用）":"")+"　"+CaptureKeyText(capturePauseKey)+" 暂停 / 继续"+(capturePauseKey!=Keys.None&&!hotkeyPause&&(!testMode||captureWorkbench)?"（占用）":"");}
         void ConfigureCaptureKeys(){
             captureEditingHotkeys=true;UnregisterCaptureKeys();
-            try{using(var dialog=new CaptureHotkeyDialog(CurrentPalette,captureStartKey,capturePauseKey,TryApplyCaptureKeys))dialog.ShowDialog(this);}
+            try{using(var dialog=new CaptureHotkeyDialog(this,CurrentPalette,captureStartKey,capturePauseKey,TryApplyCaptureKeys))dialog.ShowDialog(this);}
             finally{captureEditingHotkeys=false;UnregisterCaptureKeys();if(!IsDisposed&&IsHandleCreated)RegisterCaptureKeys();}
         }
         string TryApplyCaptureKeys(Keys start,Keys pause){
@@ -31,16 +31,16 @@ namespace Xiaolu.Desktop {
             try{SaveCapturePreferences();return "";}catch(Exception error){UnregisterCaptureKeys();captureStartKey=oldStart;capturePauseKey=oldPause;if(!captureEditingHotkeys)RegisterCaptureKeys();else UpdateCaptureKeyText();return "快捷键未保存，已恢复原设置："+error.Message;}
         }
     }
-    internal sealed class CaptureHotkeyDialog:Form {
+    internal sealed class CaptureHotkeyDialog:ThemedForm {
         Keys start,pause;readonly TextBox startBox,pauseBox;readonly Label message;
-        internal CaptureHotkeyDialog(Palette palette,Keys initialStart,Keys initialPause,Func<Keys,Keys,string> apply){
-            start=initialStart;pause=initialPause;Text="录屏快捷键";Font=new Font("Microsoft YaHei UI",10);Size=new Size(740,340);MinimumSize=Size;MaximumSize=Size;StartPosition=FormStartPosition.CenterParent;ShowInTaskbar=false;
+        internal CaptureHotkeyDialog(Form owner,Palette palette,Keys initialStart,Keys initialPause,Func<Keys,Keys,string> apply){
+            Icon=owner.Icon;start=initialStart;pause=initialPause;Text="录屏快捷键";Font=new Font("Microsoft YaHei UI",10);Size=new Size(740,340);MinimumSize=Size;MaximumSize=Size;StartPosition=FormStartPosition.CenterParent;ShowInTaskbar=false;
             var layout=UI.Stack(this,46,52,52,52,0);layout.Controls.Add(UI.Label("点击输入框后按下组合键；保存后立即生效，重启后保留。",660),0,0);
             startBox=KeyBox(start,k=>start=k);pauseBox=KeyBox(pause,k=>pause=k);startBox.Name="CaptureStartKey";pauseBox.Name="CapturePauseKey";
             layout.Controls.Add(UI.Row(UI.Label("开始 / 停止",120),startBox,UI.Button("不设置",(s,e)=>{start=Keys.None;startBox.Text="未设置";},95)),0,1);
             layout.Controls.Add(UI.Row(UI.Label("暂停 / 继续",120),pauseBox,UI.Button("不设置",(s,e)=>{pause=Keys.None;pauseBox.Text="未设置";},95)),0,2);
             layout.Controls.Add(UI.Row(UI.Button("恢复默认",(s,e)=>{start=Keys.Control|Keys.Shift|Keys.F9;pause=Keys.Control|Keys.Shift|Keys.F10;startBox.Text=MainForm.CaptureKeyText(start);pauseBox.Text=MainForm.CaptureKeyText(pause);},130),UI.Button("保存",(s,e)=>{string error=apply(start,pause);if(error!=""){message.Text=error;return;}DialogResult=DialogResult.OK;Close();},110,true),UI.Button("取消",(s,e)=>{DialogResult=DialogResult.Cancel;Close();},110)),0,3);
-            message=new Label{Dock=DockStyle.Fill,AutoEllipsis=true};layout.Controls.Add(message,0,4);palette.Apply(this);
+            message=new Label{Dock=DockStyle.Fill,AutoEllipsis=true};layout.Controls.Add(message,0,4);palette.Apply(this);ApplyWindowTheme(palette);
         }
         TextBox KeyBox(Keys current,Action<Keys> changed){
             var box=new CaptureKeyBox{Width=300,Margin=new Padding(0,5,8,0),Text=MainForm.CaptureKeyText(current)};
