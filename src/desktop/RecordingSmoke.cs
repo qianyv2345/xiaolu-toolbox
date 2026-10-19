@@ -1,4 +1,4 @@
-﻿#if RECORDING
+#if RECORDING
 using System;
 using System.IO;
 using System.Drawing;
@@ -39,6 +39,23 @@ namespace Xiaolu.Desktop {
                 finally{UnregisterCaptureKeys();captureWorkbench=false;TryApplyCaptureKeys(newStart,newPause);}
             }
             captureFloatingAuto.Checked=false;SaveCapturePreferences();captureLoadingPreferences=true;captureFloatingAuto.Checked=true;captureLoadingPreferences=false;LoadCapturePreferences();Check(!captureFloatingAuto.Checked,"automatic floating preference persists");captureFloatingAuto.Checked=true;
+            ToggleCaptureFloating();UpdateCaptureUi();await Task.Delay(240);
+            Check(captureFloating.Compact&&!captureFloating.Capsule&&captureFloating.Width==captureFloating.Height,"idle floating control is a ball");
+            int ballWidth=captureFloating.Width;
+            FloatingMouse(captureFloating,true);await Task.Delay(360);FloatingMouse(captureFloating,false);await Task.Delay(200);
+            Check(!capture.Active,"holding the ball does not accidentally start recording");
+            var cursorBefore=Cursor.Position;var oldLocation=captureFloating.Location;
+            FloatingMouse(captureFloating,true);await Task.Delay(320);Cursor.Position=new Point(cursorBefore.X-70,cursorBefore.Y+30);
+            typeof(Control).GetMethod("OnMouseMove",System.Reflection.BindingFlags.Instance|System.Reflection.BindingFlags.NonPublic).Invoke(captureFloating,new object[]{new MouseEventArgs(MouseButtons.Left,0,1,1,0)});
+            FloatingMouse(captureFloating,false);Cursor.Position=cursorBefore;
+            Check(captureFloating.Location!=oldLocation&&!capture.Active,"long press drags the ball without recording");
+            captureFloating.Actions.Items[1].PerformClick();Check(captureFloating.Animating,"shape change starts a timed animation");await Task.Delay(90);Check(captureFloating.Width>ballWidth,"shape animation has intermediate frames");await Task.Delay(200);
+            Check(!captureFloating.Animating&&captureFloating.StartButton.Visible,"expanded panel exposes recording controls after animation");
+            ((ToolStripMenuItem)captureFloating.Actions.Items[4]).DropDownItems[3].PerformClick();await Task.Delay(260);int largePanel=captureFloating.Width;
+            captureFloating.SetSizePercent(75);await Task.Delay(260);Check(captureFloating.Width*2==largePanel,"floating panel supports bounded size changes");
+            captureFloating.SetPresentation(true);captureFloating.SetSizePercent(125);await Task.Delay(260);SaveCapturePreferences();
+            captureFloating.RestorePreferences(false,75);LoadCapturePreferences();Check(captureFloating.Compact&&captureFloating.SizePercent==125,"floating size and presentation persist");
+            captureFloating.SetSizePercent(100);await Task.Delay(260);captureFloating.Hide();
             var log=new System.Collections.Generic.List<string>();
             using(var fixture=new RecordingFixture()){
                 fixture.Show();await Task.Delay(600);
@@ -63,7 +80,7 @@ namespace Xiaolu.Desktop {
                     Check(((CaptureTarget)captureTarget.SelectedItem).Window==fixture.Handle,"restored original window regains selection");
                 }
                 captureResolution.SelectedIndex=1;captureBitrate.SelectedIndex=0;captureFps.SelectedIndex=0;captureSystem.SelectedIndex=0;captureMic.SelectedIndex=0;
-                var startClock=Stopwatch.StartNew();ToggleCaptureFloating();UpdateCaptureUi();captureFloating.StartButton.PerformClick();await WaitCapture(CaptureState.Recording);
+                var startClock=Stopwatch.StartNew();ToggleCaptureFloating();UpdateCaptureUi();FloatingMouse(captureFloating,true);FloatingMouse(captureFloating,false);await WaitCapture(CaptureState.Recording);await Task.Delay(240);Check(captureFloating.Capsule&&captureFloating.Width>captureFloating.Height,"ball click starts real recording and expands into a timer capsule");captureFloating.SetPresentation(false);await Task.Delay(240);
                 Check(captureFloating.Visible&&captureFloating.PauseButton.Enabled&&captureFloating.StopButton.Enabled,"recording automatically shows enabled floating controls");
                 captureFloating.Close();await Task.Delay(300);Check(!captureFloating.Visible,"manual hide is respected during recording");ToggleCaptureFloating();Check(captureFloating.Visible,"floating controls can reopen manually");captureFloating.Close();captureFloatingAuto.Checked=false;captureFloatingAuto.Checked=true;Check(captureFloating.Visible,"enabling automatic mode shows the active recorder");
                 Close();Check(!Visible&&captureFloating.Visible&&capture.Active,"floating controls survive hiding the main window");Restore();log.Add("first_start_ms="+startClock.ElapsedMilliseconds);
@@ -73,8 +90,8 @@ namespace Xiaolu.Desktop {
                 Check(capturePreviewFrames==offFrames&&capturePreview.Image==null,"preview off stops frame delivery and clears image");Check(capture.Elapsed.TotalSeconds>offElapsed&&capture.Active,"recording continues with preview disabled");
                 capturePreviewToggle.Checked=true;await Task.Delay(700);Check(capturePreviewFrames>offFrames,"preview can be enabled during recording");
                 bool duplicate=false;try{capture.Start(new CaptureRequest{Target=window,Folder=captureFolder.Text});}catch(InvalidOperationException){duplicate=true;}Check(duplicate,"double start rejected");
-                captureFloating.PauseButton.PerformClick();await WaitCapture(CaptureState.Paused);Check(captureFloating.PauseButton.Text=="继续","floating pause changes to resume");double elapsed=capture.Elapsed.TotalSeconds;await Task.Delay(1200);Check(Math.Abs(capture.Elapsed.TotalSeconds-elapsed)<0.1,"paused elapsed frozen");
-                captureFloating.PauseButton.PerformClick();await WaitCapture(CaptureState.Recording);await Task.Delay(1700);captureFloating.StopButton.PerformClick();await WaitCapture(CaptureState.Idle);Check(await StopCapture(),"floating stop saves window recording");log.Add("window="+capture.FilePath);log.Add("active_seconds="+capture.Elapsed.TotalSeconds.ToString(System.Globalization.CultureInfo.InvariantCulture));
+                captureFloating.Actions.Items[2].PerformClick();await WaitCapture(CaptureState.Paused);Check(captureFloating.PauseButton.Text=="继续","floating pause changes to resume");double elapsed=capture.Elapsed.TotalSeconds;await Task.Delay(1200);Check(Math.Abs(capture.Elapsed.TotalSeconds-elapsed)<0.1,"paused elapsed frozen");
+                captureFloating.PauseButton.PerformClick();await WaitCapture(CaptureState.Recording);await Task.Delay(1700);captureFloating.SetPresentation(true);await Task.Delay(240);FloatingMouse(captureFloating,true);FloatingMouse(captureFloating,false);await WaitCapture(CaptureState.Idle);await Task.Delay(300);Check(!captureFloating.Capsule&&captureFloating.Width==captureFloating.Height,"capsule click saves real recording and shrinks back into a ball");Check(await StopCapture(),"floating stop saves window recording");log.Add("window="+capture.FilePath);log.Add("active_seconds="+capture.Elapsed.TotalSeconds.ToString(System.Globalization.CultureInfo.InvariantCulture));
                 string first=capture.FilePath;long length=new FileInfo(first).Length;
                 capture.Start(new CaptureRequest{Target=new CaptureTarget{Title="框选测试",Display=screen.DeviceName,Crop=crop},Folder=captureFolder.Text,Fps=30,Resolution=2,Bitrate=12000000});await WaitCapture(CaptureState.Recording);await Task.Delay(2000);Check(await StopCapture(),"region recording saved");log.Add("region="+capture.FilePath);Check(capture.OutputWidth==1920&&capture.OutputHeight==1080,"1080p reaches worker output");Check(new FileInfo(first).Length==length&&capture.FilePath!=first,"previous MP4 preserved");
                 capture.Start(new CaptureRequest{Target=new CaptureTarget{Title="屏幕测试",Display=screen.DeviceName},Folder=captureFolder.Text});await WaitCapture(CaptureState.Recording);await Task.Delay(1500);Check(await StopCapture(),"display recording saved");log.Add("screen="+capture.FilePath);
@@ -94,8 +111,9 @@ namespace Xiaolu.Desktop {
             }
             Check(savedReady.Count==6&&savedReady.All(ready=>ready),"save notifications name completed files with released reservations");
             File.WriteAllLines(Path.Combine(folder,"recording-files.txt"),log);
-            File.WriteAllText(Path.Combine(folder,"result.txt"),"PASS: resolution / bitrate worker settings, native preview, physical selection, seven-theme floating UI, automatic/manual floating controls, pause/resume/stop from floating window, saved-file events, automatic window discovery / rename / removal, stable selection, helper filtering, lost-target safety, persistent failure logs, settings, even region, actual window / region / display / system-audio / static recordings, pause clock, repeat start, no overwrite, invalid target recovery, hide continues and exit finalizes. Microphone not verified.");
+            File.WriteAllText(Path.Combine(folder,"result.txt"),"PASS: resolution / bitrate worker settings, native preview, physical selection, seven-theme floating UI, ball / capsule real start and stop, animated panel transitions, long-press drag and tap safety, size and presentation persistence, automatic/manual floating controls, pause/resume/stop from floating window, saved-file events, automatic window discovery / rename / removal, stable selection, helper filtering, lost-target safety, persistent failure logs, settings, even region, actual window / region / display / system-audio / static recordings, pause clock, repeat start, no overwrite, invalid target recovery, hide continues and exit finalizes. Microphone not verified.");
         }
+        static void FloatingMouse(Control target,bool down){typeof(Control).GetMethod(down?"OnMouseDown":"OnMouseUp",System.Reflection.BindingFlags.Instance|System.Reflection.BindingFlags.NonPublic).Invoke(target,new object[]{new MouseEventArgs(MouseButtons.Left,1,target.Width/2,target.Height/2,0)});}
         static void WriteTestTone(string path){using(var writer=new BinaryWriter(File.Create(path))){int samples=44100;writer.Write(System.Text.Encoding.ASCII.GetBytes("RIFF"));writer.Write(36+samples*2);writer.Write(System.Text.Encoding.ASCII.GetBytes("WAVEfmt "));writer.Write(16);writer.Write((short)1);writer.Write((short)1);writer.Write(44100);writer.Write(88200);writer.Write((short)2);writer.Write((short)16);writer.Write(System.Text.Encoding.ASCII.GetBytes("data"));writer.Write(samples*2);for(int i=0;i<samples;i++)writer.Write((short)(Math.Sin(2*Math.PI*440*i/44100)*3500));}}
     }
     internal sealed class RecordingFixture:Form {
