@@ -24,7 +24,7 @@ namespace Xiaolu.Desktop {
         DataGridView syncGrid;Label syncMessage;string syncState="stopped",lastSyncRows="";
         internal MainForm(EventWaitHandle wakeEvent,bool test=false){
             wake=wakeEvent;testMode=test;Preferences=Settings.Load();CurrentPalette=Palette.Find(Preferences.Theme);Backend=new ResolveBackend(Preferences);
-            Text=RecordingBuild?"小鹿的妙妙工具箱 · 独立版 6.2.5 · 本地更新版":"小鹿的妙妙工具箱 · 独立版 6.1.6";Icon=Icon.ExtractAssociatedIcon(Application.ExecutablePath);Font=new Font("Microsoft YaHei UI",10);
+            Text=RecordingBuild?"小鹿的妙妙工具箱 · 独立版 6.2.6 · 本地更新版":"小鹿的妙妙工具箱 · 独立版 6.1.6";Icon=Icon.ExtractAssociatedIcon(Application.ExecutablePath);Font=new Font("Microsoft YaHei UI",10);
             Size=new Size(1360,880);MinimumSize=new Size(1100,720);StartPosition=FormStartPosition.CenterScreen;AutoScaleMode=AutoScaleMode.Dpi;
             BuildShell();BuildHome();BuildResolveModule();BuildTimelines();BuildSync();BuildJianying();BuildRecording();BuildSettings();SelectResolveView("时间线");Navigate("首页");ApplyTheme();
             Backend.Progress+=data=>Dispatch(()=>{
@@ -162,7 +162,7 @@ namespace Xiaolu.Desktop {
         }
         void UpdateStatus(object state){
             bool connected=Data.Bool(state,"connected");connectionLabel.Text=connected?"达芬奇已连接":"未连接达芬奇";projectLabel.Text=CurrentId==""?"尚未打开项目":"当前项目："+CurrentName;homeProject.Text=projectLabel.Text;homeState.Text=connected?"达芬奇已就绪，共 "+Timelines.Count+" 条时间线。":"启动达芬奇后自动连接。";
-            string stateName=Data.Text(Data.Get(state,"sync"),"state");int paused=Data.Number(state,"paused");tray.Text=stateName=="running"?"小鹿的妙妙工具箱 · 自动同步中":paused>0?"小鹿的妙妙工具箱 · 原项目同步已暂停":"小鹿的妙妙工具箱 · 后台运行";
+            string stateName=Data.Text(Data.Get(state,"sync"),"state");int paused=Data.Number(state,"paused");tray.Text=stateName=="running"?(Data.Bool(Data.Get(state,"sync"),"checking")?"小鹿的妙妙工具箱 · 正在检查文件夹":"小鹿的妙妙工具箱 · 自动监控中，等待变化"):paused>0?"小鹿的妙妙工具箱 · 原项目同步已暂停":"小鹿的妙妙工具箱 · 后台运行";
         }
         internal void ApplySnapshot(object state){
             string id=Data.Text(state,"projectId");bool changed=id!=CurrentId;var old=Timelines.ToDictionary(t=>t.Id,t=>t);CurrentId=id;CurrentName=Data.Text(state,"projectName");

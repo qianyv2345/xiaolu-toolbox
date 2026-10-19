@@ -3,6 +3,7 @@ local decode=dofile('src/connectors/resolve/json.lua')
 assert(decode('{"名字":"\\u5c0f\\u9e7f\\ud83e\\udd8c","数组":[false,true,1]}')['名字']=='小鹿🦌')
 assert(not pcall(decode,'{"x":function()end}'));assert(not pcall(decode,'{"x":"\\ud800"}'))
 local root=assert(os.getenv('SYNC_TEST_ROOT'));local source=root..'\\SyncInput'
+local realTime=os.time;local now=realTime();os.time=function(value) if value then return realTime(value) end;return now end
 local serial=0;local function uid() serial=serial+1;return 'test-'..serial end
 local function folder(name)
     return {name=name,id=uid(),clips={},children={},GetUniqueId=function(self) return self.id end,GetName=function(self) return self.name end,GetClipList=function(self) return self.clips end,GetSubFolderList=function(self) return self.children end}
@@ -59,9 +60,17 @@ request('render',{ids=ids,configs={{preset='成片',target=root},{preset='无字
 local realWorker=M.start_worker
 M.start_worker=function(plans,options,job) check(#plans==2 and plans[1].outputName=='293','export plans');assert(M.write_new(job..'\\finished.txt','done')) end
 request('export',{ids=ids,options={drt=false,srt=true,media=false,srtDir=root,track=1,keepBlank=false}},function(r) check(r.ok and M.exists(root..'\\293.srt'),'real SRT export') end)
-request('sync_start',{source=source,targetId='unique:'..a.root.id,interval=2},function(r) check(r.ok,'sync starts') end)
+request('sync_start',{source=source,targetId='unique:'..a.root.id,interval=2},function(r)
+    check(r.ok,'sync starts')
+    local count=0;for _,row in ipairs(r.data.sync.rows) do if row.kind=='素材' then count=count+1;check(row.status=='已同步','newly imported media displays synced') elseif row.kind=='文件夹' then check(row.status=='已新建','new folder displays created') end end
+    check(count==3,'newly imported statuses verified')
+end)
 for i=1,4 do request('tick',{},function(r) check(r.ok,'sync tick') end) end
-request('tick',{},function(r) check(imports==3 and wrongImports==0,'recursive Unicode sync');active=b end)
+request('tick',{},function(r)
+    check(imports==3 and wrongImports==0,'recursive Unicode sync')
+    check(r.data.sync.state=='running' and r.data.sync.checking==false and r.data.sync.message:find('自动监控中，等待下次检查',1,true),'completed scan remains enabled but reports waiting')
+end)
+request('tick',{},function(r) check(r.data.sync.checking==false and imports==3,'waiting tick does not import unchanged files');active=b end)
 request('tick',{},function(r) check(r.ok and r.data.paused==1 and r.data.projectId==b.id,'same-name project pauses') end)
 request('rename',{ids=ids,options={mode=3,sort=3,start=500,digits=0,prefix='',suffix=''}},function(r) check(not r.ok and t1.name=='293','cross-project mutation guard');active=a end)
 request('tick',{},function(r) check(r.ok and r.data.sync.state=='running' and imports==3,'return resumes without duplicates') end)
@@ -99,9 +108,22 @@ request('sync_start',{sources={root..'\\queued_folder',other},targetId='unique:'
     local firstLock=M.sync_lock(M.sync_storage(a.id..'\nunique:'..a.root.id..'\n'..M.sync_key(root..'\\queued_folder')));M.sync_unlock(firstLock)
     check(true,'failed group start releases earlier source locks')
 end)
-request('sync_now',{sources={source,other},targetId='unique:'..a.root.id},function(r) check(r.ok,'multi-source one-off starts') end)
+request('sync_now',{sources={source,other},targetId='unique:'..a.root.id},function(r) check(r.ok and r.data.sync.checking==true,'multi-source one-off reports pending checks') end)
 for i=1,4 do request('tick',{},function(r) check(r.ok,'multi-source one-off tick') end) end
-request('tick',{},function(r) check(r.data.sync.state=='stopped' and imports==4,'one-off waits for all roots and preserves existing imports') end)
+request('tick',{},function(r) check(r.data.sync.state=='stopped' and r.data.sync.checking==false and r.data.sync.message:find('本次同步完成',1,true) and not r.data.sync.message:find('自动监控中',1,true) and imports==4,'one-off completes without claiming monitoring or repeating imports') end)
+request('sync_start',{sources={source,other},targetId='unique:'..a.root.id,interval=2},function(r) check(r.ok,'monitoring restarts after one-off') end)
+for i=1,3 do request('tick',{},function(r) check(r.ok,'monitoring completes all roots') end) end
+request('tick',{},function(r)
+    check(r.data.sync.checking==false and imports==4,'multiple roots idle without duplicate imports')
+    now=now+3
+end)
+for i=1,4 do request('tick',{},function(r) check(r.ok,'scheduled unchanged rescan') end) end
+request('tick',{},function(r)
+    check(r.data.sync.state=='running' and r.data.sync.checking==false and imports==4,'scheduled rescan returns to waiting without importing unchanged files')
+    local count=0;for _,row in ipairs(r.data.sync.rows) do if row.kind=='文件夹' or row.kind=='素材' then count=count+1;check(row.status=='已存在','existing folder or media displays already present') end end
+    check(count>0,'existing folder statuses were checked')
+end)
+request('sync_stop',{},function(r) check(r.data.sync.state=='stopped' and r.data.sync.checking==false,'stopping monitoring clears checking status') end)
 request('exit',{},function(r) check(r.ok,'graceful exit') end)
 local index=0;local oldLines=io.lines
 io.lines=function()
@@ -117,5 +139,5 @@ local read=function(path)
 end
 assert(loadfile('src/connectors/resolve/bridge.lua'))(read)
 if previous and previous.after then previous.after(assert(responses[previous.request.id])) end
-io.lines=oldLines;print=originalPrint
+io.lines=oldLines;print=originalPrint;os.time=realTime
 print('PASS '..checks..' bridge checks: JSON, project guards, rename, copy, tracks, render, SRT, recursive sync, pause/resume and stop')

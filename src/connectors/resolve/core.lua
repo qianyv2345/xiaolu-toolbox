@@ -1167,7 +1167,7 @@ function M.sync_file(pool,folder,node,records,observed,failed,retry,indexes)
         local id=identity(existing) or ''
         if record and record.fingerprint~=node.fingerprint then return 'updated','文件已修改' end
         records[key]={fingerprint=node.fingerprint,clipId=id};failed[key]=nil
-        return 'existing','已同步'
+        return 'existing','已存在'
     end
     if not retry and failed[key]==node.fingerprint then return 'failed','导入失败，点击立即同步重试' end
     if not M.sync_ready(node,observed) then return 'waiting','等待文件写入完成' end
@@ -1194,7 +1194,7 @@ function M.sync_file(pool,folder,node,records,observed,failed,retry,indexes)
     local restoreOk,restored=pcall(function() return pool:SetCurrentFolder(original)==true and sameFolder(pool:GetCurrentFolder(),original) end)
     assert(restoreOk and restored,'无法恢复媒体池位置，自动同步已暂停')
     if not ok then failed[key]=node.fingerprint;return 'failed',tostring(message):gsub('^.-:%d+: ','') end
-    return 'imported','已导入'
+    return 'imported','已同步'
 end
 
 return M

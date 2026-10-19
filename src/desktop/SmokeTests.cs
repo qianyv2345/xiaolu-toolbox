@@ -20,6 +20,11 @@ namespace Xiaolu.Desktop {
             var state=Data.Map("connected",true,"projectId","test-project","projectName","界面测试项目","timelines",sample,"folders",new[]{Data.Map("id","folder1","path","Master"),Data.Map("id","folder2","path","Master / 精剪")},"presets",new[]{"成片渲染","成片渲染720竖屏","成片渲染无字幕"},"sync",Data.Map("state","stopped","message","未启动","rows",new object[0]));
             ApplySnapshot(state);Check(TimelineGrid.Rows.Count==3,"timeline count");Check(((Timeline)TimelineGrid.Rows[1].Tag).Name=="2","natural numeric sorting");
             Check(FolderFilter.Text=="全部文件夹","folder selector default");
+            var monitoring=Data.Map("state","running","checking",false,"message","自动监控中，等待下次检查","rows",new object[0]);
+            UpdateSync(monitoring);UpdateStatus(Data.Map("connected",true,"sync",monitoring));
+            Check(syncStop.Enabled&&!syncStart.Enabled&&tray.Text.Contains("等待变化"),"idle monitoring remains stoppable and displays waiting");
+            Data.Obj(monitoring)["checking"]=true;UpdateStatus(Data.Map("connected",true,"sync",monitoring));Check(tray.Text.Contains("正在检查文件夹"),"active scan displays checking");
+            UpdateSync(Data.Get(state,"sync"));UpdateStatus(state);
             SetChecked(0,true);SetChecked(1,true);Check(Chosen().Count==2,"native checkbox selection");
             Navigate("达芬奇");SelectResolveView("时间线");Check(FolderFilter.Parent is RoundedInputFrame&&Search.Parent is RoundedInputFrame,"rounded timeline inputs");CaptureWindow(this,Path.Combine(folder,"02-timelines.png"));
             Check(TimelineGrid is RoundedGrid&&TimelineGrid.Region!=null&&!TimelineGrid.Region.IsVisible(0,0),"timeline grid actual rounded region");CheckComboPopup(FolderFilter);

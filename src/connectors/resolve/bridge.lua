@@ -59,14 +59,14 @@ local function pause(s,message)
 end
 local function sync_status(s)
     if not s then return {state='stopped',message='未启动',source='',targetId='',interval=5,rows={}} end
-    if not s.children then return {state=s.state,message=s.message,source=s.source,sources={s.source},targetId=s.targetId,interval=s.interval,rows=s.rows or {},counts=s.counts or {}} end
+    if not s.children then return {state=s.state,checking=s.state=='running' and s.scan~=nil,message=s.message,source=s.source,sources={s.source},targetId=s.targetId,interval=s.interval,rows=s.rows or {},counts=s.counts or {}} end
     local rows,sources,counts={},{},{imported=0,existing=0,updated=0,waiting=0,failed=0,removed=0}
     for _,child in ipairs(s.children) do
         sources[#sources+1]=child.source
         for key,value in pairs(child.counts or {}) do counts[key]=(counts[key] or 0)+value end
         for index,row in ipairs(child.rows or {}) do if #rows<2000 then rows[#rows+1]={kind=row.kind,path=index==1 and row.kind=='文件夹' and row.path==child.rootName and child.rootName or child.rootName..' / '..row.path,target=row.target,status=row.status} end end
     end
-    return {state=s.state,message=s.message,source=sources[1] or '',sources=sources,targetId=s.targetId,interval=s.interval,rows=rows,counts=counts}
+    return {state=s.state,checking=s.state=='running' and s.scan~=nil,message=s.message,source=sources[1] or '',sources=sources,targetId=s.targetId,interval=s.interval,rows=rows,counts=counts}
 end
 local function sync_step(p,s,immediate)
     guard(s.projectId)
@@ -108,7 +108,7 @@ local function sync_step(p,s,immediate)
             if #s.rows<2000 then s.rows[#s.rows+1]={kind='素材',path=node.relative,target=targetPath,status=message} end
         elseif node.kind=='error' then s.counts.failed=s.counts.failed+1 end
     end
-    s.message='正在同步：新增 '..s.counts.imported..'，已有 '..s.counts.existing..'，等待 '..s.counts.waiting
+    s.message='正在检查文件夹：新增 '..s.counts.imported..'，已有 '..s.counts.existing..'，等待 '..s.counts.waiting
 end
 local function sync_group_step(p,s,immediate)
     if not s.children then return sync_step(p,s,immediate) end
@@ -120,7 +120,15 @@ local function sync_group_step(p,s,immediate)
         if not child.scan and child.next and child.next>0 then child.completed=true end
     end
     s.scan=nil;for _,entry in ipairs(s.children) do if entry.scan or not entry.completed then s.scan=true end end
-    s.state='running';s.message='共 '..#s.children..' 个源文件夹；'..child.rootName..'：'..child.message
+    s.state='running'
+    if s.scan then
+        local current=child;for _,entry in ipairs(s.children) do if entry.scan then current=entry;break end end
+        s.message='正在检查 '..#s.children..' 个源文件夹；'..current.rootName..'：'..current.message
+    else
+        local counts={imported=0,existing=0,updated=0,waiting=0,failed=0,removed=0}
+        for _,entry in ipairs(s.children) do for key in pairs(counts) do counts[key]=counts[key]+((entry.counts or {})[key] or 0) end end
+        s.message=(s.desired and '自动监控中，等待下次检查；' or '本次同步完成；')..'检查结果：新增 '..counts.imported..'，已有 '..counts.existing..'，修改 '..counts.updated..'，等待 '..counts.waiting..'，失败 '..counts.failed..'，源文件移除 '..counts.removed
+    end
 end
 local function validate_sources(a)
     local raw=a.sources;if type(raw)~='table' or #raw==0 then raw={a.source} end
