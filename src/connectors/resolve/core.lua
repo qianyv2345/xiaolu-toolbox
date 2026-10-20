@@ -1009,6 +1009,8 @@ int FindClose(void*);
 int WideCharToMultiByte(unsigned int,unsigned long,const wchar_t*,int,char*,int,const char*,int*);
 void GetSystemTimeAsFileTime(BTE_SYNC_FILETIME*);
 ]])
+pcall(ffi.cdef,'unsigned long long GetTickCount64(void);')
+function M.sync_milliseconds() return tonumber(win.GetTickCount64()) end
 local syncBit=require('bit')
 local syncExtensions={}
 for ext in ('mp4 mov mxf avi mkv webm m4v mts m2ts ts braw r3d ari cine crm mpg mpeg wmv flv wav mp3 aif aiff flac aac m4a ogg wma png jpg jpeg tif tiff bmp tga exr dpx dng psd gif webp srt vtt'):gmatch('%S+') do syncExtensions[ext]=true end

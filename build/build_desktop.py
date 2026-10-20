@@ -10,7 +10,7 @@ options=parser.parse_args()
 root=Path(__file__).resolve().parents[1];build=root/'work/independent-build';build.mkdir(parents=True,exist_ok=True)
 out=options.output or root/'outputs/小鹿的妙妙工具箱_独立EXE_v6.1.6';out=out.resolve();out.mkdir(parents=True,exist_ok=True)
 if options.recording:
- if not options.output:out=root/'outputs/小鹿工具箱_v6.2.14_本地更新版';out.mkdir(parents=True,exist_ok=True)
+ if not options.output:out=root/'outputs/小鹿工具箱_v6.2.15_本地更新版';out.mkdir(parents=True,exist_ok=True)
  from prepare_recording_runtime import prepare
  recording_runtime=prepare()
  for name in ['ScreenRecorderLib.dll','ScreenRecorderLib-LICENSE.txt','recording-runtime.json']:shutil.copy2(recording_runtime/name,out/name)
@@ -31,12 +31,13 @@ cmd+=[str(p) for p in sorted((root/'src/desktop').glob('*.cs'))]
 
 if options.recording:cmd+=[str(p) for p in sorted((root/'src/connectors/recording').glob('*.cs'))]
 subprocess.run(cmd,check=True)
-(out/'使用说明.txt').write_text('''小鹿的妙妙工具箱 · 独立版 6.2.14 本地更新版
+(out/'使用说明.txt').write_text('''小鹿的妙妙工具箱 · 独立版 6.2.15 本地更新版
 
 直接运行 小鹿的妙妙工具箱.exe，界面不依赖达芬奇窗口，可在达芬奇未启动时打开。
 使用达芬奇功能时，请运行达芬奇 Studio，打开项目，并将外部脚本设为 Local / 本地。
 达芬奇时间线：勾选、拖动勾选、筛选排序、改名与复制、轨道管理、渲染任务、DRT/SRT/素材导出。
 文件夹同步：可多选源目录，保持各自层级与名称，同步新增文件；切换项目暂停，返回自动恢复。
+同步检查按耗时分批，检查中每 0.25 秒继续，监控等待时每秒查询；表格追加刷新，日志记录检查耗时和批次数。
 同步只对本次运行中启动的任务自动恢复，重启工具后需重新开始；启动新旧版本前请先退出旧版，避免重复任务。
 连接后台中断后，在原项目和原目标文件夹验证通过时自动恢复；手动停止不会恢复。
 普通接口报错保留连接重试；后台检查超时等待为 120 秒，断开及恢复原因写入运行日志。
@@ -58,7 +59,7 @@ subprocess.run(cmd,check=True)
 ''',encoding='utf-8-sig')
 if options.recording:
  with (out/'使用说明.txt').open('a',encoding='utf-8') as f:f.write("""
-轻量录屏 v6.2.14：整个显示器、指定窗口、屏幕区域（独立框选或全屏预览拖选）。
+轻量录屏 v6.2.15：整个显示器、指定窗口、屏幕区域（独立框选或全屏预览拖选）。
 输出分辨率：原始、720p、1080p、1440p、2160p，按短边保持比例，最长边不超过 4096。
 视频目标码率：4、8、12、20、30 Mbps；30 / 60 FPS；使用软件 H.264 编码。
 系统声音和麦克风各有下拉：不录制、默认设备、具体设备。麦克风默认关闭。

@@ -98,20 +98,25 @@ local function sync_step(p,s,immediate)
         M.sync_trace('scan_start',{projectId=s.projectId,source=s.source,targetId=s.targetId,target=s.target.path})
         if not s.lock then s.lock=M.sync_lock(s.file) end
         s.scan,s.scanClose=M.sync_scan(s.source)
+        s.startedAt=M.sync_milliseconds();s.batches=0;s.nodes=0
         s.bins={};s.seen={};s.indexes={};s.rows={};s.counts={imported=0,existing=0,updated=0,waiting=0,failed=0,removed=0}
     end
     s.state='running';s.message='正在检查文件夹'
-    for step=1,12 do
+    -- Bound work by wall time as well as count: existing files can run quickly,
+    -- while slow Resolve API calls yield before another large batch is attempted.
+    local batchStart=M.sync_milliseconds();local imported=0;s.batches=s.batches+1
+    for step=1,256 do
         guard(s.projectId)
         local ok,node=coroutine.resume(s.scan);assert(ok,node)
         if coroutine.status(s.scan)=='dead' then
             for path in pairs(s.records) do if not s.seen[path] and not M.exists(path) then s.counts.removed=s.counts.removed+1 end end
             s.scanClose();s.scanClose=nil;s.scan=nil;s.retry=false;save_session(s);s.next=s.rescanPending and 0 or now+(s.counts.waiting>0 and math.min(2,s.interval) or s.interval);s.rescanPending=nil
             s.message='本轮完成：新增 '..s.counts.imported..'，已有 '..s.counts.existing..'，修改 '..s.counts.updated..'，等待 '..s.counts.waiting..'，失败 '..s.counts.failed..'，源文件移除 '..s.counts.removed
-            M.sync_trace('scan_complete',{projectId=s.projectId,source=s.source,counts=s.counts})
+            M.sync_trace('scan_complete',{projectId=s.projectId,source=s.source,counts=s.counts,elapsedMs=M.sync_milliseconds()-s.startedAt,batches=s.batches,nodes=s.nodes})
             if s.bins[''] then M.sync_trace('root_after',{folderId=identity(s.bins['']),clips=M.sync_inventory(s.bins[''])}) end
             return
         end
+        s.nodes=s.nodes+1
         local targetPath=s.target.path..' / '..s.rootName
         if node.kind=='folder' then
             local parent,name
@@ -123,9 +128,10 @@ local function sync_step(p,s,immediate)
         elseif node.kind=='file' then
             s.seen[M.sync_key(node.path)]=true
             local kind,message=M.sync_file(p:GetMediaPool(),assert(s.bins[node.parent]),node,s.records,s.observed,s.failed,immediate or s.retry,s.indexes,{source=s.source,projectId=s.projectId})
-            s.counts[kind]=s.counts[kind]+1
+            s.counts[kind]=s.counts[kind]+1;if kind=='imported' then imported=imported+1 end
             if #s.rows<2000 then s.rows[#s.rows+1]={kind='素材',path=node.relative,target=targetPath,status=message} end
         elseif node.kind=='error' then s.counts.failed=s.counts.failed+1 end
+        if M.sync_milliseconds()-batchStart>=80 or imported>=4 then break end
     end
     s.message='正在检查文件夹：新增 '..s.counts.imported..'，已有 '..s.counts.existing..'，等待 '..s.counts.waiting
 end

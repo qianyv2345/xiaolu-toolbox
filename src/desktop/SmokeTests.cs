@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.IO;
 using System.Linq;
 using System.Drawing;
@@ -24,7 +24,12 @@ namespace Xiaolu.Desktop {
             UpdateSync(monitoring);UpdateStatus(Data.Map("connected",true,"sync",monitoring));
             Check(syncStop.Enabled&&!syncStart.Enabled&&tray.Text.Contains("等待变化"),"idle monitoring remains stoppable and displays waiting");
             Data.Obj(monitoring)["checking"]=true;UpdateStatus(Data.Map("connected",true,"sync",monitoring));Check(tray.Text.Contains("正在检查文件夹"),"active scan displays checking");
-            UpdateSync(Data.Get(state,"sync"));UpdateStatus(state);
+            UpdateSync(monitoring);Check(timer.Interval==250,"active synchronization continues at 250ms without overlapping requests");
+            var syncRows=Enumerable.Range(0,1000).Select(index=>(object)Data.Map("kind","素材","path","folder/"+index+".mp4","target","Master / source","status","已存在")).ToArray();
+            Data.Obj(monitoring)["rows"]=syncRows.Take(500).ToArray();UpdateSync(monitoring);var retained=syncGrid.Rows[0];
+            Data.Obj(monitoring)["rows"]=syncRows;UpdateSync(monitoring);Check(syncGrid.Rows.Count==1000&&Object.ReferenceEquals(retained,syncGrid.Rows[0])&&syncGrid.Rows[999].Height==syncGrid.RowTemplate.Height,"growing synchronization list appends rows without replacing existing rows or changing height");
+            Data.Obj(syncRows[0])["status"]="文件已修改";UpdateSync(monitoring);Check(Convert.ToString(syncGrid.Rows[0].Cells[3].Value)=="文件已修改","changed sync statuses replace stale table values");
+            UpdateSync(Data.Get(state,"sync"));UpdateStatus(state);Check(timer.Interval==1000&&syncGrid.Rows.Count==0,"idle synchronization restores one-second polling and clears rows");
             SetChecked(0,true);SetChecked(1,true);Check(Chosen().Count==2,"native checkbox selection");
             Navigate("达芬奇");SelectResolveView("时间线");Check(FolderFilter.Parent is RoundedInputFrame&&Search.Parent is RoundedInputFrame,"rounded timeline inputs");CaptureWindow(this,Path.Combine(folder,"02-timelines.png"));
             Check(TimelineGrid is RoundedGrid&&TimelineGrid.Region!=null&&!TimelineGrid.Region.IsVisible(0,0),"timeline grid actual rounded region");CheckComboPopup(FolderFilter);

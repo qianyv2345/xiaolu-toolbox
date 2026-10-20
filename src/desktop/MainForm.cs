@@ -24,7 +24,7 @@ namespace Xiaolu.Desktop {
         DataGridView syncGrid;Label syncMessage;string syncState="stopped",lastSyncRows="";
         internal MainForm(EventWaitHandle wakeEvent,bool test=false){
             wake=wakeEvent;testMode=test;Preferences=Settings.Load();CurrentPalette=Palette.Find(Preferences.Theme);Backend=new ResolveBackend(Preferences);
-            Text=RecordingBuild?"小鹿的妙妙工具箱 · 独立版 6.2.14 · 本地更新版":"小鹿的妙妙工具箱 · 独立版 6.1.6";Icon=Icon.ExtractAssociatedIcon(Application.ExecutablePath);Font=new Font("Microsoft YaHei UI",10);
+            Text=RecordingBuild?"小鹿的妙妙工具箱 · 独立版 6.2.15 · 本地更新版":"小鹿的妙妙工具箱 · 独立版 6.1.6";Icon=Icon.ExtractAssociatedIcon(Application.ExecutablePath);Font=new Font("Microsoft YaHei UI",10);
             Size=new Size(1360,880);MinimumSize=new Size(1100,720);StartPosition=FormStartPosition.CenterScreen;AutoScaleMode=AutoScaleMode.Dpi;
             BuildShell();BuildHome();BuildResolveModule();BuildTimelines();BuildSync();BuildJianying();BuildRecording();BuildSettings();SelectResolveView("时间线");Navigate("首页");ApplyTheme();
             Backend.Progress+=data=>Dispatch(()=>{
@@ -117,10 +117,20 @@ namespace Xiaolu.Desktop {
         async Task StopSync(){var result=await RunCommand("sync_stop",Data.Map(),false);if(result!=null)UpdateSync(Data.Get(result,"sync"));}
         void SaveProjectSync(){var existing=Data.Obj(Preferences.Project(CurrentId));existing["syncSource"]=syncSources.Count==0?"":syncSources[0];existing["syncSources"]=syncSources.ToArray();existing["syncTarget"]=(syncTarget.SelectedItem as MediaFolder)==null?"":((MediaFolder)syncTarget.SelectedItem).Id;existing["syncInterval"]=(int)syncInterval.Value;Preferences.Projects[CurrentId]=existing;Preferences.Save();}
         void UpdateSync(object state){
+            if(timer!=null)timer.Interval=Data.Bool(state,"checking")?250:1000;
             syncState=Data.Text(state,"state");string message=Data.Text(state,"message");syncMessage.Text=String.IsNullOrEmpty(message)?"未启动":message;
             bool running=syncState=="running";syncStart.Enabled=!running&&!busy;syncStop.Enabled=running&&!busy;syncSource.Enabled=!running;syncTarget.Enabled=!running;syncBrowse.Enabled=!running;syncInterval.Enabled=!running;syncNow.Enabled=!busy;
             if(running){SetSyncSources(SyncSources.Read(state,"sources","source"));syncInterval.Value=Math.Max(2,Math.Min(300,Data.Number(state,"interval",5)));string id=Data.Text(state,"targetId");for(int i=0;i<syncTarget.Items.Count;i++)if(((MediaFolder)syncTarget.Items[i]).Id==id)syncTarget.SelectedIndex=i;}
-            object[] rows=Data.Items(Data.Get(state,"rows"));string encoded=Data.Serialize(rows);if(encoded!=lastSyncRows){lastSyncRows=encoded;syncGrid.Rows.Clear();foreach(var row in rows)syncGrid.Rows.Add(Data.Text(row,"kind"),Data.Text(row,"path"),Data.Text(row,"target"),Data.Text(row,"status"));}
+            object[] rows=Data.Items(Data.Get(state,"rows"));string encoded=Data.Serialize(rows);if(encoded!=lastSyncRows){
+                bool append=rows.Length>=syncGrid.Rows.Count;
+                for(int index=0;append&&index<syncGrid.Rows.Count;index++)append=Convert.ToString(syncGrid.Rows[index].Tag)==Data.Serialize(rows[index]);
+                syncGrid.SuspendLayout();try{
+                    if(!append)syncGrid.Rows.Clear();
+                    var additions=new List<DataGridViewRow>();
+                    for(int index=syncGrid.Rows.Count;index<rows.Length;index++){var item=rows[index];var row=new DataGridViewRow{Height=syncGrid.RowTemplate.Height};row.CreateCells(syncGrid,Data.Text(item,"kind"),Data.Text(item,"path"),Data.Text(item,"target"),Data.Text(item,"status"));row.Tag=Data.Serialize(item);additions.Add(row);}
+                    if(additions.Count>0)syncGrid.Rows.AddRange(additions.ToArray());lastSyncRows=encoded;
+                }finally{syncGrid.ResumeLayout();}
+            }
         }
         void BuildJianying(){var layout=UI.Stack(Page("剪映"),72,48,0);layout.Controls.Add(new Label{Text="剪映",Dock=DockStyle.Fill,Font=new Font(Font.FontFamily,20,FontStyle.Bold)},0,0);layout.Controls.Add(UI.Label("尚未接入",600),0,1);}
         void BuildSettings(){
