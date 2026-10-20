@@ -10,7 +10,7 @@ options=parser.parse_args()
 root=Path(__file__).resolve().parents[1];build=root/'work/independent-build';build.mkdir(parents=True,exist_ok=True)
 out=options.output or root/'outputs/小鹿的妙妙工具箱_独立EXE_v6.1.6';out=out.resolve();out.mkdir(parents=True,exist_ok=True)
 if options.recording:
- if not options.output:out=root/'outputs/小鹿工具箱_v6.2.15_本地更新版';out.mkdir(parents=True,exist_ok=True)
+ if not options.output:out=root/'outputs/小鹿工具箱_v6.2.16_本地更新版';out.mkdir(parents=True,exist_ok=True)
  from prepare_recording_runtime import prepare
  recording_runtime=prepare()
  for name in ['ScreenRecorderLib.dll','ScreenRecorderLib-LICENSE.txt','recording-runtime.json']:shutil.copy2(recording_runtime/name,out/name)
@@ -31,7 +31,7 @@ cmd+=[str(p) for p in sorted((root/'src/desktop').glob('*.cs'))]
 
 if options.recording:cmd+=[str(p) for p in sorted((root/'src/connectors/recording').glob('*.cs'))]
 subprocess.run(cmd,check=True)
-(out/'使用说明.txt').write_text('''小鹿的妙妙工具箱 · 独立版 6.2.15 本地更新版
+(out/'使用说明.txt').write_text('''小鹿的妙妙工具箱 · 独立版 6.2.16 本地更新版
 
 直接运行 小鹿的妙妙工具箱.exe，界面不依赖达芬奇窗口，可在达芬奇未启动时打开。
 使用达芬奇功能时，请运行达芬奇 Studio，打开项目，并将外部脚本设为 Local / 本地。
@@ -59,7 +59,7 @@ subprocess.run(cmd,check=True)
 ''',encoding='utf-8-sig')
 if options.recording:
  with (out/'使用说明.txt').open('a',encoding='utf-8') as f:f.write("""
-轻量录屏 v6.2.15：整个显示器、指定窗口、屏幕区域（独立框选或全屏预览拖选）。
+轻量录屏 v6.2.16：整个显示器、指定窗口、屏幕区域（独立框选或全屏预览拖选）。
 输出分辨率：原始、720p、1080p、1440p、2160p，按短边保持比例，最长边不超过 4096。
 视频目标码率：4、8、12、20、30 Mbps；30 / 60 FPS；使用软件 H.264 编码。
 系统声音和麦克风各有下拉：不录制、默认设备、具体设备。麦克风默认关闭。
@@ -74,7 +74,9 @@ if options.recording:
 点球外圈、胶囊外圈或时间展开完整悬浮面板，不改变录制状态；按住即可拖动，移动超过约 4 像素即跟随，无需等待。
 右键可切换完整面板、暂停/继续、结束保存、调整 75%/100%/125%/150% 大小、隐藏、查看日志或退出。
 大小和球/面板偏好重启保留；隐藏主窗或悬浮控件后继续录制。
-默认录制时自动显示，可关闭自动模式或手动显示/隐藏；手动隐藏后本次录制不反复弹出。
+默认录制时自动显示，结束并保存后自动隐藏；关闭自动模式时，手动显示的悬浮控件保持开启。
+“开始录制时隐藏主窗口”默认关闭；开启后开始录制前隐藏工具箱，结束后恢复，设置重启保留。
+手动隐藏后本次录制不反复弹出；悬浮球不显示鼠标悬停提示条。
 录像保存后通知已开启且源目录匹配的自动同步任务尽快重查，未保存的录像继续等待；不会替你开启同步。
 录像名：2026-10-19 14-30.mp4；窗口录制加窗口名前缀，重名追加 (2)、(3)，不覆盖。
 """)

@@ -15,7 +15,7 @@ namespace Xiaolu.Desktop {
         readonly Func<Task> startRecording,stopRecording;readonly Action hidden;
         readonly Action<bool,int> preferences;readonly bool excludeCapture;
         readonly Timer animation=new Timer{Interval=15};readonly Stopwatch tween=new Stopwatch();
-        readonly ToolTip hint=new ToolTip();readonly RoundedTrayMenu menu=new RoundedTrayMenu();
+        readonly RoundedTrayMenu menu=new RoundedTrayMenu();
         readonly ToolStripMenuItem modeItem,pauseItem,stopItem,sizeItem;
         readonly float dpiScale;Palette palette;bool compact=true,active,preparing,invoking,pressed,moved,pressedAction;
         int percent=100;Point dragStart,windowStart;long pressedAt;
@@ -64,17 +64,16 @@ namespace Xiaolu.Desktop {
             menu.Items.Add("隐藏悬浮控件",null,(s,e)=>HideFloating());
             if(logs!=null)menu.Items.Add("查看日志",null,(s,e)=>logs());
             if(exit!=null){menu.Items.Add(new ToolStripSeparator());menu.Items.Add("退出工具箱",null,async(s,e)=>await exit()).Tag="exit";}
-            menu.Closed+=(s,e)=>{hint.Active=true;};
-            menu.Opening+=(s,e)=>{hint.Active=false;modeItem.Text=compact?"展开悬浮面板":"收起为悬浮球";pauseItem.Visible=stopItem.Visible=active;pauseItem.Enabled=PauseButton.Enabled;stopItem.Enabled=StopButton.Enabled;pauseItem.Text=recordingState==CaptureState.Paused?"继续录制":"暂停录制";sizeItem.Text="悬浮控件大小 · "+percent+"%";foreach(ToolStripItem item in sizes.Items)item.Text=Convert.ToInt32(item.Tag)+"%"+(Convert.ToInt32(item.Tag)==percent?"  ✓":"");StyleMenu(menu);};
+            menu.Opening+=(s,e)=>{modeItem.Text=compact?"展开悬浮面板":"收起为悬浮球";pauseItem.Visible=stopItem.Visible=active;pauseItem.Enabled=PauseButton.Enabled;stopItem.Enabled=StopButton.Enabled;pauseItem.Text=recordingState==CaptureState.Paused?"继续录制":"暂停录制";sizeItem.Text="悬浮控件大小 · "+percent+"%";foreach(ToolStripItem item in sizes.Items)item.Text=Convert.ToInt32(item.Tag)+"%"+(Convert.ToInt32(item.Tag)==percent?"  ✓":"");StyleMenu(menu);};
             animation.Tick+=(s,e)=>AnimateFrame();
             LayoutPanel();ResizePresentation(false);
             Location=new Point(Screen.PrimaryScreen.WorkingArea.Right-Width-24,Screen.PrimaryScreen.WorkingArea.Top+24);
-            UpdateHint();
+            UpdateAccessibility();
         }
         internal void SetPresentation(bool ball){if(compact==ball)return;compact=ball;ResizePresentation(true);Changed();}
         internal void SetSizePercent(int value){value=Math.Max(75,Math.Min(150,value/25*25));if(percent==value)return;percent=value;LayoutPanel();ResizePresentation(true);Changed();}
         internal void RestorePreferences(bool ball,int size){compact=ball;percent=Math.Max(75,Math.Min(150,size/25*25));LayoutPanel();ResizePresentation(false);}
-        void Changed(){UpdateHint();if(preferences!=null)preferences(compact,percent);}
+        void Changed(){UpdateAccessibility();if(preferences!=null)preferences(compact,percent);}
         int S(int value){return Math.Max(1,(int)Math.Round(value*percent/100.0*dpiScale));}
         void Place(Control control,int x,int y,int w,int h){control.Bounds=new Rectangle(S(x),S(y),S(w),S(h));}
         void LayoutPanel(){
@@ -135,9 +134,9 @@ namespace Xiaolu.Desktop {
             timeText=((int)elapsed.TotalHours).ToString("D2")+elapsed.ToString(@"\:mm\:ss");clock.Text=timeText;
             state.Text=preparing||value==CaptureState.Starting?"准备中":value==CaptureState.Recording?"● 录制中":value==CaptureState.Paused?"已暂停":value==CaptureState.Stopping?"保存中":value==CaptureState.Failed?"录制失败":"就绪";
             StartButton.Enabled=start;PauseButton.Enabled=pause;StopButton.Enabled=stop;PauseButton.Text=value==CaptureState.Paused?"继续":"暂停";
-            if(wasActive!=active)ResizePresentation(true);UpdateHint();Invalidate();
+            if(wasActive!=active)ResizePresentation(true);UpdateAccessibility();Invalidate();
         }
-        void UpdateHint(){string text=compact?(active?state.Text+" "+timeText+"；点内侧按钮结束并保存，点外圈或时间展开面板":"点中心 Logo 开始录制，点外圈展开面板"):"录屏悬浮面板";hint.SetToolTip(this,text+"；按住拖动，右键更多操作");AccessibleName=text;}
+        void UpdateAccessibility(){string text=compact?(active?state.Text+" "+timeText+"；点内侧按钮结束并保存，点外圈或时间展开面板":"点中心 Logo 开始录制，点外圈展开面板"):"录屏悬浮面板";AccessibleName=text;}
         protected override void OnHandleCreated(EventArgs e){base.OnHandleCreated(e);if(excludeCapture)SetWindowDisplayAffinity(Handle,0x11);}
         protected override void OnResize(EventArgs e){base.OnResize(e);if(Width<24||Height<24)return;int radius=compact?Height/2:Math.Min(Height/2,16);using(var shape=RoundedTrayMenu.Shape(ClientRectangle,radius)){var old=Region;Region=new Region(shape);if(old!=null)old.Dispose();}}
         protected override void OnPaint(PaintEventArgs e){
@@ -158,7 +157,7 @@ namespace Xiaolu.Desktop {
             }
         }
         protected override void OnFormClosing(FormClosingEventArgs e){if(e.CloseReason==CloseReason.UserClosing){e.Cancel=true;HideFloating();}base.OnFormClosing(e);}
-        protected override void Dispose(bool disposing){if(disposing){if(logoDisplay!=null)logoDisplay.Dispose();logo.Dispose();animation.Dispose();hint.Dispose();menu.Dispose();foreach(Control control in Controls)if(control.Font!=Font)control.Font.Dispose();}base.Dispose(disposing);}
+        protected override void Dispose(bool disposing){if(disposing){if(logoDisplay!=null)logoDisplay.Dispose();logo.Dispose();animation.Dispose();menu.Dispose();foreach(Control control in Controls)if(control.Font!=Font)control.Font.Dispose();}base.Dispose(disposing);}
     }
     internal sealed class FloatingMenuRenderer:ToolStripProfessionalRenderer {
         readonly Palette palette;internal FloatingMenuRenderer(Palette value){palette=value;RoundedEdges=false;}
