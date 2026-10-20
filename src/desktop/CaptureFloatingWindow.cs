@@ -11,7 +11,7 @@ namespace Xiaolu.Desktop {
     // One recorder, three presentations. Changing shape never starts a second recorder.
     internal sealed class CaptureFloatingWindow:Form {
         internal readonly SoftButton StartButton,PauseButton,StopButton;
-        readonly Label clock,state;readonly SoftButton main,collapse,close;
+        readonly Bitmap logo;Bitmap logoDisplay;readonly Label clock,state;readonly SoftButton main,collapse,close;
         readonly Func<Task> startRecording,stopRecording;readonly Action hidden;
         readonly Action<bool,int> preferences;readonly bool excludeCapture;
         readonly Timer animation=new Timer{Interval=15};readonly Stopwatch tween=new Stopwatch();
@@ -26,7 +26,7 @@ namespace Xiaolu.Desktop {
         internal bool Animating {get{return animation.Enabled;}}
         internal bool Capsule {get{return compact&&active;}}
         bool StopGlyph {get{return active&&recordingState!=CaptureState.Starting&&recordingState!=CaptureState.Stopping&&!preparing;}}
-        internal Rectangle CompactActionBounds {get{int diameter=S(StopGlyph?18:24);return new Rectangle(S(30)-diameter/2,(Height-diameter)/2,diameter,diameter);}}
+        internal Rectangle CompactActionBounds {get{int diameter=S(StopGlyph?18:36);return new Rectangle(S(30)-diameter/2,(Height-diameter)/2,diameter,diameter);}}
         internal bool HitCompactAction(Point point){
             var bounds=CompactActionBounds;if(!bounds.Contains(point))return false;if(StopGlyph)return true;
             double x=(point.X-bounds.Left-bounds.Width/2.0)/(bounds.Width/2.0),y=(point.Y-bounds.Top-bounds.Height/2.0)/(bounds.Height/2.0);return x*x+y*y<=1;
@@ -35,6 +35,9 @@ namespace Xiaolu.Desktop {
         protected override bool ShowWithoutActivation{get{return true;}}
         protected override CreateParams CreateParams{get{var value=base.CreateParams;value.ExStyle|=0x80;return value;}}
         internal CaptureFloatingWindow(Icon icon,Func<Task> start,Action pause,Func<Task> stop,Action restore,Action hide,bool exclude=true,Action<bool,int> changed=null,Action logs=null,Func<Task> exit=null){
+            using(var source=typeof(CaptureFloatingWindow).Assembly.GetManifestResourceStream("Payload.toolbox-logo.png")){
+                if(source==null)logo=icon.ToBitmap();else using(var image=Image.FromStream(source))logo=new Bitmap(image);
+            }
             Text="小鹿录屏悬浮窗";Icon=icon;hidden=hide;excludeCapture=exclude;preferences=changed;startRecording=start;stopRecording=stop;
             FormBorderStyle=FormBorderStyle.None;ShowInTaskbar=false;TopMost=true;StartPosition=FormStartPosition.Manual;
             using(var graphics=CreateGraphics())dpiScale=graphics.DpiX/96f;
@@ -78,6 +81,11 @@ namespace Xiaolu.Desktop {
             Place(state,12,8,78,34);Place(clock,90,8,136,34);Place(main,236,8,52,32);Place(collapse,294,8,54,32);Place(close,354,8,34,32);
             Place(StartButton,12,56,116,38);Place(PauseButton,140,56,116,38);Place(StopButton,268,56,120,38);
             foreach(Control control in Controls){var old=control.Font;control.Font=new Font(Font.FontFamily,(control==clock?17:10)*percent/100f,control==clock?FontStyle.Bold:FontStyle.Regular);if(old!=Font)old.Dispose();}
+            var scaled=new Bitmap(S(36),S(36));using(var graphics=Graphics.FromImage(scaled)){
+                graphics.InterpolationMode=System.Drawing.Drawing2D.InterpolationMode.HighQualityBicubic;graphics.PixelOffsetMode=System.Drawing.Drawing2D.PixelOffsetMode.HighQuality;
+                graphics.DrawImage(logo,new Rectangle(0,0,scaled.Width,scaled.Height));
+            }
+            if(logoDisplay!=null)logoDisplay.Dispose();logoDisplay=scaled;
         }
         void ResizePresentation(bool animate){
             Size wanted=compact?new Size(S(active?196:60),S(60)):new Size(S(400),S(108));
@@ -129,7 +137,7 @@ namespace Xiaolu.Desktop {
             StartButton.Enabled=start;PauseButton.Enabled=pause;StopButton.Enabled=stop;PauseButton.Text=value==CaptureState.Paused?"继续":"暂停";
             if(wasActive!=active)ResizePresentation(true);UpdateHint();Invalidate();
         }
-        void UpdateHint(){string text=compact?(active?state.Text+" "+timeText+"；点内侧按钮结束并保存，点外圈或时间展开面板":"点中心圆点开始录制，点外圈展开面板"):"录屏悬浮面板";hint.SetToolTip(this,text+"；按住拖动，右键更多操作");AccessibleName=text;}
+        void UpdateHint(){string text=compact?(active?state.Text+" "+timeText+"；点内侧按钮结束并保存，点外圈或时间展开面板":"点中心 Logo 开始录制，点外圈展开面板"):"录屏悬浮面板";hint.SetToolTip(this,text+"；按住拖动，右键更多操作");AccessibleName=text;}
         protected override void OnHandleCreated(EventArgs e){base.OnHandleCreated(e);if(excludeCapture)SetWindowDisplayAffinity(Handle,0x11);}
         protected override void OnResize(EventArgs e){base.OnResize(e);if(Width<24||Height<24)return;int radius=compact?Height/2:Math.Min(Height/2,16);using(var shape=RoundedTrayMenu.Shape(ClientRectangle,radius)){var old=Region;Region=new Region(shape);if(old!=null)old.Dispose();}}
         protected override void OnPaint(PaintEventArgs e){
@@ -138,9 +146,11 @@ namespace Xiaolu.Desktop {
             using(var shape=RoundedTrayMenu.Shape(new Rectangle(0,0,Width-1,Height-1),radius))using(var pen=new Pen(p.Line))e.Graphics.DrawPath(pen,shape);
             if(!compact)return;
             var action=CompactActionBounds;
-            using(var brush=new SolidBrush(recordingState==CaptureState.Paused?p.Muted:p.Accent)){
-                if(StopGlyph)e.Graphics.FillRectangle(brush,action);
-                else e.Graphics.FillEllipse(brush,action);
+            if(StopGlyph){using(var brush=new SolidBrush(recordingState==CaptureState.Paused?p.Muted:p.Accent))e.Graphics.FillRectangle(brush,action);}
+            else{
+                using(var brush=new TextureBrush(logoDisplay,System.Drawing.Drawing2D.WrapMode.Clamp)){
+                    brush.TranslateTransform(action.Left,action.Top);e.Graphics.FillEllipse(brush,action);
+                }
             }
             if(active&&Width>S(110))using(var font=new Font(Font.FontFamily,12*percent/100f,FontStyle.Bold)){
                 string text=preparing||recordingState==CaptureState.Starting?"准备中…":recordingState==CaptureState.Stopping?"保存中…":timeText;
@@ -148,7 +158,7 @@ namespace Xiaolu.Desktop {
             }
         }
         protected override void OnFormClosing(FormClosingEventArgs e){if(e.CloseReason==CloseReason.UserClosing){e.Cancel=true;HideFloating();}base.OnFormClosing(e);}
-        protected override void Dispose(bool disposing){if(disposing){animation.Dispose();hint.Dispose();menu.Dispose();foreach(Control control in Controls)if(control.Font!=Font)control.Font.Dispose();}base.Dispose(disposing);}
+        protected override void Dispose(bool disposing){if(disposing){if(logoDisplay!=null)logoDisplay.Dispose();logo.Dispose();animation.Dispose();hint.Dispose();menu.Dispose();foreach(Control control in Controls)if(control.Font!=Font)control.Font.Dispose();}base.Dispose(disposing);}
     }
     internal sealed class FloatingMenuRenderer:ToolStripProfessionalRenderer {
         readonly Palette palette;internal FloatingMenuRenderer(Palette value){palette=value;RoundedEdges=false;}
