@@ -28,7 +28,7 @@ namespace Xiaolu.Desktop {
         bool StopGlyph {get{return active&&recordingState!=CaptureState.Starting&&recordingState!=CaptureState.Stopping&&!preparing;}}
         internal Rectangle CompactActionBounds {get{int diameter=S(StopGlyph?18:36);return new Rectangle(S(30)-diameter/2,(Height-diameter)/2,diameter,diameter);}}
         internal bool HitCompactAction(Point point){
-            var bounds=CompactActionBounds;if(!bounds.Contains(point))return false;if(StopGlyph)return true;
+            var bounds=CompactActionBounds;if(StopGlyph){bounds.Inflate(S(13),S(13));return bounds.Contains(point);}if(!bounds.Contains(point))return false;
             double x=(point.X-bounds.Left-bounds.Width/2.0)/(bounds.Width/2.0),y=(point.Y-bounds.Top-bounds.Height/2.0)/(bounds.Height/2.0);return x*x+y*y<=1;
         }
         [DllImport("user32.dll")]static extern bool SetWindowDisplayAffinity(IntPtr window,uint affinity);
@@ -121,7 +121,7 @@ namespace Xiaolu.Desktop {
             bool tap=!moved&&(Stopwatch.GetTimestamp()-pressedAt)*1000.0/Stopwatch.Frequency<300;
             bool releaseAction=HitCompactAction(PointToClient(surface.PointToScreen(e.Location)));
             pressed=false;surface.Capture=false;Cursor=Cursors.Hand;KeepOnScreen();
-            if(tap&&compact&&!animation.Enabled&&pressedAction==releaseAction){if(releaseAction)await ActivateCompact();else SetPresentation(false);}
+            if(tap&&compact&&!animation.Enabled&&pressedAction==releaseAction){if(releaseAction)await ActivateCompact();else if(!active)SetPresentation(false);}
         }
         void HideFloating(){menu.Close();Hide();if(hidden!=null)hidden();}
         internal void ShowFloating(){KeepOnScreen();Show();}

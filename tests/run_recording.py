@@ -4,6 +4,7 @@ Optional media decoding: install PyAV in the test Python, then pass --decode.
 """
 import argparse
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -14,7 +15,10 @@ parser = argparse.ArgumentParser()
 parser.add_argument('--exe', type=Path, help='Use an existing recording trial')
 parser.add_argument('--decode', action='store_true', help='Decode every generated MP4 with PyAV')
 parser.add_argument('--report-variable-fps', action='store_true', help='Report software encoder frame-rate variation while retaining all other decode checks')
+parser.add_argument('--long-seconds', type=int, default=0, help='Extend the final 60 FPS/system-audio recording (0 or 10..3600 seconds)')
 args = parser.parse_args()
+if args.long_seconds and not 10 <= args.long_seconds <= 3600:
+    parser.error('--long-seconds must be 0 or 10..3600')
 output = root / 'work' / ('recording-test-' + datetime.now().strftime('%Y%m%d-%H%M%S-%f'))
 output.mkdir(parents=True)
 if args.exe:
@@ -24,9 +28,12 @@ else:
     subprocess.run([sys.executable, str(root / 'build/build_desktop.py'), '--recording',
                     '--no-zip', '--output', str(package)], check=True)
     exe = package / '小鹿的妙妙工具箱.exe'
-process = subprocess.Popen([str(exe), '--recording-self-test', str(output)])
+env=os.environ.copy()
+env['XIAOLU_RECORDING_LONG_SECONDS']=str(args.long_seconds)
+env.setdefault('XIAOLU_OBS_ROOT',str(output/'obs-runtime'))
+process = subprocess.Popen([str(exe), '--recording-self-test', str(output)],env=env)
 try:
-    code = process.wait(timeout=100)
+    code = process.wait(timeout=130+args.long_seconds)
 except subprocess.TimeoutExpired:
     process.terminate()
     raise SystemExit('录屏测试超时，检查本地输出：' + str(output))
@@ -43,6 +50,9 @@ if args.decode:
             video = container.streams.video[0]
             count = sum(1 for _ in container.decode(video=0))
             duration = container.duration / av.time_base
+            if kind == 'exit' and args.long_seconds:
+                assert duration >= args.long_seconds-1, 'long recording duration'
+                assert abs(float(video.average_rate)-60)<0.5, 'long recording FPS'
             assert count > 0 and duration > 0, kind
             if kind in ['audio', 'static']:
                 assert (video.width, video.height) == (640, 360), kind

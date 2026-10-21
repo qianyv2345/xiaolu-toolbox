@@ -1,7 +1,7 @@
 from pathlib import Path
 import argparse,shutil,subprocess,zipfile
 parser=argparse.ArgumentParser()
-parser.add_argument('--recording',action='store_true',help='Build a separate screen recording trial with ScreenRecorderLib')
+parser.add_argument('--recording',action='store_true',help='Build with the private portable OBS recording backend')
 parser.add_argument('--no-zip',action='store_true',help='Skip ZIP creation during local iteration')
 parser.add_argument('--output',type=Path,help='Build into a separate directory without replacing a running EXE')
 parser.add_argument('--without-recording',dest='recording',action='store_false',help='Build without recording for regression checks')
@@ -10,28 +10,26 @@ options=parser.parse_args()
 root=Path(__file__).resolve().parents[1];build=root/'work/independent-build';build.mkdir(parents=True,exist_ok=True)
 out=options.output or root/'outputs/小鹿的妙妙工具箱_独立EXE_v6.1.6';out=out.resolve();out.mkdir(parents=True,exist_ok=True)
 if options.recording:
- if not options.output:out=root/'outputs/小鹿工具箱_v6.2.16_本地更新版';out.mkdir(parents=True,exist_ok=True)
- from prepare_recording_runtime import prepare
- recording_runtime=prepare()
- for name in ['ScreenRecorderLib.dll','ScreenRecorderLib-LICENSE.txt','recording-runtime.json']:shutil.copy2(recording_runtime/name,out/name)
+ if not options.output:out=root/'outputs/小鹿的妙妙工具箱_独立EXE_v6.2.21_OBS试用版';out.mkdir(parents=True,exist_ok=True)
+ from prepare_obs_runtime import prepare
+ obs_payload=prepare(root)
 assets={name:root/'src/connectors/resolve'/name for name in ['bootstrap.lua','bridge.lua','core.lua','json.lua']}
 assets['toolbox-logo.png']=root/'assets/toolbox-logo.png'
 assets['BatchMediaCopy.ps1']=root/'src/connectors/resolve/BatchMediaCopy.ps1';assets['toolbox-icon.ico']=root/'assets/toolbox-icon.ico'
 compiler=r'C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe'
-cmd=[compiler,'/nologo','/target:winexe','/platform:x64','/optimize+','/reference:System.Windows.Forms.dll','/reference:System.Drawing.dll','/reference:System.Web.Extensions.dll',f'/out:{out/"小鹿的妙妙工具箱.exe"}',f'/win32icon:{assets["toolbox-icon.ico"]}']
+cmd=[compiler,'/nologo','/target:winexe','/platform:x64','/optimize+','/reference:System.Windows.Forms.dll','/reference:System.Drawing.dll','/reference:System.Web.Extensions.dll','/reference:System.Management.dll','/reference:System.IO.Compression.dll','/reference:System.IO.Compression.FileSystem.dll',f'/out:{out/"小鹿的妙妙工具箱.exe"}',f'/win32icon:{assets["toolbox-icon.ico"]}']
 cmd+=[f'/resource:{path},Payload.{name}' for name,path in assets.items()]
 cmd += [f'/win32manifest:{root/"src/desktop/app.manifest"}']
 if options.recording:
- worker_cmd=[compiler,'/nologo','/target:exe','/platform:x64','/optimize+','/define:RECORDING_WORKER','/reference:System.Drawing.dll','/reference:System.Web.Extensions.dll',f'/reference:{out/"ScreenRecorderLib.dll"}',f'/out:{out/"小鹿录屏后台.exe"}']
- worker_cmd+=[str(root/'src/connectors/recording'/name) for name in ['RecordingModels.cs','RecordingOptions.cs','RecordingWorker.cs']]
- worker_cmd += [f'/win32manifest:{root/"src/desktop/app.manifest"}']
- subprocess.run(worker_cmd,check=True)
+ cmd.append(f'/resource:{obs_payload},Payload.obs.zip')
  cmd+=['/define:RECORDING']
 cmd+=[str(p) for p in sorted((root/'src/desktop').glob('*.cs'))]
 
-if options.recording:cmd+=[str(p) for p in sorted((root/'src/connectors/recording').glob('*.cs'))]
+if options.recording:
+ cmd+=[str(p) for p in sorted((root/'src/connectors/recording').glob('*.cs'))]
+ cmd+=[str(p) for p in sorted((root/'src/connectors/obs').glob('*.cs'))]
 subprocess.run(cmd,check=True)
-(out/'使用说明.txt').write_text('''小鹿的妙妙工具箱 · 独立版 6.2.16 本地更新版
+(out/'使用说明.txt').write_text('''小鹿的妙妙工具箱 · 独立版 6.2.21 OBS 试用版
 
 直接运行 小鹿的妙妙工具箱.exe，界面不依赖达芬奇窗口，可在达芬奇未启动时打开。
 使用达芬奇功能时，请运行达芬奇 Studio，打开项目，并将外部脚本设为 Local / 本地。
@@ -47,8 +45,6 @@ subprocess.run(cmd,check=True)
 所有表格外框、表头上角及下拉框展开列表也统一圆角。
 七套主题、目录记忆、配置保存、运行日志自动清理。
 剪映为占位入口；本试验包不包含剪映开发改动。
-自动化运行前请选择与剪映一致的快捷键方案，关闭遮挡弹窗。运行时占用鼠标键盘，Esc 或“停止”中止。
-字幕功能由剪映执行，可能需要登录及相应权益；工具箱界面 OCR 离线运行，不使用 GPT。
 现有达芬奇插件保持 v5.7，不受独立版影响。
 
 配置：文档\\小鹿的妙妙工具箱\\设置.json
@@ -58,20 +54,36 @@ subprocess.run(cmd,check=True)
 导出报告与同步记录不自动清理。
 ''',encoding='utf-8-sig')
 if options.recording:
+ shutil.copy2(root/'build/configure_recording_firewall.ps1',out/'configure_recording_firewall.ps1')
+ (out/'关闭录屏防火墙提示.cmd').write_text('@echo off\r\npowershell.exe -NoProfile -ExecutionPolicy Bypass -File "%~dp0configure_recording_firewall.ps1"\r\nif errorlevel 1 (echo Firewall setup failed or was cancelled. & pause & exit /b 1)\r\necho Done. External inbound access is blocked; local recording still works.\r\npause\r\n',encoding='ascii')
  with (out/'使用说明.txt').open('a',encoding='utf-8') as f:f.write("""
-轻量录屏 v6.2.16：整个显示器、指定窗口、屏幕区域（独立框选或全屏预览拖选）。
-输出分辨率：原始、720p、1080p、1440p、2160p，按短边保持比例，最长边不超过 4096。
-视频目标码率：4、8、12、20、30 Mbps；30 / 60 FPS；使用软件 H.264 编码。
+v6.2.21：停止方块点击范围扩大；录制胶囊点击时间不再展开，右键可展开面板。
+启动工具箱自动预热 OBS，空闲后台掉线自动重新准备，主窗隐藏且悬浮窗显示时同样有效；录屏页可手动“唤醒 OBS”。录制中后台掉线会明确失败，恢复后台后可重新开始，不自动把中断录像当作成片。
+空闲退出移除隐藏 OBS 的五秒等待；正在录制时退出仍需先完成保存。
+NVENC 速度优先为 P3 单次编码；编码过载时工具箱显示提示、预览降至 5 FPS，成片参数不自动降低。
+OBS 录屏 v6.2.21：整个显示器、指定窗口、屏幕区域（独立框选或全屏预览拖选）。
+输出分辨率：原始、720p、1080p、1440p、2160p / 4K、4320p / 8K，按短边保持比例，最长边不超过 8192。
+视频目标码率：4–200 Mbps；24 / 25 / 30 / 50 / 60 / 120 FPS。
+“编码设置”：自动、GPU（NVIDIA NVENC）或 CPU（x264）；CBR 或恒定质量（CQP / CRF）、质量值、编码速度预设、关键帧间隔，H.264 或 GPU HEVC。
+自动模式可回退 CPU，明确选择 GPU 时失败会报错。当前仅接入 NVIDIA GPU；CPU 可在其他显卡机器上使用。
+8K GPU 输出需要选择 HEVC。最高分辨率、帧率和码率不能视为任意组合的性能承诺；8K 和编码器切换可能重新准备后台。
 系统声音和麦克风各有下拉：不录制、默认设备、具体设备。麦克风默认关闭。
 录制中预览来自录屏后台；待机预览是当前桌面，窗口待机预览显示桌面上的对应区域。
 默认 Ctrl+Shift+F9 开始/停止，Ctrl+Shift+F10 暂停/继续；可在“快捷键设置”中修改、关闭或恢复默认。冲突时保留原设置。
 关闭窗口继续录制；从托盘退出时先停止并完成 MP4 保存。
-保留同目录的小鹿录屏后台.exe、ScreenRecorderLib.dll、第三方许可证和运行库清单。
+OBS 32.2.2 便携组件已内嵌，首次准备需要解压；预热后复用后台。保存结束释放采集和声音源，保留 OBS 进程等待下次录制。
+OBS 使用工具箱专用配置，不读取修改你自己安装的 OBS；从托盘退出或工具箱异常结束时，结束其私有后台。
+OBS 使用固定的用户数据目录 obs-recording，升级 EXE 不更换后台路径。工具箱端口探测仅在本机回环接口监听。
+OBS 防火墙提示可点取消，本机录制无需外部网络入站。永久取消此提示：运行同目录“关闭录屏防火墙提示.cmd”，确认一次 Windows 管理员提示；仅阻止工具箱私有 OBS 的外部入站访问，不关闭防火墙，不影响个人 OBS。
+画面预览目标为 10 FPS，按预览窗实际显示尺寸生成无损 PNG（最高 1920 像素宽，不超过录制尺寸），不改变成片分辨率或录制帧率；隐藏主窗、切换页面、最小化或关闭预览时停止刷新。
+使用混合 MP4，停止后等待 OBS 保存完成通知，再复制到指定目录并通知已开启的同步任务。
+异常时保留可恢复录像目录并写入日志；不会将未完成录像报告为成片。
 需要 Windows 10/11、.NET Framework 4.8、x64 VC++ 运行库和 Windows Media Foundation。
-本试验包不需要启动 OBS。真实麦克风录入、长录制与所有机器的 60 帧稳定性尚未确认。
+无需手动启动 OBS。真实麦克风和其他机器的稳定性仍需验证，不保证永不卡住。
+日常录屏日志记录 OBS 请求耗时、编码器、每五秒资源占用和丢帧统计、停止确认及复制耗时。
 显示预览可在录制中关闭/开启，关闭不影响录制。
 录屏悬浮球：点中心圆形工具箱 Logo 开始并动画展开计时胶囊，点胶囊内方形按钮结束保存收回球。
-点球外圈、胶囊外圈或时间展开完整悬浮面板，不改变录制状态；按住即可拖动，移动超过约 4 像素即跟随，无需等待。
+点待机球外圈展开完整悬浮面板；录制胶囊的时间和外圈点击不展开，使用右键菜单展开面板；按住即可拖动，移动超过约 4 像素即跟随，无需等待。
 右键可切换完整面板、暂停/继续、结束保存、调整 75%/100%/125%/150% 大小、隐藏、查看日志或退出。
 大小和球/面板偏好重启保留；隐藏主窗或悬浮控件后继续录制。
 默认录制时自动显示，结束并保存后自动隐藏；关闭自动模式时，手动显示的悬浮控件保持开启。
@@ -80,6 +92,10 @@ if options.recording:
 录像保存后通知已开启且源目录匹配的自动同步任务尽快重查，未保存的录像继续等待；不会替你开启同步。
 录像名：2026-10-19 14-30.mp4；窗口录制加窗口名前缀，重名追加 (2)、(3)，不覆盖。
 """)
+ with zipfile.ZipFile(obs_payload) as archive:
+  (out/'OBS-LICENSE.txt').write_bytes(archive.read('data/obs-studio/license/gplv2.txt'))
+ (out/'obs-runtime.json').write_text(__import__('json').dumps({'name':'OBS Studio','version':'32.2.2','payload_sha256':__import__('hashlib').sha256(obs_payload.read_bytes()).hexdigest(),'upstream':'https://github.com/obsproject/obs-studio/releases/tag/32.2.2','source':'https://github.com/obsproject/obs-studio/tree/32.2.2','private_config':True,'format':'hybrid_mp4'},indent=2),encoding='utf-8')
+ (out/'第三方组件与源码.txt').write_text('OBS Studio 32.2.2，采用 GPL-2.0-or-later，许可证见 OBS-LICENSE.txt。\n组件基于官方便携版，移除浏览器模块及调试符号，未修改 OBS 源码。\n官方原包及上游源码：https://github.com/obsproject/obs-studio/releases/tag/32.2.2\n完整源码及依赖构建说明：https://github.com/obsproject/obs-studio/tree/32.2.2\nOBS 各第三方依赖保留原有许可证；上述许可不替本工具箱仓库选择整体授权。\n',encoding='utf-8-sig')
 if not options.no_zip:
  with zipfile.ZipFile(str(out)+'.zip','w',zipfile.ZIP_DEFLATED) as z:
   for p in out.rglob('*'):

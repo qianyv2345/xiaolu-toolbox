@@ -16,7 +16,7 @@ namespace Xiaolu.Recording {
             Directory.CreateDirectory(folder);string title=WindowTitle(windowTitle);string stem=(title==""?"":title+" ")+time.ToString("yyyy-MM-dd HH-mm",System.Globalization.CultureInfo.InvariantCulture);
             for(int index=1;index<100000;index++){
                 string path=System.IO.Path.Combine(folder,stem+(index==1?"":" ("+index+")")+".mp4"),lockFile=path+".recording";
-                if(File.Exists(path))continue;FileStream handle;
+                if(File.Exists(path)||File.Exists(path+".saving"))continue;FileStream handle;
                 try{handle=new FileStream(lockFile,FileMode.CreateNew,FileAccess.Write,FileShare.None);}
                 catch(IOException){if(File.Exists(path)||File.Exists(lockFile))continue;throw;}
                 var selected=new RecordingName(path,lockFile,handle);if(!File.Exists(path))return selected;selected.Dispose();

@@ -24,6 +24,7 @@ namespace Xiaolu.Desktop {
         }
         async Task RefreshCaptureAudio(){
             if(capturePreparing||(capture!=null&&capture.Active))return;
+            if(testMode&&String.IsNullOrEmpty(Environment.GetEnvironmentVariable("XIAOLU_RECORDING_DIAGNOSTICS")))return;
             bool system=captureSystem.SelectedIndex>0,mic=captureMic.SelectedIndex>0;
             string output=CaptureDeviceId(captureSystem,captureOutputs),input=CaptureDeviceId(captureMic,captureMics);
             try{
@@ -32,14 +33,7 @@ namespace Xiaolu.Desktop {
                     if(Data.Get(saved,"systemEnabled")!=null)system=Data.Bool(saved,"systemEnabled");if(Data.Get(saved,"micEnabled")!=null)mic=Data.Bool(saved,"micEnabled");
                     output=Data.Text(saved,"outputDevice");input=Data.Text(saved,"inputDevice");
                 }
-                var data=await Task.Run(()=>{
-                    var info=new ProcessStartInfo(Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"小鹿录屏后台.exe"),"--devices"){UseShellExecute=false,CreateNoWindow=true,RedirectStandardOutput=true,RedirectStandardError=true,StandardOutputEncoding=System.Text.Encoding.UTF8};
-                    using(var process=Process.Start(info)){
-                        var result=process.StandardOutput.ReadToEndAsync();var errors=process.StandardError.ReadToEndAsync();
-                        if(!process.WaitForExit(8000)){process.Kill();throw new InvalidOperationException("声音设备检测超时，可稍后重试。");}
-                        string text=result.GetAwaiter().GetResult();if(process.ExitCode!=0)throw new InvalidOperationException("声音设备检测失败，请检查运行库。");return Data.Parse(text.Trim());
-                    }
-                });
+                EnsureCapture();await capture.PrepareEncoderAsync(captureEncoding);var data=await capture.DevicesAsync();
                 if(IsDisposed||capturePreviewDisposed||(capture!=null&&capture.Active))return;
                 captureOutputs=Data.Items(Data.Get(data,"outputs"));captureMics=Data.Items(Data.Get(data,"inputs"));
                 captureFilling=true;FillCaptureDevices(captureSystem,captureOutputs,output,system,"默认播放设备");FillCaptureDevices(captureMic,captureMics,input,mic,"默认麦克风");captureFilling=false;
@@ -60,6 +54,10 @@ namespace Xiaolu.Desktop {
             foreach(var screen in Screen.AllScreens)if(screen.DeviceName==target.Display){var bounds=screen.Bounds;if(captureMode.SelectedIndex==2&&!captureCrop.IsEmpty)return new Rectangle(bounds.X+captureCrop.X,bounds.Y+captureCrop.Y,captureCrop.Width,captureCrop.Height);return bounds;}
             return Rectangle.Empty;
         }
+        int CapturePreviewWidth(int width,int height){
+            if(width<1||height<1)return 1280;
+            return Math.Max(16,Math.Min(width,Math.Min(1920,Math.Min(capturePreview.ClientSize.Width,(int)((long)capturePreview.ClientSize.Height*width/height)))));
+        }
         void InitializeCapturePreview(){
             capturePreview.MouseDown+=(s,e)=>{
                 if(e.Button!=MouseButtons.Left||capturePreparing||(capture!=null&&capture.Active)||captureMode.SelectedIndex!=0||captureImageVersion!=capturePreviewVersion||capturePreview.Image==null)return;
@@ -72,19 +70,19 @@ namespace Xiaolu.Desktop {
         async void RefreshCapturePreview(){
             if(!capturePreviewToggle.Checked||capturePreviewDisposed||IsDisposed||capturePreviewBusy||capturePreparing||captureDragging||!Visible||WindowState==FormWindowState.Minimized||!pages["录屏"].Visible||(capture!=null&&capture.Active))return;
             Rectangle bounds=CaptureTargetBounds();if(bounds.Width<16||bounds.Height<16||bounds.Width>16384||bounds.Height>16384)return;
-            int version=capturePreviewVersion;capturePreviewBusy=true;Bitmap image=null;
+            int version=capturePreviewVersion,previewWidth=CapturePreviewWidth(bounds.Width,bounds.Height);capturePreviewBusy=true;Bitmap image=null;
             try{
                 image=await Task.Run(()=>{
                     using(var full=new Bitmap(bounds.Width,bounds.Height)){
                         using(var graphics=Graphics.FromImage(full))graphics.CopyFromScreen(bounds.Location,Point.Empty,bounds.Size,CopyPixelOperation.SourceCopy);
-                        int width=Math.Min(720,bounds.Width),height=Math.Max(2,(int)((double)bounds.Height*width/bounds.Width));
+                        int width=previewWidth,height=Math.Max(2,(int)((double)bounds.Height*width/bounds.Width));
                         var thumbnail=new Bitmap(width,height);using(var graphics=Graphics.FromImage(thumbnail)){graphics.InterpolationMode=InterpolationMode.HighQualityBilinear;graphics.DrawImage(full,new Rectangle(0,0,width,height));}return thumbnail;
                     }
                 });
                 if(version!=capturePreviewVersion||capturePreviewDisposed||IsDisposed||(capture!=null&&capture.Active)){image.Dispose();image=null;return;}
                 captureImageSource=bounds;captureImageVersion=version;var old=capturePreview.Image;capturePreview.Image=image;image=null;if(old!=null)old.Dispose();
                 var size=CaptureGeometry.OutputSize(bounds.Width,bounds.Height,captureResolution.SelectedIndex);
-                capturePreviewHint.Text="预览 · 输出 "+size.Width+"×"+size.Height+"　目标 "+captureBitrate.Text+(captureMode.SelectedIndex==1?"　窗口待机预览显示桌面上的对应区域。":"　全屏画面可拖动框选。");
+                capturePreviewHint.Text="预览 · 输出 "+size.Width+"×"+size.Height+"　"+CaptureQualityText()+(captureMode.SelectedIndex==1?"　窗口待机预览显示桌面上的对应区域。":"　全屏画面可拖动框选。");
             }catch{if(image!=null)image.Dispose();}
             finally{capturePreviewBusy=false;}
         }
@@ -92,7 +90,7 @@ namespace Xiaolu.Desktop {
             if(!capturePreviewToggle.Checked||capturePreviewDisposed||IsDisposed)return;
             try{using(var memory=new MemoryStream(bytes))using(var decoded=Image.FromStream(memory)){
                 var image=new Bitmap(decoded);var old=capturePreview.Image;capturePreview.Image=image;if(old!=null)old.Dispose();
-                capturePreviewHint.Text="录制画面预览 · "+capture.OutputWidth+"×"+capture.OutputHeight+"　目标 "+captureBitrate.Text;
+                capturePreviewHint.Text="录制画面预览 · "+capture.OutputWidth+"×"+capture.OutputHeight+"　"+CaptureQualityText();
             }}catch{}
         }
         Rectangle CapturePreviewImageRect(){

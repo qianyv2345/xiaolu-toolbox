@@ -25,7 +25,7 @@ namespace Xiaolu.Desktop {
             captureFloating.RestorePreferences(captureFloatingCompact,captureFloatingSize);
         }
         void ToggleCaptureFloating(){
-            EnsureCaptureFloating();captureFloatingSuppressed=captureFloating.Visible;
+            EnsureCaptureFloating();MaintainCaptureBackend();captureFloatingSuppressed=captureFloating.Visible;
             if(captureFloating.Visible)captureFloating.Hide();else captureFloating.ShowFloating();UpdateCaptureFloating();
         }
         void UpdateCaptureFloating(){

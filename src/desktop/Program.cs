@@ -8,7 +8,7 @@ using System.Runtime.InteropServices;
 
 [assembly:AssemblyTitle("小鹿的妙妙工具箱")]
 [assembly:AssemblyProduct("小鹿的妙妙工具箱")]
-[assembly:AssemblyVersion("6.2.16.0")]
+[assembly:AssemblyVersion("6.2.21.0")]
 namespace Xiaolu.Desktop {
     internal static class Program {
         [DllImport("user32.dll")]static extern bool SetProcessDPIAware();
@@ -16,13 +16,14 @@ namespace Xiaolu.Desktop {
             try{
                 SetProcessDPIAware();Application.EnableVisualStyles();Application.SetCompatibleTextRenderingDefault(false);
 #if RECORDING
-                if(args.Length>1&&(args[0]=="--recording-self-test"||args[0]=="--recording-workbench")){
+                if(args.Length>1&&(args[0]=="--recording-self-test"||args[0]=="--recording-workbench"||args[0]=="--recording-encoding-self-test"||args[0]=="--recording-preview-self-test"||args[0]=="--recording-lifecycle-self-test")){
                     string folder=Path.GetFullPath(args[1]);Directory.CreateDirectory(folder);Settings.Folder=Path.Combine(folder,"settings");Settings.FilePath=Path.Combine(Settings.Folder,"设置.json");
-                    bool smoke=args[0]=="--recording-self-test";
+                    bool smoke=args[0]!="--recording-workbench",encodingSmoke=args[0]=="--recording-encoding-self-test";
                     if(smoke){File.Delete(Path.Combine(folder,"result.txt"));File.Delete(Path.Combine(folder,"error.txt"));}
                     Environment.SetEnvironmentVariable("XIAOLU_RECORDING_DIAGNOSTICS",folder);
+                    if(String.IsNullOrEmpty(Environment.GetEnvironmentVariable("XIAOLU_OBS_ROOT")))Environment.SetEnvironmentVariable("XIAOLU_OBS_ROOT",Path.Combine(folder,"obs-runtime"));
                     using(var form=new MainForm(null,true)){
-                        form.Shown+=async(s,e)=>{form.Navigate("录屏");if(!smoke){form.ShowRecordingWorkbench();return;}try{await form.RunRecordingSmoke(folder);}catch(Exception error){File.WriteAllText(Path.Combine(folder,"error.txt"),error.ToString());form.TestClose();}};
+                        form.Shown+=async(s,e)=>{form.Navigate("录屏");if(!smoke){form.ShowRecordingWorkbench();return;}try{if(args[0]=="--recording-lifecycle-self-test")await form.RunLifecycleSmoke(folder);else if(args[0]=="--recording-preview-self-test")await form.RunPreviewSmoke(folder);else if(encodingSmoke)await form.RunEncodingSmoke(folder);else await form.RunRecordingSmoke(folder);}catch(Exception error){File.WriteAllText(Path.Combine(folder,"error.txt"),error.ToString());form.TestClose();}};
                         Application.Run(form);
                     }
                     return !smoke||File.Exists(Path.Combine(folder,"result.txt"))?0:1;
