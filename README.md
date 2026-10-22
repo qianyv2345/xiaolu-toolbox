@@ -1,16 +1,18 @@
 # 小鹿的妙妙工具箱
 
-一个整合达芬奇工具和录屏功能的 Windows 工具箱，支持七套主题与托盘常驻。
+一个整合达芬奇、录屏和剪映批量字幕的 Windows 工具箱，支持七套主题与托盘常驻。
 
 ## 功能
 
 - **达芬奇**：时间线管理、批量改名与复制、轨道管理、渲染与导出、文件夹同步。
 - **录屏**：屏幕、窗口和区域录制，支持系统声音或指定应用声音、独立麦克风、暂停、快捷键和悬浮控制；使用独立 OBS 后台，支持 NVIDIA GPU 或 CPU 编码。
-- **剪映**：暂未实现。
+- **剪映（试验功能）**：素材与文稿配对、智能字幕识别或文稿匹配、串行导出同名 SRT；本地 OCR 定位界面，字幕处理由剪映完成。
 
 ## 下载与使用
 
 从 [Releases](https://github.com/qianyv2345/xiaolu-toolbox/releases) 下载，解压后运行 `小鹿的妙妙工具箱.exe`。使用达芬奇功能需要先打开 Resolve Studio 项目。
+
+剪映需保留 EXE 旁完整的 `jianying-runtime` 目录，无需另装 Python。运行时剪映保持前台，程序会使用鼠标键盘；按 Esc 或“停止”中止。版本与布局验证范围见 [剪映验证记录](docs/JIANYING_SUBTITLE_BATCH.md)。
 
 最小化保留在任务栏，关闭窗口后隐藏到托盘，从托盘菜单退出。切换版本前请先退出旧版。
 
@@ -18,15 +20,19 @@
 
 ## 开发
 
-Windows 上使用 Python 3 构建：
+Windows 上使用 Python 3 构建，默认包含 OBS 与剪映 OCR：
 
 ```powershell
 python build/build_desktop.py
 ```
 
+首次准备剪映运行库：将已校验的模型、字典、`manifest.json` 和许可证放入 `outputs/ocr-models/PP-OCRv5-mobile`，再运行 `python build/prepare_jianying_runtime.py`。已有完整运行库可用 `--jianying-runtime <目录>` 复用。
+
+`--output <目录>` 指定独立输出位置，`--no-zip` 跳过压缩；`--without-jianying` 仅保留剪映扫描预览，`--without-recording` 排除录屏模块，供开发回归检查。
+
 界面位于 `src/desktop`，连接模块位于 `src/connectors`，达芬奇插件位于 `plugins/resolve`。
 
-当前源码为 v6.2.25，安装包以 Releases 为准。开发进度和验证记录见 [项目状态](docs/PROJECT_STATUS.md)。
+当前源码为 v6.2.25，安装包以 Releases 为准；本次剪映合入尚未发布。开发进度和验证记录见 [项目状态](docs/PROJECT_STATUS.md)。
 
 渲染配置按项目记住预设、输出目录和勾选状态。“添加任务”后会再次显示时间线、预设、输出目录和总任务数，可双击目录重新选择并保存，也可返回修改；勾选“添加完成后自动开始渲染”后，全部任务成功加入并确认存在时，只启动本次新增任务。自动开始选项按项目保存，每次仍需确认；失败或待确认的任务不会触发自动渲染。
 

@@ -29,6 +29,14 @@ namespace Xiaolu.Desktop {
                     return !smoke||File.Exists(Path.Combine(folder,"result.txt"))?0:1;
                 }
 #endif
+                if(args.Length>1&&args[0]=="--jianying-workbench"){
+                    string config=Path.GetFullPath(args[1]);Settings.Folder=Path.Combine(Path.GetDirectoryName(config),"workbench-settings");Settings.FilePath=Path.Combine(Settings.Folder,"设置.json");
+                    using(var form=new MainForm(null,true)){
+                        form.Shown+=(s,e)=>form.LoadJianyingWorkbench(Data.Parse(File.ReadAllText(config,Encoding.UTF8)));
+                        Application.Run(form);
+                    }
+                    return 0;
+                }
                 if(args.Length>1&&args[0]=="--probe"){
                     using(var backend=new ResolveBackend(Settings.Load())){
                         try{var result=backend.Call("snapshot","").GetAwaiter().GetResult();File.WriteAllText(args[1],Data.Serialize(Data.Map("ok",true,"snapshot",result)),new UTF8Encoding(false));backend.Stop().GetAwaiter().GetResult();return 0;}

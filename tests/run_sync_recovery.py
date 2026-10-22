@@ -11,6 +11,7 @@ subprocess.run([
     '/reference:System.Web.Extensions.dll', f'/out:{output}',
     *map(str, sorted((root / 'src/desktop').glob('*.cs'))),
     *map(str, sorted((root / 'src/connectors/recording').glob('*.cs'))),
+    *map(str, sorted((root / 'src/connectors/jianying').glob('*.cs'))),
     str(root / 'tests/SyncRecoverySpec.cs'),
 ], check=True)
 subprocess.run([str(output)], check=True, cwd=root)

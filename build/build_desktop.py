@@ -1,16 +1,41 @@
 from pathlib import Path
-import argparse,shutil,subprocess,zipfile
+import argparse,hashlib,json,shutil,subprocess,zipfile
 parser=argparse.ArgumentParser()
 parser.add_argument('--recording',action='store_true',help='Build with the private portable OBS recording backend')
 parser.add_argument('--no-zip',action='store_true',help='Skip ZIP creation during local iteration')
 parser.add_argument('--output',type=Path,help='Build into a separate directory without replacing a running EXE')
 parser.add_argument('--without-recording',dest='recording',action='store_false',help='Build without recording for regression checks')
-parser.set_defaults(recording=True)
+parser.add_argument('--jianying',action='store_true',help='Include the offline OCR runtime (default)')
+parser.add_argument('--without-jianying',dest='jianying',action='store_false',help='Keep Jianying scan preview but omit its OCR runtime')
+parser.add_argument('--jianying-runtime',type=Path,help='Use an existing prepared OCR runtime directory')
+parser.set_defaults(recording=True,jianying=True)
 options=parser.parse_args()
 root=Path(__file__).resolve().parents[1];build=root/'work/independent-build';build.mkdir(parents=True,exist_ok=True)
-out=options.output or root/'outputs/小鹿的妙妙工具箱_独立EXE_v6.1.6';out=out.resolve();out.mkdir(parents=True,exist_ok=True)
+name='小鹿的妙妙工具箱_独立EXE_v6.2.25_整合版' if options.jianying else '小鹿的妙妙工具箱_独立EXE_v6.2.25_OBS试用版'
+if not options.recording:name='小鹿的妙妙工具箱_独立EXE_v6.2.25_剪映版' if options.jianying else '小鹿的妙妙工具箱_独立EXE_v6.2.25_精简检查版'
+out=(options.output or root/'outputs'/name).resolve()
+runtime=(options.jianying_runtime or root/'outputs/jianying-runtime').resolve()
+if options.jianying:
+ required=['python/python.exe','python/python312.dll','ocr_worker.py','runtime-ready.json','models/manifest.json','models/LICENSE-PaddleOCR.txt','models/LICENSE-RapidOCR.txt']
+ missing=[name for name in required if not (runtime/name).is_file()]
+ if missing:raise SystemExit('剪映 OCR 运行库不完整：'+str(runtime)+'\n缺少：'+', '.join(missing)+'\n请先运行 build/prepare_jianying_runtime.py，或用 --jianying-runtime 指定完整运行库；无 OCR 回归构建可加 --without-jianying。')
+ try:
+  readiness=json.loads((runtime/'runtime-ready.json').read_text(encoding='utf-8'))
+  if readiness.get('ok') is not True:raise ValueError('运行库未通过准备检查')
+  manifest=json.loads((runtime/'models/manifest.json').read_text(encoding='utf-8'))
+  for entry in manifest['models']+[manifest['dictionary']]:
+   path=(runtime/'models'/entry['file']).resolve()
+   if not path.is_relative_to((runtime/'models').resolve()):raise ValueError('模型路径超出运行库目录')
+   if hashlib.sha256(path.read_bytes()).hexdigest()!=entry['sha256']:raise ValueError('模型或字典校验失败：'+entry['file'])
+ except (OSError,ValueError,KeyError,TypeError) as error:raise SystemExit('剪映 OCR 运行库校验失败：'+str(error)) from error
+ if out==runtime or out.is_relative_to(runtime):raise SystemExit('输出目录不能位于 OCR 运行库内部，请用 --output 选择独立目录。')
+elif (out/'jianying-runtime').exists():raise SystemExit('输出目录保留了旧剪映运行库，请用 --output 选择新目录以构建无 OCR 版本。')
+out.mkdir(parents=True,exist_ok=True)
+if options.jianying:
+ bundled_runtime=out/'jianying-runtime'
+ if runtime!=bundled_runtime:shutil.copytree(runtime,bundled_runtime,dirs_exist_ok=True)
+ shutil.copy2(root/'src/connectors/jianying/ocr_worker.py',bundled_runtime/'ocr_worker.py')
 if options.recording:
- if not options.output:out=root/'outputs/小鹿的妙妙工具箱_独立EXE_v6.2.25_OBS试用版';out.mkdir(parents=True,exist_ok=True)
  from prepare_obs_runtime import prepare
  obs_payload=prepare(root)
 assets={name:root/'src/connectors/resolve'/name for name in ['bootstrap.lua','bridge.lua','core.lua','json.lua']}
@@ -24,12 +49,13 @@ if options.recording:
  cmd.append(f'/resource:{obs_payload},Payload.obs.zip')
  cmd+=['/define:RECORDING']
 cmd+=[str(p) for p in sorted((root/'src/desktop').glob('*.cs'))]
+cmd+=[str(p) for p in sorted((root/'src/connectors/jianying').glob('*.cs'))]
 
 if options.recording:
  cmd+=[str(p) for p in sorted((root/'src/connectors/recording').glob('*.cs'))]
  cmd+=[str(p) for p in sorted((root/'src/connectors/obs').glob('*.cs'))]
 subprocess.run(cmd,check=True)
-(out/'使用说明.txt').write_text('''小鹿的妙妙工具箱 · 独立版 6.2.25 OBS 试用版
+(out/'使用说明.txt').write_text('''小鹿的妙妙工具箱 · 独立版 6.2.25
 
 直接运行 小鹿的妙妙工具箱.exe，界面不依赖达芬奇窗口，可在达芬奇未启动时打开。
 使用达芬奇功能时，请运行达芬奇 Studio，打开项目，并将外部脚本设为 Local / 本地。
@@ -44,7 +70,9 @@ subprocess.run(cmd,check=True)
 输入框、下拉框统一圆角，窗口标题栏跟随主题（受 Windows 系统支持情况影响）。
 所有表格外框、表头上角及下拉框展开列表也统一圆角。
 七套主题、目录记忆、配置保存、运行日志自动清理。
-剪映为占位入口；本试验包不包含剪映开发改动。
+剪映提供素材/文稿配对；保留 jianying-runtime 完整目录即可使用本地 OCR 批量字幕自动化。
+运行前请选择与剪映一致的快捷键方案。运行时占用前台鼠标键盘，Esc 或“停止”中止。
+字幕识别/文稿匹配由剪映执行；工具箱界面 OCR 离线运行，不使用 GPT。
 现有达芬奇插件保持 v5.7，不受独立版影响。
 
 配置：文档\\小鹿的妙妙工具箱\\设置.json
