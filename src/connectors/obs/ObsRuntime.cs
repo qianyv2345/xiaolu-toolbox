@@ -148,6 +148,37 @@ namespace Xiaolu.Obs {
         public void Dispose(){Stop();}
     }
     internal static class ObsScene {
+        internal const string AppAudio="小鹿应用声音",AppAudioKind="wasapi_process_output_capture";
+        internal static string ApplicationExe(string selector){int split=(selector??"").LastIndexOf(':');return split<0?"":selector.Substring(split+1);}
+        internal static string MatchApplication(object[] items,string selector){
+            if(String.IsNullOrEmpty(selector)||String.IsNullOrEmpty(ApplicationExe(selector)))return "";
+            foreach(var item in items)if(Data.Text(item,"itemValue")==selector&&!(Data.Get(item,"itemEnabled")==null||Data.Bool(item,"itemEnabled")))return "";
+            foreach(var item in items)if(Data.Text(item,"itemValue")==selector&&(Data.Get(item,"itemEnabled")==null||Data.Bool(item,"itemEnabled")))return selector;
+            foreach(var item in items){string value=Data.Text(item,"itemValue");if((Data.Get(item,"itemEnabled")==null||Data.Bool(item,"itemEnabled"))&&String.Equals(ApplicationExe(value),ApplicationExe(selector),StringComparison.OrdinalIgnoreCase))return value;}
+            return "";
+        }
+        internal static async Task<object[]> ApplicationListAsync(ObsClient client){
+            var kinds=await client.RequestAsync("GetInputKindList",null);
+            if(!Data.Items(Data.Get(kinds,"inputKinds")).Any(k=>Convert.ToString(k)==AppAudioKind))throw new ObsException("当前 Windows 不支持指定应用声音，请更新系统或选择系统声音。");
+            string name=AppAudio+" · list-"+Guid.NewGuid().ToString("N");
+            await client.RequestAsync("CreateInput",Data.Map("inputName",name,"inputKind",AppAudioKind,"sceneName",SceneName,"sceneItemEnabled",false,"inputSettings",Data.Map()));
+            object[] items=null;Exception failure=null;
+            try{var result=await client.RequestAsync("GetInputPropertiesListPropertyItems",Data.Map("inputName",name,"propertyName","window"));items=Data.Items(Data.Get(result,"propertyItems"));}
+            catch(Exception error){failure=error;}
+            await client.RequestAsync("RemoveInput",Data.Map("inputName",name));
+            if(failure!=null)throw failure;return items;
+        }
+        internal static async Task ApplyApplicationAsync(ObsClient client,string selector){
+            var inputs=await client.RequestAsync("GetInputList",null);
+            foreach(var item in Data.Items(Data.Get(inputs,"inputs"))){string name=Data.Text(item,"inputName");if(name==AppAudio||name.StartsWith(AppAudio+" · ",StringComparison.Ordinal))await client.RequestAsync("RemoveInput",Data.Map("inputName",name));}
+            if(String.IsNullOrEmpty(selector))return;
+            string selected=MatchApplication(await ApplicationListAsync(client),selector);
+            if(selected=="")throw new ObsException("声音应用未运行或窗口不可用，请打开应用并刷新声音后重新选择。");
+            string source=AppAudio+" · "+Guid.NewGuid().ToString("N");
+            await client.RequestAsync("CreateInput",Data.Map("inputName",source,"inputKind",AppAudioKind,"sceneName",SceneName,"sceneItemEnabled",true,"inputSettings",Data.Map("window",selected,"priority",2)));
+            await client.RequestAsync("SetInputAudioTracks",Data.Map("inputName",source,"inputAudioTracks",Data.Map("1",true,"2",false,"3",false,"4",false,"5",false,"6",false)));
+            await client.RequestAsync("SetInputMute",Data.Map("inputName",source,"inputMuted",false));
+        }
         internal const string SceneName="小鹿录屏",MonitorInput="小鹿显示器采集",WindowInput="小鹿窗口采集",DesktopAudio="小鹿系统声音",MicAudio="小鹿麦克风";
         // 统一录制格式为 mkv：异常退出不会损坏整段文件。高级输出模式不改动用户设置。
         internal static async Task PrepareProfileAsync(ObsClient client){
@@ -237,7 +268,7 @@ namespace Xiaolu.Obs {
         }
         internal static async Task ShowMonitorAsync(ObsClient client){await SetVisibleAsync(client,MonitorInput,true);await SetVisibleAsync(client,WindowInput,false);}
         internal static async Task ShowWindowAsync(ObsClient client){await SetVisibleAsync(client,MonitorInput,false);await SetVisibleAsync(client,WindowInput,true);}
-        internal static async Task SuspendAsync(ObsClient client){await SetVisibleAsync(client,MonitorInput,false);await SetVisibleAsync(client,WindowInput,false);await ApplyDeviceAsync(client,DesktopAudio,"");await ApplyDeviceAsync(client,MicAudio,"");}
+        internal static async Task SuspendAsync(ObsClient client){await SetVisibleAsync(client,MonitorInput,false);await SetVisibleAsync(client,WindowInput,false);await ApplyDeviceAsync(client,DesktopAudio,"");await ApplyDeviceAsync(client,MicAudio,"");await ApplyApplicationAsync(client,"");}
         internal static async Task ApplyMonitorAsync(ObsClient client,string monitorId){
             if(String.IsNullOrEmpty(monitorId))return;
             await client.RequestAsync("SetInputSettings",Data.Map("inputName",MonitorInput,"inputSettings",Data.Map("monitor_id",monitorId),"overlay",true));

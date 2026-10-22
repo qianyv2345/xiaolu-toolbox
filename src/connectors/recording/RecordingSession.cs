@@ -76,6 +76,7 @@ namespace Xiaolu.Recording {
             Func<object[],object[]> convert=items=>items.Where(i=>Data.Text(i,"itemValue")!="default"&&!String.IsNullOrEmpty(Data.Text(i,"itemValue"))).Select(i=>Data.Map("id",Data.Text(i,"itemValue"),"name",Data.Text(i,"itemName"),"isDefault",false)).ToArray();
             return Data.Map("outputs",convert(await ObsScene.DeviceListAsync(client,ObsScene.DesktopAudio)),"inputs",convert(await ObsScene.DeviceListAsync(client,ObsScene.MicAudio)));
         }finally{gate.Release();}}
+        internal async Task<object[]> ApplicationsAsync(){await WarmAsync();await gate.WaitAsync();try{return await ObsScene.ApplicationListAsync(client);}finally{gate.Release();}}
         internal void Start(CaptureRequest request){
             if(disposed)throw new ObjectDisposedException("录屏");if(Active)throw new InvalidOperationException("当前录制尚未结束。");if(request.Target==null)throw new InvalidOperationException("请选择录制目标。");
             string folder=Path.GetFullPath(request.Folder);Directory.CreateDirectory(folder);reservedName=RecordingName.Reserve(folder,request.Target.Window==IntPtr.Zero?"":request.Target.Title,DateTime.Now);FilePath=reservedName.Path;
@@ -135,7 +136,12 @@ namespace Xiaolu.Recording {
             // transform only after that resize, then crop in physical source pixels.
             if(request.Target.Window==IntPtr.Zero&&!request.Target.Crop.IsEmpty){var crop=request.Target.Crop;await ObsScene.ApplyCropAsync(client,crop.X,crop.Y,crop.Width,crop.Height,fullWidth,fullHeight);}
             else await ObsScene.ResetTransformAsync(client,source,width,height);
-            runtime.WriteEncoderSettings(request.Bitrate,request.Encoding);await ApplyAudio(ObsScene.DesktopAudio,request.SystemAudio,request.OutputDevice);await ApplyAudio(ObsScene.MicAudio,request.Microphone,request.InputDevice);
+            runtime.WriteEncoderSettings(request.Bitrate,request.Encoding);
+            if(request.ApplicationAudio&&String.IsNullOrEmpty(request.AudioApplication))throw new ObsException("请选择声音应用。");
+            await ApplyAudio(ObsScene.DesktopAudio,request.SystemAudio&&!request.ApplicationAudio,request.OutputDevice);
+            await ObsScene.ApplyApplicationAsync(client,request.ApplicationAudio?request.AudioApplication:"");
+            await ApplyAudio(ObsScene.MicAudio,request.Microphone,request.InputDevice);
+            Trace("AUDIO mode="+(request.ApplicationAudio?"application":"system")+" application="+request.AudioApplication);
             Trace("CONFIG "+signature+" bitrate="+request.Bitrate+" encoder="+EncoderLabel+" rateControl="+request.Encoding.RateControl+" quality="+request.Encoding.Quality+" preset="+request.Encoding.Preset+" keyframe="+request.Encoding.Keyframe+" format=hybrid_mp4");
         }
         async Task ApplyAudio(string name,bool enabled,string device){if(enabled&&!String.IsNullOrEmpty(device)){var available=await ObsScene.DeviceListAsync(client,name);if(!available.Any(i=>Data.Text(i,"itemValue")==device))throw new ObsException("已选声音设备失效，请刷新声音后重新选择。");}await ObsScene.ApplyDeviceAsync(client,name,enabled?(String.IsNullOrEmpty(device)?"default":device):"");}

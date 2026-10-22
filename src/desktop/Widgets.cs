@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Windows.Forms;
@@ -22,7 +22,10 @@ namespace Xiaolu.Desktop {
         internal void Apply(Control root){
             root.BackColor=root is TextBoxBase||root is ComboBox||root is DataGridView?Surface:Background;root.ForeColor=Text;
             var check=root as SoftCheckBox;if(check!=null){check.Palette=this;check.Invalidate();}
+            var progress=root as SoftProgressBar;if(progress!=null){progress.Palette=this;progress.Invalidate();}
             var button=root as SoftButton;if(button!=null){button.Palette=this;button.Invalidate();}
+            var card=root as RoundCardPanel;if(card!=null){card.Palette=this;card.Invalidate();}
+            var badge=root as StatusBadge;if(badge!=null){badge.Palette=this;badge.Invalidate();}
             var frame=root as RoundedInputFrame;if(frame!=null){frame.Palette=this;frame.Invalidate();}
             var combo=root as ComboBox;if(combo!=null){combo.Tag=this;var rounded=combo as SoftComboBox;if(rounded!=null)rounded.Palette=this;combo.Invalidate();}
             var grid=root as DataGridView;if(grid!=null){grid.Tag=this;grid.CellBorderStyle=DataGridViewCellBorderStyle.None;grid.AdvancedCellBorderStyle.All=DataGridViewAdvancedCellBorderStyle.None;grid.AdvancedColumnHeadersBorderStyle.All=DataGridViewAdvancedCellBorderStyle.None;grid.BackgroundColor=Surface;grid.GridColor=Surface;grid.DefaultCellStyle.BackColor=Surface;grid.DefaultCellStyle.ForeColor=Text;grid.DefaultCellStyle.SelectionBackColor=Selection;grid.DefaultCellStyle.SelectionForeColor=Text;grid.AlternatingRowsDefaultCellStyle.BackColor=Background;grid.ColumnHeadersDefaultCellStyle.BackColor=Background;grid.ColumnHeadersDefaultCellStyle.ForeColor=Muted;grid.EnableHeadersVisualStyles=false;}
@@ -30,17 +33,40 @@ namespace Xiaolu.Desktop {
         }
     }
     internal sealed class SoftButton:Button {
-        internal Palette Palette;internal bool Primary,Navigation,Active;
+        internal Palette Palette;internal bool Primary,Navigation,Active,Ghost,Danger;internal string Icon;bool pressed;
         public SoftButton(){FlatStyle=FlatStyle.Flat;FlatAppearance.BorderSize=0;Height=38;Width=120;Cursor=Cursors.Hand;SetStyle(ControlStyles.UserPaint|ControlStyles.AllPaintingInWmPaint|ControlStyles.OptimizedDoubleBuffer,true);}
+        protected override void OnMouseDown(MouseEventArgs e){base.OnMouseDown(e);pressed=true;Invalidate();}
+        protected override void OnMouseUp(MouseEventArgs e){base.OnMouseUp(e);pressed=false;Invalidate();}
         protected override void OnPaint(PaintEventArgs e){
             var p=Palette??Xiaolu.Desktop.Palette.Find("纯净白");e.Graphics.SmoothingMode=SmoothingMode.AntiAlias;e.Graphics.Clear(Parent==null?p.Background:Parent.BackColor);
             Rectangle rect=new Rectangle(0,0,Width-1,Height-1);bool hover=ClientRectangle.Contains(PointToClient(Cursor.Position));
-            Color fill=Primary?p.Accent:Active?p.Selection:hover?p.Selection:p.Surface;
-            using(var path=RoundedTrayMenu.Shape(rect,Navigation?9:8))using(var brush=new SolidBrush(fill)){e.Graphics.FillPath(brush,path);if(!Primary&&!Navigation)using(var pen=new Pen(p.Line))e.Graphics.DrawPath(pen,path);}
-            Color fg=!Enabled?p.Muted:Primary?Color.White:p.Text;
-            TextRenderer.DrawText(e.Graphics,Text,Font,new Rectangle(Navigation?18:4,0,Width-(Navigation?20:8),Height),fg,TextFormatFlags.VerticalCenter|TextFormatFlags.SingleLine|(Navigation?TextFormatFlags.Left:TextFormatFlags.HorizontalCenter));
+            Color fill=Primary?p.Accent:Active?p.Selection:hover?p.Selection:(Ghost?Color.Transparent:p.Surface);
+            if(pressed&&Enabled&&fill!=Color.Transparent){
+                int r=Math.Max(0,fill.R-20),g=Math.Max(0,fill.G-20),b=Math.Max(0,fill.B-20);
+                fill=Color.FromArgb(fill.A,r,g,b);
+            }
+            using(var path=RoundedTrayMenu.Shape(rect,Navigation?9:8))using(var brush=new SolidBrush(fill)){
+                e.Graphics.FillPath(brush,path);
+                if(!Primary&&!Navigation&&!Ghost)using(var pen=new Pen(p.Line))e.Graphics.DrawPath(pen,path);
+            }
+            if(Navigation&&Active){
+                using(var pill=RoundedTrayMenu.Shape(new Rectangle(4,(Height-20)/2,3,20),2))using(var pillBrush=new SolidBrush(p.Accent)){
+                    e.Graphics.FillPath(pillBrush,pill);
+                }
+            }
+            Color fg=!Enabled?p.Muted:Primary?Color.White:Danger?Color.FromArgb(215,55,65):p.Text;
+            int textLeft=Navigation?18:4;
+            if(!String.IsNullOrEmpty(Icon)){
+                using(var icFont=ModernUI.GetIconFont(Font.Size+1)){
+                    int icWidth=20,icLeft=Navigation?14:8;
+                    Rectangle icRect=new Rectangle(icLeft,0,icWidth,Height);
+                    TextRenderer.DrawText(e.Graphics,Icon,icFont,icRect,fg,TextFormatFlags.VerticalCenter|TextFormatFlags.HorizontalCenter|TextFormatFlags.SingleLine);
+                    textLeft=icLeft+icWidth+4;
+                }
+            }
+            TextRenderer.DrawText(e.Graphics,Text,Font,new Rectangle(textLeft,0,Math.Max(1,Width-(textLeft+4)),Height),fg,TextFormatFlags.VerticalCenter|TextFormatFlags.SingleLine|(Navigation?TextFormatFlags.Left:TextFormatFlags.HorizontalCenter));
         }
-        protected override void OnMouseEnter(EventArgs e){base.OnMouseEnter(e);Invalidate();}protected override void OnMouseLeave(EventArgs e){base.OnMouseLeave(e);Invalidate();}
+        protected override void OnMouseEnter(EventArgs e){base.OnMouseEnter(e);Invalidate();}protected override void OnMouseLeave(EventArgs e){base.OnMouseLeave(e);pressed=false;Invalidate();}
     }
     internal static class UI {
         internal static SoftButton Button(string text,EventHandler action=null,int width=120,bool primary=false){var button=new SoftButton{Text=text,Width=width,Primary=primary,Margin=new Padding(0,0,8,0)};if(action!=null)button.Click+=action;return button;}

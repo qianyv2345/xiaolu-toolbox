@@ -15,7 +15,7 @@ namespace Xiaolu.Desktop {
             captureHideMain=new SoftCheckBox{Text="开始录制时隐藏主窗口",AutoSize=true,Margin=new Padding(0,8,16,0)};
             captureInputs.Add(captureHideMain);captureHideMain.CheckedChanged+=(s,e)=>SaveCapturePreferences();
             captureFloatingToggle=UI.Button("显示悬浮窗",(s,e)=>ToggleCaptureFloating(),125);
-            layout.Controls.Add(UI.Row(captureFloatingAuto,captureHideMain,captureFloatingToggle),0,8);
+            layout.Controls.Add(UI.Row(captureFloatingAuto,captureHideMain,captureFloatingToggle),0,9);
             captureFloatingAuto.CheckedChanged+=(s,e)=>{captureFloatingSuppressed=false;SaveCapturePreferences();UpdateCaptureFloating();};
         }
         void UpdateCaptureFloatingTheme(){UpdateCaptureFloating();}

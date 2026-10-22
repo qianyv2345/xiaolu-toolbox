@@ -446,6 +446,22 @@ function M.render_validate(project,entries,configs)
         seen[key]=true
     end
 end
+function M.start_render_batch(project,results,expected,guard)
+    assert(expected>0 and #results==expected,'本批任务数量未确认，不自动开始渲染')
+    assert(not project:IsRenderingInProgress(),'已有渲染正在进行，本批任务已添加但未启动')
+    local ids,seen={},{}
+    local jobs=project:GetRenderJobList();assert(type(jobs)=='table','无法读取渲染队列，本批任务未启动')
+    local available={};for _,job in pairs(jobs) do if type(job)=='table' then available[job.JobId or job.JobID or job.jobId or '']=true end end
+    for _,result in ipairs(results) do
+        local id=result.jobId
+        assert(result.status=='ok' and type(id)=='string' and id~='' and not seen[id] and available[id],'新增任务未全部确认，本批任务未启动')
+        seen[id]=true;ids[#ids+1]=id
+    end
+    -- Always supply explicit IDs; calling without IDs would render old queued jobs too.
+    if guard then guard() end
+    assert(project:StartRendering(ids)==true,'达芬奇未接受开始渲染；任务已保留在队列中，请在达芬奇中检查后启动')
+    return true
+end
 function M.queue_configs(project,entries,configs,onResult)
     M.render_validate(project,entries,configs)
     local results,warnings={},{}

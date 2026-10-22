@@ -1,0 +1,39 @@
+using System;
+using System.Drawing;
+using System.IO;
+using System.Linq;
+using System.Windows.Forms;
+
+namespace Xiaolu.Desktop {
+    internal sealed partial class MainForm {
+        internal Form CreateRenderConfirmation(Form owner,string projectName,string[] timelines,object[] configs,bool autoStart,Action<int,string> directoryChanged=null,Func<Form,string,string,string> directoryPicker=null){
+            var dialog=UI.Dialog(owner,"确认添加渲染任务",1000,660);
+            dialog.KeyPreview=true;dialog.KeyDown+=(s,e)=>{if(e.KeyCode==Keys.Escape){e.Handled=true;dialog.DialogResult=DialogResult.Cancel;dialog.Close();}};
+            var layout=UI.Stack(dialog,36,70,0,48,42,50);
+            layout.Controls.Add(UI.Label("项目："+projectName,920),0,0);
+            var names=new TextBox{Multiline=true,ReadOnly=true,BorderStyle=BorderStyle.None,Dock=DockStyle.Fill,ScrollBars=ScrollBars.Vertical,Text="时间线（"+timelines.Length+" 条）："+String.Join("、",timelines)};
+            layout.Controls.Add(names,0,1);
+            var grid=UI.Grid();grid.Name="RenderConfirmationGrid";UI.Column(grid,"preset","渲染预设",240);UI.Column(grid,"directory","渲染目录",540);
+            foreach(var config in configs)grid.Rows.Add(Data.Text(config,"preset"),Data.Text(config,"target"));layout.Controls.Add(grid,0,2);
+            var start=new SoftCheckBox{Text="添加完成后自动开始渲染（仅本次新增任务）",Name="RenderAutoStart",Checked=autoStart,AutoSize=true,Margin=new Padding(0,12,0,0)};layout.Controls.Add(UI.Row(start),0,3);
+            var hint=UI.Label("共 "+(timelines.Length*configs.Length)+" 个任务。双击渲染目录可重新选择；全部添加成功后才会自动开始。",930);layout.Controls.Add(hint,0,4);
+            grid.CellDoubleClick+=(s,e)=>{
+                if(e.RowIndex<0||e.ColumnIndex!=1)return;
+                try{
+                    string old=Data.Text(configs[e.RowIndex],"target"),title="为【"+Data.Text(configs[e.RowIndex],"preset")+"】重新选择渲染目录";
+                    string path=directoryPicker==null?FolderPicker.Choose(dialog,title,old):directoryPicker(dialog,title,old);
+                    if(path==null)return;path=Path.GetFullPath(path);
+                    if(!Directory.Exists(path))throw new InvalidOperationException("渲染目录不存在："+path);
+                    if(directoryChanged!=null)directoryChanged(e.RowIndex,path);
+                    Data.Obj(configs[e.RowIndex])["target"]=path;grid.Rows[e.RowIndex].Cells[1].Value=path;
+                    hint.Text="目录已更新并记住；请核对后确认添加。双击其他目录可继续修改。";
+                }catch(Exception error){hint.Text=error.Message;}
+            };
+            var confirm=UI.Button("确认添加",(s,e)=>{dialog.DialogResult=DialogResult.OK;dialog.Close();},180,true);confirm.Name="RenderConfirm";
+            var cancel=UI.Button("返回修改",(s,e)=>{dialog.DialogResult=DialogResult.Cancel;dialog.Close();},130);cancel.Name="RenderCancel";
+            dialog.AcceptButton=confirm;dialog.CancelButton=cancel;
+            dialog.Shown+=(s,e)=>{names.SelectionLength=0;start.Focus();};
+            layout.Controls.Add(UI.Row(confirm,cancel),0,5);StyleDialog(dialog);return dialog;
+        }
+    }
+}

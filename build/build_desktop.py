@@ -10,7 +10,7 @@ options=parser.parse_args()
 root=Path(__file__).resolve().parents[1];build=root/'work/independent-build';build.mkdir(parents=True,exist_ok=True)
 out=options.output or root/'outputs/小鹿的妙妙工具箱_独立EXE_v6.1.6';out=out.resolve();out.mkdir(parents=True,exist_ok=True)
 if options.recording:
- if not options.output:out=root/'outputs/小鹿的妙妙工具箱_独立EXE_v6.2.21_OBS试用版';out.mkdir(parents=True,exist_ok=True)
+ if not options.output:out=root/'outputs/小鹿的妙妙工具箱_独立EXE_v6.2.25_OBS试用版';out.mkdir(parents=True,exist_ok=True)
  from prepare_obs_runtime import prepare
  obs_payload=prepare(root)
 assets={name:root/'src/connectors/resolve'/name for name in ['bootstrap.lua','bridge.lua','core.lua','json.lua']}
@@ -29,7 +29,7 @@ if options.recording:
  cmd+=[str(p) for p in sorted((root/'src/connectors/recording').glob('*.cs'))]
  cmd+=[str(p) for p in sorted((root/'src/connectors/obs').glob('*.cs'))]
 subprocess.run(cmd,check=True)
-(out/'使用说明.txt').write_text('''小鹿的妙妙工具箱 · 独立版 6.2.21 OBS 试用版
+(out/'使用说明.txt').write_text('''小鹿的妙妙工具箱 · 独立版 6.2.25 OBS 试用版
 
 直接运行 小鹿的妙妙工具箱.exe，界面不依赖达芬奇窗口，可在达芬奇未启动时打开。
 使用达芬奇功能时，请运行达芬奇 Studio，打开项目，并将外部脚本设为 Local / 本地。
@@ -57,11 +57,19 @@ if options.recording:
  shutil.copy2(root/'build/configure_recording_firewall.ps1',out/'configure_recording_firewall.ps1')
  (out/'关闭录屏防火墙提示.cmd').write_text('@echo off\r\npowershell.exe -NoProfile -ExecutionPolicy Bypass -File "%~dp0configure_recording_firewall.ps1"\r\nif errorlevel 1 (echo Firewall setup failed or was cancelled. & pause & exit /b 1)\r\necho Done. External inbound access is blocked; local recording still works.\r\npause\r\n',encoding='ascii')
  with (out/'使用说明.txt').open('a',encoding='utf-8') as f:f.write("""
+v6.2.25：确认窗口支持双击渲染目录重新选择并同步保存；任务进度条改为七主题圆角细条与百分比，移除系统绿色样式。更新导航图标和首页模块卡片，精简首页说明并统一项目状态卡底色。
+
+v6.2.24：添加渲染任务前再次确认时间线、预设和输出目录；支持勾选“添加完成后自动开始渲染”，只启动本批确认成功的新增任务。
+
+v6.2.23：修复录屏页定时刷新时反复启用/禁用下拉框引起的闪动；控件仅在最终状态改变时更新。
+
+v6.2.22：新增指定应用声音，可独立选择 QQ 音乐等应用；与系统声音互斥，麦克风可独立开关。应用需先打开窗口，列表可通过“刷新声音”更新；选择会保存，目标不可用时拒绝开始，不回退系统混音。
+
 v6.2.21：停止方块点击范围扩大；录制胶囊点击时间不再展开，右键可展开面板。
 启动工具箱自动预热 OBS，空闲后台掉线自动重新准备，主窗隐藏且悬浮窗显示时同样有效；录屏页可手动“唤醒 OBS”。录制中后台掉线会明确失败，恢复后台后可重新开始，不自动把中断录像当作成片。
 空闲退出移除隐藏 OBS 的五秒等待；正在录制时退出仍需先完成保存。
 NVENC 速度优先为 P3 单次编码；编码过载时工具箱显示提示、预览降至 5 FPS，成片参数不自动降低。
-OBS 录屏 v6.2.21：整个显示器、指定窗口、屏幕区域（独立框选或全屏预览拖选）。
+OBS 录屏 v6.2.25：整个显示器、指定窗口、屏幕区域（独立框选或全屏预览拖选）。
 输出分辨率：原始、720p、1080p、1440p、2160p / 4K、4320p / 8K，按短边保持比例，最长边不超过 8192。
 视频目标码率：4–200 Mbps；24 / 25 / 30 / 50 / 60 / 120 FPS。
 “编码设置”：自动、GPU（NVIDIA NVENC）或 CPU（x264）；CBR 或恒定质量（CQP / CRF）、质量值、编码速度预设、关键帧间隔，H.264 或 GPU HEVC。

@@ -38,6 +38,7 @@ namespace Xiaolu.Desktop {
                 captureOutputs=Data.Items(Data.Get(data,"outputs"));captureMics=Data.Items(Data.Get(data,"inputs"));
                 captureFilling=true;FillCaptureDevices(captureSystem,captureOutputs,output,system,"默认播放设备");FillCaptureDevices(captureMic,captureMics,input,mic,"默认麦克风");captureFilling=false;
             }catch(Exception error){if(!IsDisposed)captureNotice=error.Message;}
+            if(captureAudioMode.SelectedIndex==1)await RefreshCaptureApplications();
             UpdateCaptureUi();
         }
         void OpenCaptureFile(){

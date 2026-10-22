@@ -22,7 +22,10 @@ local function makeProject(name,id)
     p.GetCurrentTimeline=function() return p.current end;p.SetCurrentTimeline=function(_,t) assert(active==p);p.current=t;return true end
     p.IsRenderingInProgress=function() return false end;p.GetRenderPresetList=function() return {'成片','无字幕'} end
     p.LoadRenderPreset=function() assert(active==p);return true end;p.SetRenderSettings=function(_,settings) assert(active==p);assert(settings.CustomName and not settings.CustomName:find('Master',1,true));return true end
-    p.AddRenderJob=function() local id=uid();p.jobs[#p.jobs+1]={JobId=id};return id end;p.GetRenderJobList=function() return p.jobs end;p.StartRendering=function() error('never start rendering') end
+    p.addCalls=0;p.startCalls=0
+    p.AddRenderJob=function() p.addCalls=p.addCalls+1;if p.failAddAt==p.addCalls then return nil end;local id=uid();p.jobs[#p.jobs+1]={JobId=id};return id end
+    p.GetRenderJobList=function() if p.hideJobs then return {} end;return p.jobs end
+    p.StartRendering=function(_,jobIds) p.startCalls=p.startCalls+1;assert(type(jobIds)=='table' and #jobIds>0,'must specify batch IDs');p.started=jobIds;return not p.failStart end
     p.timeline=function(name,target)
         local t={name=name,id=uid(),counts={video=2,audio=2,subtitle=1},states={}}
         local media={id=uid(),GetUniqueId=function(self) return self.id end};(target or p.root).clips[#(target or p.root).clips+1]=media
@@ -58,7 +61,24 @@ request('rename',{ids=ids,oldNames={'0000','10'},newNames={'293','294'},options=
 request('copy',{ids={ids[1]},targetId='unique:'..a.root.id,options={count=2,start=300,digits=0,prefix='',suffix=''}},function(r) check(r.ok and #a.timelines==4 and t1.name=='293','duplicate keeps original') end)
 request('track_set',{ids=ids,kind='video',indices='1-2',enabled=false},function(r) check(r.ok and t1.states.video1==false and t2.states.video2==false,'track toggle') end)
 request('track_add',{ids=ids,kind='video',count=2,audioType='stereo',placement=1,anchor=1},function(r) check(r.ok and t1.counts.video==4 and t2.counts.video==4,'track insertion') end)
-request('render',{ids=ids,configs={{preset='成片',target=root},{preset='无字幕',target=root}}},function(r) check(r.ok and #a.jobs==4 and r.data.failed==0,'render configs') end)
+request('render',{ids=ids,configs={{preset='成片',target=root},{preset='无字幕',target=root}}},function(r) check(r.ok and #a.jobs==4 and r.data.failed==0 and a.startCalls==0,'render configs do not start without explicit option') end)
+request('render',{ids=ids,configs={{preset='成片',target=root}},autoStart=true},function(r)
+    check(r.ok and r.data.renderStarted and r.data.added==2 and a.startCalls==1,'auto start confirmed new batch')
+    check(#a.started==2 and a.started[1]==a.jobs[5].JobId and a.started[2]==a.jobs[6].JobId,'old queue IDs excluded from automatic render')
+    a.failStart=true
+end)
+request('render',{ids=ids,configs={{preset='成片',target=root}},autoStart=true},function(r)
+    check(r.ok and not r.data.renderStarted and r.data.failed==0 and r.data.added==2 and r.data.renderStartError and a.startCalls==2,'start refusal preserves added jobs and reports separately')
+    a.failStart=false;a.failAddAt=a.addCalls+2
+end)
+request('render',{ids=ids,configs={{preset='成片',target=root}},autoStart=true},function(r)
+    check(r.ok and not r.data.renderStarted and r.data.failed==1 and r.data.added==1 and a.startCalls==2,'partial add never starts rendering')
+    a.failAddAt=nil;a.hideJobs=true
+end)
+request('render',{ids=ids,configs={{preset='成片',target=root}},autoStart=true},function(r)
+    check(r.ok and not r.data.renderStarted and r.data.failed==2 and r.data.added==2 and a.startCalls==2,'unverified jobs never start rendering')
+    a.hideJobs=false
+end)
 local realWorker=M.start_worker
 M.start_worker=function(plans,options,job) check(#plans==2 and plans[1].outputName=='293','export plans');assert(M.write_new(job..'\\finished.txt','done')) end
 request('export',{ids=ids,options={drt=false,srt=true,media=false,srtDir=root,track=1,keepBlank=false}},function(r) check(r.ok and M.exists(root..'\\293.srt'),'real SRT export') end)
@@ -201,4 +221,13 @@ local fakePool={GetCurrentFolder=function() return bin end,SetCurrentFolder=func
 local key=M.sync_key(source..'\\music.wav')
 local matched=pcall(M.sync_file,fakePool,bin,{path=source..'\\music.wav',age=30,fingerprint='stable'},{[key]={clipId='unique:foreign-id',fingerprint='stable'}},{},{},false,{}, {source=source})
 check(not matched,'foreign image-sequence path cannot count as existing or pass import verification')
+local starts=0
+local renderMock={IsRenderingInProgress=function() return false end,GetRenderJobList=function() return {{JobId='new-job'}} end,StartRendering=function(_,list) starts=starts+1;return true end}
+local verified={{status='ok',jobId='new-job'}}
+check(not pcall(M.start_render_batch,renderMock,verified,2) and starts==0,'batch size mismatch blocks start')
+check(not pcall(M.start_render_batch,renderMock,{{status='ok',jobId='missing'}},1) and starts==0,'removed job blocks start')
+check(not pcall(M.start_render_batch,renderMock,{verified[1],verified[1]},2) and starts==0,'duplicate batch IDs block start')
+check(not pcall(M.start_render_batch,renderMock,verified,1,function() error('project changed') end) and starts==0,'project checked again immediately before start')
+renderMock.IsRenderingInProgress=function() return true end
+check(not pcall(M.start_render_batch,renderMock,verified,1) and starts==0,'another active render blocks automatic start')
 print('PASS '..checks..' bridge checks: JSON, project guards, rename, copy, tracks, render, SRT, recursive sync, pause/resume and stop')

@@ -10,6 +10,9 @@ namespace Xiaolu.Desktop {
         static void Check(bool condition,string message){if(!condition)throw new Exception(message);}
         static void CaptureWindow(Form form,string path){Application.DoEvents();form.Refresh();using(var image=new Bitmap(form.Width,form.Height)){form.DrawToBitmap(image,new Rectangle(Point.Empty,form.Size));image.Save(path,System.Drawing.Imaging.ImageFormat.Png);}}
         internal void RunUiSmoke(string folder){
+#if RECORDING
+            CheckCaptureControlStability();
+#endif
             Check(Owner==null,"standalone window is not owned by Resolve");
             Check(navigation.Count==(RecordingBuild?5:4)&&navigation.ContainsKey("达芬奇")&&!navigation.ContainsKey("文件夹同步"),"module navigation hierarchy");
             Check(!pages["首页"].Controls.Cast<Control>().SelectMany(Descendants).Any(c=>c is SoftButton),"home quick actions removed");
@@ -43,6 +46,7 @@ namespace Xiaolu.Desktop {
             }
             using(var dialog=CreateTrackDialog()){dialog.Show(this);CheckDialogCorners(dialog);CaptureWindow(dialog,Path.Combine(folder,"06-tracks.png"));dialog.Close();}
             using(var dialog=CreateRenderDialog()){dialog.Show(this);CheckDialogCorners(dialog);CaptureWindow(dialog,Path.Combine(folder,"07-render.png"));dialog.Close();}
+            CheckRenderConfirmation(folder);
             using(var dialog=CreateExportDialog()){dialog.Show(this);CheckDialogCorners(dialog);CaptureWindow(dialog,Path.Combine(folder,"08-export.png"));dialog.Close();}
             Navigate("达芬奇");SelectResolveView("文件夹同步");Check(resolvePages["文件夹同步"].Parent==resolveContent,"sync nested in Resolve module");Check(syncSource.Parent is RoundedInputFrame&&syncTarget.Parent is RoundedInputFrame,"rounded sync inputs");CaptureWindow(this,Path.Combine(folder,"09-sync.png"));
 #if RECORDING

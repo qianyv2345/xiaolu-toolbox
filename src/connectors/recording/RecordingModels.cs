@@ -10,6 +10,7 @@ namespace Xiaolu.Recording {
         internal CaptureTarget Target; internal string Folder=""; internal int Fps=30;
         internal int Resolution,Bitrate=8000000;internal bool Preview=true;internal string OutputDevice="",InputDevice="";
         internal bool SystemAudio, Microphone, Cursor=true;
+        internal bool ApplicationAudio;internal string AudioApplication="";
         internal CaptureEncodingOptions Encoding=new CaptureEncodingOptions();
     }
     internal static class CaptureGeometry {

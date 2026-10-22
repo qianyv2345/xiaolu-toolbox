@@ -282,10 +282,21 @@ local function execute(req)
         M.render_validate(p,entries,a.configs);local results={};local total=#entries*#a.configs;local n=0
         for _,config in ipairs(a.configs) do for _,entry in ipairs(entries) do
             guard(req.projectId);local batch,warning=M.queue_render(p,{entry},config.preset,config.target)
-            n=n+1;local result=batch[1];results[#results+1]={id=entry.timelineId,message=result.message,status=result.status};progress(req,n,total,result.message,entry)
+            n=n+1;local result=batch[1];results[#results+1]={id=entry.timelineId,message=result.message,status=result.status,jobId=result.jobId};progress(req,n,total,result.message,entry)
         end end
         local failed=0;for _,result in ipairs(results) do if result.status~='ok' then failed=failed+1 end end
-        return {message='已处理 '..total..' 个任务，失败或待确认 '..failed..' 个',results=results,failed=failed}
+        local added=0;for _,result in ipairs(results) do if result.jobId then added=added+1 end end
+        local started,startError=false,nil
+        if a.autoStart==true then
+            if failed==0 then
+                local ok,err=pcall(function() guard(req.projectId);M.start_render_batch(p,results,total,function() guard(req.projectId) end) end)
+                started=ok;if not ok then startError=clean(err) end
+            else startError='新增任务存在失败或待确认项，未自动开始渲染' end
+        end
+        local message='已处理 '..total..' 个任务，失败或待确认 '..failed..' 个'
+        if started then message=message..'；已开始渲染本次新增的 '..added..' 个任务'
+        elseif startError then message=message..'；'..startError end
+        return {message=message,results=results,failed=failed,added=added,renderStarted=started,renderStartError=startError}
     elseif action=='export' then
         if exportJob then assert(M.exists(exportJob..'\\完成标记.txt') or M.exists(exportJob..'\\finished.txt'),'上一批素材导出尚未结束') end
         local options=a.options;M.validate(options)
