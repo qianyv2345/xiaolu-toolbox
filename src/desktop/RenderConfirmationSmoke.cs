@@ -60,7 +60,7 @@ namespace Xiaolu.Desktop {
                     if(confirm!=null){shown=true;timer.Stop();((Button)confirm.Controls.Find("RenderCancel",true)[0]).PerformClick();}
                 };
                 timer.Start();((Button)render.Controls.Find("RenderQueue",true)[0]).PerformClick();timer.Stop();
-                Check(shown,"adding tasks always opens second confirmation even with remembered directories");
+                Check(shown,"adding tasks always opens second confirmation even with remembered directories; message="+((Label)render.Controls.Find("RenderMessage",true)[0]).Text+"; enabled="+render.Enabled+"; visible="+render.Visible);
                 Check(((Label)render.Controls.Find("RenderMessage",true)[0]).Text.Contains("尚未添加"),"cancel returns without submitting render tasks");render.Close();
             }
         }

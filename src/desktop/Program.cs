@@ -8,7 +8,7 @@ using System.Runtime.InteropServices;
 
 [assembly:AssemblyTitle("小鹿的妙妙工具箱")]
 [assembly:AssemblyProduct("小鹿的妙妙工具箱")]
-[assembly:AssemblyVersion("6.2.25.0")]
+[assembly:AssemblyVersion("6.3.2.0")]
 namespace Xiaolu.Desktop {
     internal static class Program {
         [DllImport("user32.dll")]static extern bool SetProcessDPIAware();
@@ -42,6 +42,24 @@ namespace Xiaolu.Desktop {
                         try{var result=backend.Call("snapshot","").GetAwaiter().GetResult();File.WriteAllText(args[1],Data.Serialize(Data.Map("ok",true,"snapshot",result)),new UTF8Encoding(false));backend.Stop().GetAwaiter().GetResult();return 0;}
                         catch(Exception error){File.WriteAllText(args[1],Data.Serialize(Data.Map("ok",false,"error",error.ToString())),new UTF8Encoding(false));return 1;}
                     }
+                }
+                if(args.Length>1&&args[0]=="--folder-batch-smoke-test"){
+                    string output=Path.GetFullPath(args[1]);Directory.CreateDirectory(output);Settings.Folder=Path.Combine(output,"settings");Settings.FilePath=Path.Combine(Settings.Folder,"设置.json");
+                    File.Delete(Path.Combine(output,"result.txt"));File.Delete(Path.Combine(output,"error.txt"));
+                    using(var form=new MainForm(null,true)){
+                        form.Shown+=async(s,e)=>{try{await form.RunFolderBatchSmoke(output);}catch(Exception error){File.WriteAllText(Path.Combine(output,"error.txt"),error.ToString());}finally{form.TestClose();}};
+                        Application.Run(form);
+                    }
+                    return File.Exists(Path.Combine(output,"result.txt"))?0:1;
+                }
+                if(args.Length>1&&args[0]=="--navigation-smoke-test"){
+                    string output=Path.GetFullPath(args[1]);Directory.CreateDirectory(output);Settings.Folder=Path.Combine(output,"settings");Settings.FilePath=Path.Combine(Settings.Folder,"设置.json");
+                    File.Delete(Path.Combine(output,"result.txt"));File.Delete(Path.Combine(output,"error.txt"));
+                    using(var form=new MainForm(null,true)){
+                        form.Shown+=async(s,e)=>{try{await form.RunNavigationSmoke(output);}catch(Exception error){File.WriteAllText(Path.Combine(output,"error.txt"),error.ToString());}finally{form.TestClose();}};
+                        Application.Run(form);
+                    }
+                    return File.Exists(Path.Combine(output,"result.txt"))?0:1;
                 }
                 if(args.Length>1&&args[0]=="--ui-smoke-test"){
                     string output=Path.GetFullPath(args[1]);Directory.CreateDirectory(output);Settings.Folder=Path.Combine(output,"settings");Settings.FilePath=Path.Combine(Settings.Folder,"设置.json");

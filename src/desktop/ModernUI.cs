@@ -26,21 +26,34 @@ namespace Xiaolu.Desktop {
     }
 
     internal static class ModernUI {
-        static Font cachedIconFont;
-        static float cachedIconSize;
-        internal static Font GetIconFont(float size) {
-            if (cachedIconFont != null && Math.Abs(cachedIconSize - size) < 0.1f) return cachedIconFont;
-            cachedIconSize = size;
-            try {
-                var f = new Font("Segoe Fluent Icons", size);
-                if (f.Name == "Segoe Fluent Icons") return cachedIconFont = f;
-            } catch {}
-            try {
-                var f = new Font("Segoe MDL2 Assets", size);
-                if (f.Name == "Segoe MDL2 Assets") return cachedIconFont = f;
-            } catch {}
-            return cachedIconFont = new Font("Microsoft YaHei UI", size);
+        static readonly string iconFamily=FindIconFamily();
+        static string FindIconFamily(){
+            foreach(string name in new[]{"Segoe Fluent Icons","Segoe MDL2 Assets","Microsoft YaHei UI"}){
+                using(var probe=new Font(name,10))if(probe.Name==name)return name;
+            }
+            return SystemFonts.DefaultFont.Name;
         }
+        // The caller owns this font; controls retain it until resized or disposed.
+        internal static Font CreateIconFont(float size){return new Font(iconFamily,size);}
+
+        internal static Color ColorLerp(Color c1, Color c2, float t) {
+            t = Math.Max(0f, Math.Min(1f, t));
+            return Color.FromArgb(
+                (int)(c1.A + (c2.A - c1.A) * t),
+                (int)(c1.R + (c2.R - c1.R) * t),
+                (int)(c1.G + (c2.G - c1.G) * t),
+                (int)(c1.B + (c2.B - c1.B) * t)
+            );
+        }
+    }
+
+    internal sealed class OwnedIconFont:IDisposable {
+        Font font;
+        internal Font Get(float size){
+            if(font==null||Math.Abs(font.Size-size)>0.01f){Dispose();font=ModernUI.CreateIconFont(size);}
+            return font;
+        }
+        public void Dispose(){if(font!=null){font.Dispose();font=null;}}
     }
 
     internal class RoundCardPanel : Panel {
@@ -48,24 +61,48 @@ namespace Xiaolu.Desktop {
         internal int Radius = 10;
         internal bool ShowBorder = true;
         internal bool HoverEffect = false;
-        bool hovered;
+        protected float hoverRatio = 0f;
+        float targetHover = 0f;
+        Timer animTimer;
         public RoundCardPanel() {
             SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
-            Padding = new Padding(14);
+            Padding = new Padding(16);
         }
-        protected override void OnMouseEnter(EventArgs e) { base.OnMouseEnter(e); if (HoverEffect) { hovered = true; Invalidate(); } }
-        protected override void OnMouseLeave(EventArgs e) { base.OnMouseLeave(e); if (HoverEffect) { hovered = false; Invalidate(); } }
+        void UpdateHover(bool enter) {
+            if (!HoverEffect) return;
+            targetHover = enter ? 1f : 0f;
+            if (animTimer == null) {
+                animTimer = new Timer { Interval = 16 };
+                animTimer.Tick += (s, e) => {
+                    if (Math.Abs(hoverRatio - targetHover) < 0.05f) {
+                        hoverRatio = targetHover;
+                        animTimer.Stop();
+                    } else {
+                        hoverRatio += (targetHover - hoverRatio) * 0.18f;
+                    }
+                    Invalidate();
+                };
+            }
+            if (!animTimer.Enabled) animTimer.Start();
+        }
+        protected override void OnVisibleChanged(EventArgs e) { base.OnVisibleChanged(e); if(!Visible){if(animTimer!=null)animTimer.Stop();hoverRatio=targetHover=0;} }
+        protected override void OnMouseEnter(EventArgs e) { base.OnMouseEnter(e); UpdateHover(true); }
+        protected override void OnMouseLeave(EventArgs e) { base.OnMouseLeave(e); UpdateHover(false); }
         protected override void OnPaint(PaintEventArgs e) {
             var p = Palette ?? Xiaolu.Desktop.Palette.Find("浅樱粉");
             e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
             e.Graphics.Clear(Parent == null ? p.Background : Parent.BackColor);
             Rectangle rect = new Rectangle(0, 0, Width - 1, Height - 1);
             if (rect.Width <= Radius * 2 || rect.Height <= Radius * 2) return;
-            Color bg = (HoverEffect && hovered) ? p.Selection : p.Surface;
+            Color bg = HoverEffect ? ModernUI.ColorLerp(p.Surface, p.Selection, hoverRatio) : p.Surface;
             using (var path = RoundedTrayMenu.Shape(rect, Radius)) {
                 using (var brush = new SolidBrush(bg)) e.Graphics.FillPath(brush, path);
                 if (ShowBorder) using (var pen = new Pen(p.Line, 1f)) e.Graphics.DrawPath(pen, path);
             }
+        }
+        protected override void Dispose(bool disposing) {
+            if (disposing && animTimer != null) animTimer.Dispose();
+            base.Dispose(disposing);
         }
     }
 
@@ -75,6 +112,7 @@ namespace Xiaolu.Desktop {
         internal Palette Palette;
         BadgeTone tone = BadgeTone.Neutral;
         internal BadgeTone Tone { get { return tone; } set { tone = value; Invalidate(); } }
+        internal bool Pulse = false;
         public StatusBadge() {
             SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer, true);
             Height = 28; Width = 110; Font = new Font("Microsoft YaHei UI", 9);
@@ -106,52 +144,80 @@ namespace Xiaolu.Desktop {
                 using (var pen = new Pen(p.Line, 1f)) e.Graphics.DrawPath(pen, path);
             }
             int dotSize = 6, dotX = 10, dotY = (Height - dotSize) / 2;
+            if (Pulse) {
+                double wave = (DateTime.UtcNow.Ticks / 10000 % 1600) / 1600.0;
+                float alpha = 0.4f + 0.6f * (float)Math.Sin(wave * Math.PI);
+                int haloSize = dotSize + (int)(6 * (1f - alpha));
+                int haloX = dotX - (haloSize - dotSize) / 2, haloY = dotY - (haloSize - dotSize) / 2;
+                using (var haloBrush = new SolidBrush(Color.FromArgb((int)(75 * alpha), dotColor))) {
+                    e.Graphics.FillEllipse(haloBrush, haloX, haloY, haloSize, haloSize);
+                }
+            }
             using (var dotBrush = new SolidBrush(dotColor)) e.Graphics.FillEllipse(dotBrush, dotX, dotY, dotSize, dotSize);
             TextRenderer.DrawText(e.Graphics, Text, Font, new Rectangle(dotX + dotSize + 6, 0, Width - (dotX + dotSize + 10), Height), textColor, TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis);
         }
     }
 
     internal class ModernHomeCard : RoundCardPanel {
+        readonly OwnedIconFont iconFont=new OwnedIconFont();
+        Font titleFont,descriptionFont;
         internal string CardIcon { get; set; }
-        internal string CardTitle { get; set; }
-        internal string CardDescription { get; set; }
-        internal string BadgeText { get; set; }
-        internal BadgeTone BadgeTone { get; set; }
+        internal string CardTitle { get{return AccessibleName;} set{AccessibleName=value;Invalidate();} }
+        internal string CardDescription { get{return AccessibleDescription;} set{AccessibleDescription=value;Invalidate();} }
         public ModernHomeCard() {
-            Radius = 12;
+            Radius = 14;
+            SetStyle(ControlStyles.Selectable,true);TabStop=true;AccessibleRole=AccessibleRole.PushButton;
             Cursor = Cursors.Hand;
             HoverEffect = true;
-            Height = 118;
-            Padding = new Padding(20, 16, 20, 16);
+            Height = 138;
+            Padding = new Padding(18, 16, 18, 16);
         }
         protected override void OnPaint(PaintEventArgs e) {
             base.OnPaint(e);
             var p = Palette ?? Xiaolu.Desktop.Palette.Find("浅樱粉");
             e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
 
-            // 绘制卡片图标胶囊
-            int iconBoxSize = 44;
-            Rectangle iconBox = new Rectangle(Padding.Left, Padding.Top + 4, iconBoxSize, iconBoxSize);
-            using (var boxPath = RoundedTrayMenu.Shape(iconBox, 10)) {
-                using (var brush = new SolidBrush(p.Selection)) e.Graphics.FillPath(brush, boxPath);
+            // 1. 图标胶囊：固定尺寸 48x48，完全居中，移除缩放抖动
+            int iconBoxSize = 48;
+            int boxY = Padding.Top + (Height - Padding.Vertical - iconBoxSize) / 2;
+            Rectangle iconBox = new Rectangle(Padding.Left, boxY, iconBoxSize, iconBoxSize);
+            using (var boxPath = RoundedTrayMenu.Shape(iconBox, 14)) {
+                Color g1 = p.Selection, g2 = Color.FromArgb(Math.Min(255, p.Selection.R + 12), Math.Min(255, p.Selection.G + 10), Math.Min(255, p.Selection.B + 16));
+                using (var brush = new LinearGradientBrush(iconBox, g1, g2, 135f)) e.Graphics.FillPath(brush, boxPath);
+                using (var pen = new Pen(Color.FromArgb(160, p.Accent), 1f)) e.Graphics.DrawPath(pen, boxPath);
             }
             if (!String.IsNullOrEmpty(CardIcon)) {
-                using (var icFont = ModernUI.GetIconFont(18)) {
-                    TextRenderer.DrawText(e.Graphics, CardIcon, icFont, iconBox, p.Accent, TextFormatFlags.VerticalCenter | TextFormatFlags.HorizontalCenter | TextFormatFlags.SingleLine);
+                {
+                    var icFont=iconFont.Get(19);
+                    // 使用 NoPadding 和精确居中，彻底消除偏左偏移
+                    TextRenderer.DrawText(e.Graphics, CardIcon, icFont, iconBox, p.Accent, TextFormatFlags.NoPadding | TextFormatFlags.VerticalCenter | TextFormatFlags.HorizontalCenter | TextFormatFlags.SingleLine);
                 }
             }
 
-            // 绘制标题
-            int textX = iconBox.Right + 16;
+            // 2. 绘制标题（大字号，悬浮时平滑染色）
+            int textX = Padding.Left + 48 + 14;
             int textWidth = Width - textX - Padding.Right;
-            using (var titleFont = new Font(Font.FontFamily, 12, FontStyle.Bold)) {
-                TextRenderer.DrawText(e.Graphics, CardTitle ?? "", titleFont, new Rectangle(textX, Padding.Top + 2, textWidth, 26), p.Text, TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis);
+            if (textWidth < 10) return;
+            Color titleColor = ModernUI.ColorLerp(p.Text, p.Accent, hoverRatio * 0.6f);
+            if(titleFont==null)titleFont=new Font(Font.FontFamily,12.5f,FontStyle.Bold);
+            {
+                TextRenderer.DrawText(e.Graphics, CardTitle ?? "", titleFont, new Rectangle(textX, Padding.Top + 6, textWidth, 28), titleColor, TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis);
             }
 
-            // 绘制副描述
-            using (var descFont = new Font(Font.FontFamily, 9.5f)) {
-                TextRenderer.DrawText(e.Graphics, CardDescription ?? "", descFont, new Rectangle(textX, Padding.Top + 32, textWidth, 42), p.Muted, TextFormatFlags.Top | TextFormatFlags.WordBreak);
+            // 3. 绘制副描述（高度给足 62px，多行完整展示不被裁剪截断）
+            if(descriptionFont==null)descriptionFont=new Font(Font.FontFamily,9.5f);
+            {
+                var descFont=descriptionFont;
+                TextRenderer.DrawText(e.Graphics, CardDescription ?? "", descFont, new Rectangle(textX, Padding.Top + 36, textWidth, 62), p.Muted, TextFormatFlags.Top | TextFormatFlags.WordBreak);
             }
+            if(Focused&&ShowFocusCues)ControlPaint.DrawFocusRectangle(e.Graphics,Rectangle.Inflate(ClientRectangle,-7,-7),p.Accent,p.Surface);
         }
+        protected override void OnKeyDown(KeyEventArgs e){
+            if(e.KeyCode==Keys.Enter||e.KeyCode==Keys.Space){OnClick(EventArgs.Empty);e.Handled=true;e.SuppressKeyPress=true;}base.OnKeyDown(e);
+        }
+        protected override void OnMouseDown(MouseEventArgs e){if(e.Button==MouseButtons.Left)Focus();base.OnMouseDown(e);}
+        protected override void OnFontChanged(EventArgs e){ClearTextFonts();base.OnFontChanged(e);}
+        void ClearTextFonts(){if(titleFont!=null){titleFont.Dispose();titleFont=null;}if(descriptionFont!=null){descriptionFont.Dispose();descriptionFont=null;}}
+        protected override void Dispose(bool disposing){if(disposing){iconFont.Dispose();ClearTextFonts();}base.Dispose(disposing);}
     }
 }

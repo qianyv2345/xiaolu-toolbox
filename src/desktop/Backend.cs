@@ -35,7 +35,7 @@ namespace Xiaolu.Desktop {
                     var data=Data.Parse(File.ReadAllText(FilePath,Encoding.UTF8));settings.Theme=Data.Text(data,"theme");settings.LastDirectory=Data.Text(data,"lastDirectory");settings.RuntimePath=Data.Text(data,"runtime");settings.Projects=Data.Obj(Data.Get(data,"projects"));
                 }else{
                     string previous=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"ResolveBatchExeTest","0.9.7","payload","BatchTimelineExport.theme.txt");
-                    if(File.Exists(previous)){string key=File.ReadAllText(previous).Trim();string[] ids={"black","white","graphite","blue","pink","green","resolve"},names={"曜石黑","纯净白","石墨灰","雾霭蓝","浅樱粉","浅薄荷","达芬奇经典"};int number=Array.IndexOf(ids,key);if(number>=0)settings.Theme=names[number];}
+                    if(File.Exists(previous)){string key=File.ReadAllText(previous).Trim();string[] ids={"black","white","graphite","blue","pink","green","resolve"},names={"曜石黑","纯净白","石墨灰","雾霭蓝","浅樱粉","浅薄荷","香草暖咖"};int number=Array.IndexOf(ids,key);if(number>=0)settings.Theme=names[number];}
                 }
             }catch{}return settings;
         }

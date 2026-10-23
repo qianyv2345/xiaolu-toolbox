@@ -22,7 +22,7 @@ namespace Xiaolu.Obs {
         readonly object gate=new object();
         // ClientWebSocket 同一时刻只允许一个 Send 未完成，并发请求必须排队。
         readonly SemaphoreSlim sendLock=new SemaphoreSlim(1,1);
-        ClientWebSocket socket;CancellationTokenSource lifetime;int counter;
+        WebSocket socket;CancellationTokenSource lifetime;int counter,generation;
         internal string StudioVersion="",WebSocketVersion="";internal int RpcVersion=1;
         internal event Action<string,object> EventReceived;
         internal event Action<string> Closed;
@@ -33,12 +33,13 @@ namespace Xiaolu.Obs {
         internal async Task ConnectAsync(string host,int port,string password,int timeoutMs){
             Reset();
             var client=new ClientWebSocket();client.Options.KeepAliveInterval=TimeSpan.FromSeconds(10);
-            socket=client;lifetime=new CancellationTokenSource();
+            var source=new CancellationTokenSource();int version;
+            lock(gate){socket=client;lifetime=source;version=generation;}
             try{
-                using(var attempt=CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token)){
+                using(var attempt=CancellationTokenSource.CreateLinkedTokenSource(source.Token)){
                     attempt.CancelAfter(timeoutMs);
                     await client.ConnectAsync(new Uri("ws://"+host+":"+port+"/"),attempt.Token);
-                    string helloText=await ReceiveTextAsync(attempt.Token);
+                    string helloText=await ReceiveTextAsync(client,attempt.Token);
                     if(helloText==null)throw new ObsException("OBS 未返回握手信息。");
                     var hello=Data.Obj(Data.Parse(helloText));
                     if(Data.Number(hello,"op")!=0)throw new ObsException("OBS 握手消息格式不正确。");
@@ -49,14 +50,15 @@ namespace Xiaolu.Obs {
                     var authentication=Data.Obj(Data.Get(info,"authentication"));
                     string salt=Data.Text(authentication,"salt");
                     if(!String.IsNullOrEmpty(salt))identity["authentication"]=Authenticate(password,salt,Data.Text(authentication,"challenge"));
-                    await SendTextAsync(Data.Serialize(Data.Map("op",1,"d",identity)),attempt.Token);
-                    string identifiedText=await ReceiveTextAsync(attempt.Token);
+                    await SendTextAsync(client,Data.Serialize(Data.Map("op",1,"d",identity)),attempt.Token);
+                    string identifiedText=await ReceiveTextAsync(client,attempt.Token);
                     if(identifiedText==null)throw new ObsException("OBS 拒绝了连接：端口可能被其他 OBS 实例占用，或密码不匹配。");
                     if(Data.Number(Data.Obj(Data.Parse(identifiedText)),"op")!=2)throw new ObsException("OBS 拒绝了连接：端口可能被其他 OBS 实例占用，或密码不匹配。");
                 }
-                ReceiveLoopAsync(lifetime.Token);
+                if(!IsCurrent(client,version))throw new ObsException("OBS 连接已被替换。");
+                ReceiveLoopAsync(client,version,source.Token);
             }catch(Exception error){
-                Reset();
+                ResetConnection(client,version);
                 if(error is ObsException)throw;
                 throw new ObsException("无法连接 OBS："+error.Message);
             }
@@ -66,14 +68,17 @@ namespace Xiaolu.Obs {
         static string Hash(string value){using(var sha=SHA256.Create())return Convert.ToBase64String(sha.ComputeHash(Encoding.UTF8.GetBytes(value)));}
 
         internal async Task<Dictionary<string,object>> RequestAsync(string type,object data,int timeoutMs=RequestTimeout){
-            if(!Connected)throw new ObsException("OBS 尚未连接。");
             string id=Interlocked.Increment(ref counter).ToString();
             var completion=new TaskCompletionSource<Dictionary<string,object>>(TaskCreationOptions.RunContinuationsAsynchronously);
-            lock(gate)pending[id]=completion;
+            WebSocket connection;CancellationToken token;
+            lock(gate){
+                connection=socket;
+                if(connection==null||connection.State!=WebSocketState.Open||lifetime==null)throw new ObsException("OBS 尚未连接。");
+                token=lifetime.Token;pending[id]=completion;
+            }
             var request=new Dictionary<string,object>();request["requestType"]=type;request["requestId"]=id;if(data!=null)request["requestData"]=data;
             var watch=Stopwatch.StartNew();if(Trace!=null&&type!="GetSourceScreenshot"&&type!="GetRecordStatus")Trace("REQUEST "+type);
-            var token=lifetime==null?CancellationToken.None:lifetime.Token;
-            try{await SendTextAsync(Data.Serialize(Data.Map("op",6,"d",request)),token);}
+            try{await SendTextAsync(connection,Data.Serialize(Data.Map("op",6,"d",request)),token);}
             catch(Exception error){lock(gate)pending.Remove(id);throw new ObsException("向 OBS 发送请求失败："+error.Message);}
             var finished=await Task.WhenAny(completion.Task,Task.Delay(timeoutMs));
             if(finished!=completion.Task){lock(gate)pending.Remove(id);throw new ObsException("OBS 请求超时："+type);}
@@ -81,15 +86,13 @@ namespace Xiaolu.Obs {
             catch(Exception error){if(Trace!=null)Trace("FAILED "+type+" ms="+watch.ElapsedMilliseconds+" "+error.Message);throw;}
         }
 
-        async Task SendTextAsync(string text,CancellationToken token){
-            var client=socket;if(client==null)throw new ObsException("OBS 尚未连接。");
+        async Task SendTextAsync(WebSocket client,string text,CancellationToken token){
             byte[] bytes=Encoding.UTF8.GetBytes(text);
             await sendLock.WaitAsync(token);
             try{await client.SendAsync(new ArraySegment<byte>(bytes),WebSocketMessageType.Text,true,token);}
             finally{sendLock.Release();}
         }
-        async Task<string> ReceiveTextAsync(CancellationToken token){
-            var client=socket;if(client==null)return null;
+        async Task<string> ReceiveTextAsync(WebSocket client,CancellationToken token){
             var buffer=new byte[16384];using(var collected=new MemoryStream()){
             while(true){
                 var result=await client.ReceiveAsync(new ArraySegment<byte>(buffer),token);
@@ -101,28 +104,36 @@ namespace Xiaolu.Obs {
             return Encoding.UTF8.GetString(collected.ToArray());
             }
         }
-        async void ReceiveLoopAsync(CancellationToken token){
+        // 重连后旧接收操作仍可能完成；固定连接与代次，避免把旧消息/关闭回调交给新会话。
+        bool IsCurrent(WebSocket connection,int version){lock(gate)return socket==connection&&generation==version;}
+        async void ReceiveLoopAsync(WebSocket connection,int version,CancellationToken token){
             string reason="OBS 连接已断开。";
             try{
                 while(!token.IsCancellationRequested){
-                    string text=await ReceiveTextAsync(token);
+                    string text=await ReceiveTextAsync(connection,token);
                     if(text==null){reason="OBS 已关闭连接。";break;}
-                    Dispatch(Data.Obj(Data.Parse(text)));
+                    Dispatch(Data.Obj(Data.Parse(text)),connection,version);
                 }
             }catch(Exception error){if(!token.IsCancellationRequested)reason="OBS 连接中断："+error.Message;}
-            FailAll(reason);
-            if(Closed!=null)Closed(reason);
+            lock(gate){
+                if(socket!=connection||generation!=version||token.IsCancellationRequested)return;
+                FailAll(reason);
+                if(Closed!=null)Closed(reason);
+            }
         }
-        void Dispatch(Dictionary<string,object> message){
-            int operation=Data.Number(message,"op");var body=Data.Obj(Data.Get(message,"d"));
-            if(operation==7){
-                string id=Data.Text(body,"requestId");TaskCompletionSource<Dictionary<string,object>> completion;
-                lock(gate){if(!pending.TryGetValue(id,out completion))return;pending.Remove(id);}
-                var status=Data.Obj(Data.Get(body,"requestStatus"));
-                if(Data.Bool(status,"result"))completion.TrySetResult(Data.Obj(Data.Get(body,"responseData")));
-                else completion.TrySetException(new ObsException(Describe(status),Data.Text(status,"code")));
-            }else if(operation==5){
-                if(EventReceived!=null)EventReceived(Data.Text(body,"eventType"),Data.Get(body,"eventData"));
+        void Dispatch(Dictionary<string,object> message,WebSocket connection,int version){
+            lock(gate){
+                if(socket!=connection||generation!=version)return;
+                int operation=Data.Number(message,"op");var body=Data.Obj(Data.Get(message,"d"));
+                if(operation==7){
+                    string id=Data.Text(body,"requestId");TaskCompletionSource<Dictionary<string,object>> completion;
+                    if(!pending.TryGetValue(id,out completion))return;pending.Remove(id);
+                    var status=Data.Obj(Data.Get(body,"requestStatus"));
+                    if(Data.Bool(status,"result"))completion.TrySetResult(Data.Obj(Data.Get(body,"responseData")));
+                    else completion.TrySetException(new ObsException(Describe(status),Data.Text(status,"code")));
+                }else if(operation==5){
+                    if(EventReceived!=null)EventReceived(Data.Text(body,"eventType"),Data.Get(body,"eventData"));
+                }
             }
         }
         static string Describe(Dictionary<string,object> status){
@@ -135,13 +146,17 @@ namespace Xiaolu.Obs {
             lock(gate){waiting=new TaskCompletionSource<Dictionary<string,object>>[pending.Count];pending.Values.CopyTo(waiting,0);pending.Clear();}
             foreach(var item in waiting)item.TrySetException(new ObsException(reason));
         }
-        internal void Reset(){
-            var source=lifetime;lifetime=null;
+        void ResetConnection(WebSocket connection,int version){
+            CancellationTokenSource source;WebSocket client;
+            lock(gate){
+                if(connection!=null&&(socket!=connection||generation!=version))return;
+                generation++;source=lifetime;lifetime=null;client=socket;socket=null;
+                FailAll("OBS 连接已关闭。");
+            }
             if(source!=null){try{source.Cancel();}catch{}source.Dispose();}
-            var client=socket;socket=null;
             if(client!=null){try{client.Abort();}catch{}client.Dispose();}
-            FailAll("OBS 连接已关闭。");
         }
+        internal void Reset(){ResetConnection(null,0);}
         public void Dispose(){Reset();}
     }
 }

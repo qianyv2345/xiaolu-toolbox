@@ -28,6 +28,19 @@ namespace Xiaolu.Desktop {
         }
     }
     internal sealed class SoftComboBox:ComboBox {
+        [StructLayout(LayoutKind.Sequential)]
+        struct PAINTSTRUCT {
+            internal IntPtr hdc;
+            internal bool fErase;
+            internal RoundedComboPopup.Rect rcPaint;
+            internal bool fRestore;
+            internal bool fIncUpdate;
+            [MarshalAs(UnmanagedType.ByValArray, SizeConst = 32)]
+            internal byte[] rgbReserved;
+        }
+        [DllImport("user32.dll")]static extern IntPtr BeginPaint(IntPtr hWnd, out PAINTSTRUCT lpPaint);
+        [DllImport("user32.dll")]static extern bool EndPaint(IntPtr hWnd, ref PAINTSTRUCT lpPaint);
+
         internal Palette Palette;
         readonly RoundedComboPopup popup=new RoundedComboPopup();
         internal bool PopupRounded {get{return popup.Rounded;}}
@@ -39,10 +52,28 @@ namespace Xiaolu.Desktop {
         protected override void OnSelectedIndexChanged(EventArgs e){base.OnSelectedIndexChanged(e);Invalidate();}
         protected override void Dispose(bool disposing){if(disposing)popup.Detach();base.Dispose(disposing);}
         protected override void WndProc(ref Message m){
-            base.WndProc(ref m);
-            if((m.Msg==0x000f||m.Msg==0x0317||m.Msg==0x0318)&&DropDownStyle==ComboBoxStyle.DropDownList&&IsHandleCreated){
-                using(var g=(m.Msg==0x0317||m.Msg==0x0318)&&m.WParam!=IntPtr.Zero?Graphics.FromHdc(m.WParam):Graphics.FromHwnd(Handle))PaintClosed(g);
+            if(m.Msg==0x0014){m.Result=(IntPtr)1;return;}
+            if(m.Msg==0x000f&&DropDownStyle==ComboBoxStyle.DropDownList&&IsHandleCreated){
+                PAINTSTRUCT ps;
+                IntPtr hdc=BeginPaint(Handle,out ps);
+                if(hdc!=IntPtr.Zero){
+                    try{
+                        using(var g=Graphics.FromHdc(hdc))PaintClosed(g);
+                    }finally{
+                        EndPaint(Handle,ref ps);
+                    }
+                }
+                m.Result=IntPtr.Zero;
+                return;
             }
+            if((m.Msg==0x0317||m.Msg==0x0318)&&DropDownStyle==ComboBoxStyle.DropDownList&&IsHandleCreated){
+                if(m.WParam!=IntPtr.Zero){
+                    using(var g=Graphics.FromHdc(m.WParam))PaintClosed(g);
+                }
+                m.Result=IntPtr.Zero;
+                return;
+            }
+            base.WndProc(ref m);
         }
         void PaintClosed(Graphics g){
             var p=Palette??Tag as Palette??Xiaolu.Desktop.Palette.Find("浅樱粉");using(var brush=new SolidBrush(p.Surface))g.FillRectangle(brush,ClientRectangle);

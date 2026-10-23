@@ -1,5 +1,5 @@
 from pathlib import Path
-import argparse,hashlib,json,shutil,subprocess,zipfile
+import argparse,filecmp,hashlib,json,shutil,subprocess,zipfile
 parser=argparse.ArgumentParser()
 parser.add_argument('--recording',action='store_true',help='Build with the private portable OBS recording backend')
 parser.add_argument('--no-zip',action='store_true',help='Skip ZIP creation during local iteration')
@@ -11,8 +11,8 @@ parser.add_argument('--jianying-runtime',type=Path,help='Use an existing prepare
 parser.set_defaults(recording=True,jianying=True)
 options=parser.parse_args()
 root=Path(__file__).resolve().parents[1];build=root/'work/independent-build';build.mkdir(parents=True,exist_ok=True)
-name='小鹿的妙妙工具箱_独立EXE_v6.2.25_整合版' if options.jianying else '小鹿的妙妙工具箱_独立EXE_v6.2.25_OBS试用版'
-if not options.recording:name='小鹿的妙妙工具箱_独立EXE_v6.2.25_剪映版' if options.jianying else '小鹿的妙妙工具箱_独立EXE_v6.2.25_精简检查版'
+name='小鹿的妙妙工具箱_独立EXE_v6.3.2_整合版' if options.jianying else '小鹿的妙妙工具箱_独立EXE_v6.3.2_OBS试用版'
+if not options.recording:name='小鹿的妙妙工具箱_独立EXE_v6.3.2_剪映版' if options.jianying else '小鹿的妙妙工具箱_独立EXE_v6.3.2_精简检查版'
 out=(options.output or root/'outputs'/name).resolve()
 runtime=(options.jianying_runtime or root/'outputs/jianying-runtime').resolve()
 if options.jianying:
@@ -33,7 +33,11 @@ elif (out/'jianying-runtime').exists():raise SystemExit('输出目录保留了�
 out.mkdir(parents=True,exist_ok=True)
 if options.jianying:
  bundled_runtime=out/'jianying-runtime'
- if runtime!=bundled_runtime:shutil.copytree(runtime,bundled_runtime,dirs_exist_ok=True)
+ def copy_runtime_file(source,destination):
+  # Local iterations keep the identical, large runtime untouched.
+  if not Path(destination).is_file() or not filecmp.cmp(source,destination,shallow=False):shutil.copy2(source,destination)
+  return str(destination)
+ if runtime!=bundled_runtime:shutil.copytree(runtime,bundled_runtime,dirs_exist_ok=True,copy_function=copy_runtime_file,ignore=shutil.ignore_patterns('__pycache__','*.pyc','*.pyo','*.baiduyun.uploading.cfg'))
  shutil.copy2(root/'src/connectors/jianying/ocr_worker.py',bundled_runtime/'ocr_worker.py')
 if options.recording:
  from prepare_obs_runtime import prepare
@@ -55,7 +59,7 @@ if options.recording:
  cmd+=[str(p) for p in sorted((root/'src/connectors/recording').glob('*.cs'))]
  cmd+=[str(p) for p in sorted((root/'src/connectors/obs').glob('*.cs'))]
 subprocess.run(cmd,check=True)
-(out/'使用说明.txt').write_text('''小鹿的妙妙工具箱 · 独立版 6.2.25
+(out/'使用说明.txt').write_text('''小鹿的妙妙工具箱 · 独立版 6.3.2
 
 直接运行 小鹿的妙妙工具箱.exe，界面不依赖达芬奇窗口，可在达芬奇未启动时打开。
 使用达芬奇功能时，请运行达芬奇 Studio，打开项目，并将外部脚本设为 Local / 本地。
@@ -74,6 +78,8 @@ subprocess.run(cmd,check=True)
 运行前请选择与剪映一致的快捷键方案。运行时占用前台鼠标键盘，Esc 或“停止”中止。
 字幕识别/文稿匹配由剪映执行；工具箱界面 OCR 离线运行，不使用 GPT。
 现有达芬奇插件保持 v5.7，不受独立版影响。
+
+文件工具：批量新建电脑文件夹；编号支持 1-3,6-8 或 1.2.3.6.7.8，可设前后缀和补零，也可每行输入一个自定义名称。修改后自动预览，勾选后创建，已有同名目录或文件跳过。
 
 配置：文档\\小鹿的妙妙工具箱\\设置.json
 运行日志：%LOCALAPPDATA%\\XiaoluToolbox\\6.0\\logs
@@ -132,8 +138,9 @@ OBS 防火墙提示可点取消，本机录制无需外部网络入站。永久�
   (out/'OBS-LICENSE.txt').write_bytes(archive.read('data/obs-studio/license/gplv2.txt'))
  (out/'obs-runtime.json').write_text(__import__('json').dumps({'name':'OBS Studio','version':'32.2.2','payload_sha256':__import__('hashlib').sha256(obs_payload.read_bytes()).hexdigest(),'upstream':'https://github.com/obsproject/obs-studio/releases/tag/32.2.2','source':'https://github.com/obsproject/obs-studio/tree/32.2.2','private_config':True,'format':'hybrid_mp4'},indent=2),encoding='utf-8')
  (out/'第三方组件与源码.txt').write_text('OBS Studio 32.2.2，采用 GPL-2.0-or-later，许可证见 OBS-LICENSE.txt。\n组件基于官方便携版，移除浏览器模块及调试符号，未修改 OBS 源码。\n官方原包及上游源码：https://github.com/obsproject/obs-studio/releases/tag/32.2.2\n完整源码及依赖构建说明：https://github.com/obsproject/obs-studio/tree/32.2.2\nOBS 各第三方依赖保留原有许可证；上述许可不替本工具箱仓库选择整体授权。\n',encoding='utf-8-sig')
+with (out/'使用说明.txt').open('a',encoding='utf-8') as f:f.write('\n6.3.0 整合优化：剪映批量字幕与 OBS 录屏合入同一工具箱；侧栏选中条平滑滑动、颜色渐变，支持七套主题。修复图标字体重复释放及 OBS 旧连接回调干扰新连接。\n')
 if not options.no_zip:
  with zipfile.ZipFile(str(out)+'.zip','w',zipfile.ZIP_DEFLATED) as z:
   for p in out.rglob('*'):
-   if p.is_file():z.write(p,out.name+'/'+p.relative_to(out).as_posix())
+   if p.is_file() and '__pycache__' not in p.parts and p.suffix not in ('.pyc','.pyo') and not p.name.endswith('.baiduyun.uploading.cfg'):z.write(p,out.name+'/'+p.relative_to(out).as_posix())
 print(out)

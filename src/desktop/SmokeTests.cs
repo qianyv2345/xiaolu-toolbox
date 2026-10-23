@@ -14,7 +14,7 @@ namespace Xiaolu.Desktop {
             CheckCaptureControlStability();
 #endif
             Check(Owner==null,"standalone window is not owned by Resolve");
-            Check(navigation.Count==(RecordingBuild?5:4)&&navigation.ContainsKey("达芬奇")&&!navigation.ContainsKey("文件夹同步"),"module navigation hierarchy");
+            Check(navigation.Count==(RecordingBuild?6:5)&&navigation.ContainsKey("文件工具")&&navigation.ContainsKey("达芬奇")&&!navigation.ContainsKey("文件夹同步"),"module navigation hierarchy");
             Check(!pages["首页"].Controls.Cast<Control>().SelectMany(Descendants).Any(c=>c is SoftButton),"home quick actions removed");
             Check(statusLabel.Text=="","no startup footer remark");
             string mixed=Path.Combine(folder,"中文 日志目录").Replace('\\','/');string prepared=FolderLauncher.Prepare(mixed);Check(Directory.Exists(prepared)&&!prepared.Contains("/"),"normalized directory path with spaces and Chinese");
@@ -50,6 +50,7 @@ namespace Xiaolu.Desktop {
             using(var dialog=CreateExportDialog()){dialog.Show(this);CheckDialogCorners(dialog);CaptureWindow(dialog,Path.Combine(folder,"08-export.png"));dialog.Close();}
             Navigate("达芬奇");SelectResolveView("文件夹同步");Check(resolvePages["文件夹同步"].Parent==resolveContent,"sync nested in Resolve module");Check(syncSource.Parent is RoundedInputFrame&&syncTarget.Parent is RoundedInputFrame,"rounded sync inputs");CaptureWindow(this,Path.Combine(folder,"09-sync.png"));
 #if RECORDING
+            Navigate("录屏");CaptureWindow(this,Path.Combine(folder,"11-recording.png"));
             using(var keysDialog=new CaptureHotkeyDialog(this,CurrentPalette,captureStartKey,capturePauseKey,TryApplyCaptureKeys)){
                 keysDialog.Show(this);CheckDialogCorners(keysDialog);var input=(TextBox)keysDialog.Controls.Find("CaptureStartKey",true)[0];
                 var command=typeof(CaptureKeyBox).GetMethod("ProcessCmdKey",System.Reflection.BindingFlags.Instance|System.Reflection.BindingFlags.NonPublic);

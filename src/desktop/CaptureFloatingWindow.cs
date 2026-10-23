@@ -43,9 +43,11 @@ namespace Xiaolu.Desktop {
             using(var graphics=CreateGraphics())dpiScale=graphics.DpiX/96f;
             Font=new Font("Microsoft YaHei UI",10);AutoScaleMode=AutoScaleMode.None;DoubleBuffered=true;Cursor=Cursors.Hand;
             state=new Label{Text="就绪",TextAlign=ContentAlignment.MiddleLeft};clock=new Label{Text=timeText,TextAlign=ContentAlignment.MiddleCenter};
-            main=UI.Button("主窗",(s,e)=>restore());collapse=UI.Button("收起",(s,e)=>SetPresentation(true));close=UI.Button("×",(s,e)=>HideFloating());
-            StartButton=UI.Button("开始",async(s,e)=>await ActivateCompact(),98,true);
-            PauseButton=UI.Button("暂停",(s,e)=>pause());StopButton=UI.Button("结束",async(s,e)=>await InvokeStop());
+            main=UI.Button("主窗",(s,e)=>restore());collapse=UI.Button("收起",(s,e)=>SetPresentation(true));close=UI.Button("✕",(s,e)=>HideFloating());
+            main.Ghost=true;collapse.Ghost=true;close.Ghost=true;close.Danger=true;
+            StartButton=UI.Button("开始",async(s,e)=>await ActivateCompact(),98,true);StartButton.Icon=Icons.Record;
+            PauseButton=UI.Button("暂停",(s,e)=>pause());PauseButton.Icon=Icons.Pause;
+            StopButton=UI.Button("结束",async(s,e)=>await InvokeStop());StopButton.Icon=Icons.Stop;StopButton.Danger=true;
             foreach(Control control in new Control[]{state,clock,main,collapse,close,StartButton,PauseButton,StopButton})Controls.Add(control);
             foreach(Control button in new Control[]{main,collapse,close,StartButton,PauseButton,StopButton})button.MouseUp+=(s,e)=>{if(e.Button==MouseButtons.Right)menu.Show(Cursor.Position);};
             foreach(Control surface in new Control[]{this,state,clock}){
@@ -77,8 +79,8 @@ namespace Xiaolu.Desktop {
         int S(int value){return Math.Max(1,(int)Math.Round(value*percent/100.0*dpiScale));}
         void Place(Control control,int x,int y,int w,int h){control.Bounds=new Rectangle(S(x),S(y),S(w),S(h));}
         void LayoutPanel(){
-            Place(state,12,8,78,34);Place(clock,90,8,136,34);Place(main,236,8,52,32);Place(collapse,294,8,54,32);Place(close,354,8,34,32);
-            Place(StartButton,12,56,116,38);Place(PauseButton,140,56,116,38);Place(StopButton,268,56,120,38);
+            Place(state,14,9,72,30);Place(clock,86,9,138,30);Place(main,232,9,52,30);Place(collapse,288,9,52,30);Place(close,348,9,38,30);
+            Place(StartButton,14,54,116,40);Place(PauseButton,142,54,116,40);Place(StopButton,270,54,116,40);
             foreach(Control control in Controls){var old=control.Font;control.Font=new Font(Font.FontFamily,(control==clock?17:10)*percent/100f,control==clock?FontStyle.Bold:FontStyle.Regular);if(old!=Font)old.Dispose();}
             var scaled=new Bitmap(S(36),S(36));using(var graphics=Graphics.FromImage(scaled)){
                 graphics.InterpolationMode=System.Drawing.Drawing2D.InterpolationMode.HighQualityBicubic;graphics.PixelOffsetMode=System.Drawing.Drawing2D.PixelOffsetMode.HighQuality;
@@ -126,7 +128,13 @@ namespace Xiaolu.Desktop {
         void HideFloating(){menu.Close();Hide();if(hidden!=null)hidden();}
         internal void ShowFloating(){KeepOnScreen();Show();}
         void KeepOnScreen(){var area=Screen.FromPoint(new Point(Left+Width/2,Top+Height/2)).WorkingArea;Location=new Point(Math.Max(area.Left,Math.Min(Left,area.Right-Width)),Math.Max(area.Top,Math.Min(Top,area.Bottom-Height)));}
-        internal void Style(Palette value){if(palette==value)return;palette=value;value.Apply(this);StyleMenu(menu);Invalidate();}
+        internal void Style(Palette value){if(palette==value)return;palette=value;value.Apply(this);UpdateColors();StyleMenu(menu);Invalidate();}
+        void UpdateColors(){
+            var p=palette??Palette.Find("浅樱粉");BackColor=p.Surface;state.BackColor=p.Surface;clock.BackColor=p.Surface;clock.ForeColor=p.Text;
+            if(recordingState==CaptureState.Recording)state.ForeColor=Color.FromArgb(235,65,85);
+            else if(recordingState==CaptureState.Paused)state.ForeColor=Color.FromArgb(220,135,40);
+            else state.ForeColor=p.Muted;
+        }
         void StyleMenu(RoundedTrayMenu target){target.BackColor=(palette??Palette.Find("浅樱粉")).Surface;target.Renderer=new FloatingMenuRenderer(palette??Palette.Find("浅樱粉"));foreach(ToolStripItem item in target.Items){item.ForeColor=Convert.ToString(item.Tag)=="exit"?Color.FromArgb(222,66,87):(palette??Palette.Find("浅樱粉")).Text;var parent=item as ToolStripMenuItem;if(parent!=null&&parent.DropDown is RoundedTrayMenu)StyleMenu((RoundedTrayMenu)parent.DropDown);}}
         internal void UpdateState(CaptureState value,TimeSpan elapsed,bool start,bool pause,bool stop,bool isPreparing){
             recordingState=value;preparing=isPreparing;
@@ -134,6 +142,7 @@ namespace Xiaolu.Desktop {
             timeText=((int)elapsed.TotalHours).ToString("D2")+elapsed.ToString(@"\:mm\:ss");clock.Text=timeText;
             state.Text=preparing||value==CaptureState.Starting?"准备中":value==CaptureState.Recording?"● 录制中":value==CaptureState.Paused?"已暂停":value==CaptureState.Stopping?"保存中":value==CaptureState.Failed?"录制失败":"就绪";
             StartButton.Enabled=start;PauseButton.Enabled=pause;StopButton.Enabled=stop;PauseButton.Text=value==CaptureState.Paused?"继续":"暂停";
+            UpdateColors();
             if(wasActive!=active)ResizePresentation(true);UpdateAccessibility();Invalidate();
         }
         void UpdateAccessibility(){string text=compact?(active?state.Text+" "+timeText+"；点内侧按钮结束并保存，点外圈或时间展开面板":"点中心 Logo 开始录制，点外圈展开面板"):"录屏悬浮面板";AccessibleName=text;}
@@ -142,18 +151,30 @@ namespace Xiaolu.Desktop {
         protected override void OnPaint(PaintEventArgs e){
             base.OnPaint(e);var p=palette??Palette.Find("浅樱粉");e.Graphics.SmoothingMode=System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
             int radius=compact?Height/2:Math.Min(Height/2,16);
-            using(var shape=RoundedTrayMenu.Shape(new Rectangle(0,0,Width-1,Height-1),radius))using(var pen=new Pen(p.Line))e.Graphics.DrawPath(pen,shape);
-            if(!compact)return;
+            Rectangle windowRect=new Rectangle(0,0,Width-1,Height-1);
+            using(var shape=RoundedTrayMenu.Shape(windowRect,radius)){
+                using(var brush=new SolidBrush(p.Surface))e.Graphics.FillPath(brush,shape);
+                using(var pen=new Pen(p.Line,1.2f))e.Graphics.DrawPath(pen,shape);
+            }
+            if(!compact){
+                using(var pen=new Pen(p.Line,1f))e.Graphics.DrawLine(pen,S(14),S(46),Width-S(14),S(46));
+                return;
+            }
             var action=CompactActionBounds;
-            if(StopGlyph){using(var brush=new SolidBrush(recordingState==CaptureState.Paused?p.Muted:p.Accent))e.Graphics.FillRectangle(brush,action);}
-            else{
+            if(StopGlyph){
+                using(var stopShape=RoundedTrayMenu.Shape(action,4)){
+                    Color c1=recordingState==CaptureState.Paused?p.Muted:p.Accent;
+                    Color c2=recordingState==CaptureState.Paused?p.Muted:Color.FromArgb(Math.Min(255,p.Accent.R+15),Math.Min(255,p.Accent.G+50),Math.Min(255,p.Accent.B+45));
+                    using(var brush=new System.Drawing.Drawing2D.LinearGradientBrush(action,c1,c2,135f))e.Graphics.FillPath(brush,stopShape);
+                }
+            }else{
                 using(var brush=new TextureBrush(logoDisplay,System.Drawing.Drawing2D.WrapMode.Clamp)){
                     brush.TranslateTransform(action.Left,action.Top);e.Graphics.FillEllipse(brush,action);
                 }
             }
             if(active&&Width>S(110))using(var font=new Font(Font.FontFamily,12*percent/100f,FontStyle.Bold)){
                 string text=preparing||recordingState==CaptureState.Starting?"准备中…":recordingState==CaptureState.Stopping?"保存中…":timeText;
-                TextRenderer.DrawText(e.Graphics,text,font,new Rectangle(S(56),0,Width-S(68),Height),recordingState==CaptureState.Paused?p.Muted:p.Text,TextFormatFlags.VerticalCenter|TextFormatFlags.HorizontalCenter|TextFormatFlags.SingleLine);
+                TextRenderer.DrawText(e.Graphics,text,font,new Rectangle(S(48),0,Width-S(54),Height),recordingState==CaptureState.Paused?p.Muted:p.Text,TextFormatFlags.VerticalCenter|TextFormatFlags.HorizontalCenter|TextFormatFlags.SingleLine);
             }
         }
         protected override void OnFormClosing(FormClosingEventArgs e){if(e.CloseReason==CloseReason.UserClosing){e.Cancel=true;HideFloating();}base.OnFormClosing(e);}
