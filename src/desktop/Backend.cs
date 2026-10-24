@@ -25,6 +25,7 @@ namespace Xiaolu.Desktop {
         internal static object Map(params object[] pairs){var map=new Dictionary<string,object>();for(int i=0;i<pairs.Length;i+=2)map[(string)pairs[i]]=pairs[i+1];return map;}
     }
     internal sealed class Settings {
+        internal bool AlwaysOnTop;
         internal string Theme="浅樱粉",LastDirectory="",RuntimePath="";
         internal Dictionary<string,object> Projects=new Dictionary<string,object>();
         internal static string Folder=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments),"小鹿的妙妙工具箱");
@@ -32,14 +33,14 @@ namespace Xiaolu.Desktop {
         internal static Settings Load(){
             var settings=new Settings();try{
                 if(File.Exists(FilePath)){
-                    var data=Data.Parse(File.ReadAllText(FilePath,Encoding.UTF8));settings.Theme=Data.Text(data,"theme");settings.LastDirectory=Data.Text(data,"lastDirectory");settings.RuntimePath=Data.Text(data,"runtime");settings.Projects=Data.Obj(Data.Get(data,"projects"));
+                    var data=Data.Parse(File.ReadAllText(FilePath,Encoding.UTF8));settings.AlwaysOnTop=Data.Bool(data,"alwaysOnTop");settings.Theme=Data.Text(data,"theme");settings.LastDirectory=Data.Text(data,"lastDirectory");settings.RuntimePath=Data.Text(data,"runtime");settings.Projects=Data.Obj(Data.Get(data,"projects"));
                 }else{
                     string previous=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"ResolveBatchExeTest","0.9.7","payload","BatchTimelineExport.theme.txt");
                     if(File.Exists(previous)){string key=File.ReadAllText(previous).Trim();string[] ids={"black","white","graphite","blue","pink","green","resolve"},names={"曜石黑","纯净白","石墨灰","雾霭蓝","浅樱粉","浅薄荷","香草暖咖"};int number=Array.IndexOf(ids,key);if(number>=0)settings.Theme=names[number];}
                 }
             }catch{}return settings;
         }
-        internal void Save(){Directory.CreateDirectory(Folder);string tmp=FilePath+".tmp";File.WriteAllText(tmp,Data.Serialize(Data.Map("theme",Theme,"lastDirectory",LastDirectory,"runtime",RuntimePath,"projects",Projects)),new UTF8Encoding(false));if(File.Exists(FilePath))File.Replace(tmp,FilePath,null);else File.Move(tmp,FilePath);}
+        internal void Save(){SettingsFile.Write(FilePath,Data.Serialize(Data.Map("theme",Theme,"alwaysOnTop",AlwaysOnTop,"lastDirectory",LastDirectory,"runtime",RuntimePath,"projects",Projects)));}
         internal object Project(string id){object value;return Projects.TryGetValue(id,out value)?value:Data.Map();}
     }
     internal sealed class BackendCommandException:InvalidOperationException {

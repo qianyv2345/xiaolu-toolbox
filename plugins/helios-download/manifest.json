@@ -1,0 +1,15 @@
+{
+  "manifest_version":3,
+  "name":"Helios 视频下载",
+  "version":"1.0.1",
+  "description":"生成完成后交给小鹿工具箱下载，按集数与固定镜头号保存，再由工具箱同步到达芬奇。",
+  "permissions":["storage","activeTab"],
+  "host_permissions":["http://127.0.0.1:18797/*"],
+  "background":{"service_worker":"background.js"},
+  "action":{"default_popup":"popup.html"},
+  "icons":{"16":"icons/16.png","32":"icons/32.png","48":"icons/48.png","128":"icons/128.png"},
+  "content_scripts":[
+    {"matches":["https://helios-web.crazytalkai.com/*"],"js":["watch.js"],"world":"MAIN","run_at":"document_idle"},
+    {"matches":["https://helios-web.crazytalkai.com/*"],"js":["bridge.js"],"run_at":"document_idle"}
+  ]
+}

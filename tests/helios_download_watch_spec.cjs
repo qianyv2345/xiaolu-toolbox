@@ -1,0 +1,21 @@
+const assert=require('node:assert/strict'),fs=require('node:fs'),vm=require('node:vm');
+(async()=>{
+  const project='c0a24d83-1de0-49da-8745-327693e6a61f',events=[],posts=[],requests=[];let tick;
+  const queries=[{queryKey:['chapters',project],state:{data:[{id:59,chapter_number:59},{id:60,chapter_number:60}]}},{queryKey:['clips',59],getObserversCount:()=>1,state:{data:[]}}];
+  const qc={getQueryCache:()=>({getAll:()=>queries})};const button={__reactFiber$test:{memoizedProps:{value:qc}}};
+  const window={addEventListener:(_,f)=>events.push(f),postMessage:(value,origin)=>posts.push({value,origin})};
+  const location={pathname:'/projects/'+project,origin:'https://helios-web.crazytalkai.com'};
+  vm.runInNewContext(fs.readFileSync('plugins/helios-download/watch.js','utf8'),{window,location,document:{querySelectorAll:()=>[button]},localStorage:{getItem:()=>JSON.stringify({state:{token:'login-secret'}})},setInterval:f=>tick=f,AbortSignal,fetch:async(url,options)=>{requests.push({url,options});return {ok:true,json:async()=>({clips:[{id:10,sort_order:0,generation_status:'completed',video_url:'signed-url',prompt:'private-prompt'},{id:11,sort_order:1,generation_status:'generating',video_url:'old-video'}]})};}});
+  const send=(type,payload)=>events[0]({source:window,origin:location.origin,data:{channel:'xiaolu-helios-download-v1',direction:'extension',type,payload}});
+  await tick();assert.equal(requests.length,0);
+  send('config',{enabled:true,project,watched:{60:60}});await tick();
+  assert(requests[0].url.endsWith('/chapters/60/clips'));
+  assert.equal(requests[0].options.headers.Authorization,'Bearer login-secret');
+  let scan=posts.find(p=>p.value.type==='scan').value.payload;assert.equal(scan.episode,60);assert.equal(scan.clips[1].url,'');
+  assert(!JSON.stringify(posts).includes('login-secret'));assert(!JSON.stringify(posts).includes('private-prompt'));
+  send('existing',{});await tick();scan=posts.at(-1).value.payload;assert.equal(scan.chapter,59);assert.equal(scan.includeExisting,true);
+  send('result',{ok:false,error:'toolbox unavailable'});await tick();assert.equal(posts.at(-1).value.payload.includeExisting,true);
+  send('result',{ok:true});await tick();assert.equal(posts.at(-1).value.payload.includeExisting,false);
+  send('config',{enabled:false,project});const before=requests.length;await tick();assert.equal(requests.length,before);
+  console.log('PASS website observer: disabled gating, restored monitored chapters, current episode backfill, completed-video filtering, error retry intent, no login token or prompts in bridge');
+})().catch(e=>{console.error(e);process.exitCode=1;});

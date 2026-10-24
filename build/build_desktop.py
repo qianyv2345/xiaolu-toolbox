@@ -11,8 +11,8 @@ parser.add_argument('--jianying-runtime',type=Path,help='Use an existing prepare
 parser.set_defaults(recording=True,jianying=True)
 options=parser.parse_args()
 root=Path(__file__).resolve().parents[1];build=root/'work/independent-build';build.mkdir(parents=True,exist_ok=True)
-name='小鹿的妙妙工具箱_独立EXE_v6.3.2_整合版' if options.jianying else '小鹿的妙妙工具箱_独立EXE_v6.3.2_OBS试用版'
-if not options.recording:name='小鹿的妙妙工具箱_独立EXE_v6.3.2_剪映版' if options.jianying else '小鹿的妙妙工具箱_独立EXE_v6.3.2_精简检查版'
+name='小鹿的妙妙工具箱_独立EXE_v6.4.7_整合版' if options.jianying else '小鹿的妙妙工具箱_独立EXE_v6.4.7_OBS试用版'
+if not options.recording:name='小鹿的妙妙工具箱_独立EXE_v6.4.7_剪映版' if options.jianying else '小鹿的妙妙工具箱_独立EXE_v6.4.7_精简检查版'
 out=(options.output or root/'outputs'/name).resolve()
 runtime=(options.jianying_runtime or root/'outputs/jianying-runtime').resolve()
 if options.jianying:
@@ -59,7 +59,23 @@ if options.recording:
  cmd+=[str(p) for p in sorted((root/'src/connectors/recording').glob('*.cs'))]
  cmd+=[str(p) for p in sorted((root/'src/connectors/obs').glob('*.cs'))]
 subprocess.run(cmd,check=True)
-(out/'使用说明.txt').write_text('''小鹿的妙妙工具箱 · 独立版 6.3.2
+if (root/'plugins/helios-download').is_dir():
+ shutil.copytree(root/'plugins/helios-download',out/'Helios视频下载插件',dirs_exist_ok=True)
+(out/'使用说明.txt').write_text('''小鹿的妙妙工具箱 · 独立版 6.4.7
+
+剪映素材库更新：局部放大识别当前素材的文件名，修复第三张卡片漏识别；悬停后再次核对文件名和加号再上轨，不按固定卡片位置猜测。已有字幕继续跳过。
+
+剪映清理更新：删除仅执行一次，持续等待界面刷新并连续两次确认空时间线后处理下一条；最多等待15秒，取消或草稿切换立即暂停。已导出字幕保留。
+
+剪映导出更新：修复勾选图标被OCR合并进标签时的定位；导出标题直接用素材名，例如53，字幕保存为53.srt。随机码用于临时目录，校验成功后移动并清理，失败保留临时结果，不覆盖已有字幕。
+
+剪映时间线校验修复：整窗未读到小字号素材名时，放大时间线局部重新核对，修复字幕生成后误报素材不一致；仍保留当前素材和专用草稿校验。
+
+剪映更新：文稿整段粘贴后复制回读，核对完整内容；减少重复 OCR 与部分固定等待。底部显示当前文件、步骤、已完成数量和耗时，进度条按实际完成文件数计算。剪映匹配本身仍需等待；运行时请勿操作鼠标键盘或剪贴板。
+
+Helios：扩展文件在“Helios视频下载插件”文件夹。工具箱 Helios 页面选目录；浏览器加载扩展，点击“连接工具箱”，在工具箱弹窗点“允许连接”即可自动启用接收，无需复制配对码。
+视频自动保存到目录下的数字集数文件夹，例如 59 / 59-1-1-随机码.mp4。首次连接不自动补旧视频，可在扩展点“补下载本集已有视频”。
+“设置达芬奇同步”添加下载目录；选择媒体池父文件夹并开始自动同步后，完整视频自动导入媒体池，不自动上时间线。
 
 直接运行 小鹿的妙妙工具箱.exe，界面不依赖达芬奇窗口，可在达芬奇未启动时打开。
 使用达芬奇功能时，请运行达芬奇 Studio，打开项目，并将外部脚本设为 Local / 本地。
@@ -80,6 +96,8 @@ subprocess.run(cmd,check=True)
 现有达芬奇插件保持 v5.7，不受独立版影响。
 
 文件工具：批量新建电脑文件夹；编号支持 1-3,6-8 或 1.2.3.6.7.8，可设前后缀和补零，也可每行输入一个自定义名称。修改后自动预览，勾选后创建，已有同名目录或文件跳过。
+
+窗口置顶：点击标题栏最小化按钮左侧的图钉，点亮后保持在普通窗口上方，再次点击取消；重启后记住选择。设置保存使用同目录原子替换并重试短暂占用。达芬奇脚本连接对象失效时自动重新获取，不重复执行修改操作。
 
 配置：文档\\小鹿的妙妙工具箱\\设置.json
 运行日志：%LOCALAPPDATA%\\XiaoluToolbox\\6.0\\logs

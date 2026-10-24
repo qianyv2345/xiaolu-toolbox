@@ -10,15 +10,36 @@ namespace Xiaolu.Desktop {
         static void Check(bool condition,string message){if(!condition)throw new Exception(message);}
         static void CaptureWindow(Form form,string path){Application.DoEvents();form.Refresh();using(var image=new Bitmap(form.Width,form.Height)){form.DrawToBitmap(image,new Rectangle(Point.Empty,form.Size));image.Save(path,System.Drawing.Imaging.ImageFormat.Png);}}
         internal void RunUiSmoke(string folder){
+            WindowChrome.ShowWindow(Handle,5);Activate();Application.DoEvents();
 #if RECORDING
             CheckCaptureControlStability();
 #endif
             Check(Owner==null,"standalone window is not owned by Resolve");
-            Check(navigation.Count==(RecordingBuild?6:5)&&navigation.ContainsKey("文件工具")&&navigation.ContainsKey("达芬奇")&&!navigation.ContainsKey("文件夹同步"),"module navigation hierarchy");
+            Check(TopMost==Preferences.AlwaysOnTop,"pin follows saved setting on startup");
+            if(TopMost)TogglePin();
+            Check(!TopMost&&!captionPin.Pinned&&captionPin.Text=="","pin initially off and icon only");
+            captionPin.TestClick();
+            Check(TopMost&&Settings.Load().AlwaysOnTop&&captionPin.Pinned&&(WindowChrome.GetWindowLongW(Handle,-20)&8)!=0,"pin sets native topmost style and persists: managed="+TopMost+", saved="+Settings.Load().AlwaysOnTop+", pin="+captionPin.Pinned+", native="+WindowChrome.GetWindowLongW(Handle,-20)+", status="+statusLabel.Text);
+            foreach(var palette in Palette.All){
+                CurrentPalette=palette;ApplyTheme();Check(TopMost&&captionPin.Palette==palette,"pin remains enabled across themes");
+                CaptureWindow(this,Path.Combine(folder,"pin-"+palette.Name+".png"));
+                Check(captionPin.Visible&&captionPin.Bottom<=PointToScreen(Point.Empty).Y,"pin is above client content in caption");
+                using(var image=new Bitmap(Width,Math.Min(100,Height))){using(var graphics=Graphics.FromImage(image))graphics.CopyFromScreen(Location,Point.Empty,image.Size);image.Save(Path.Combine(folder,"caption-"+palette.Name+".png"));}
+            }
+            Hide();Check(!captionPin.Visible,"caption hides with owner");Restore();Application.DoEvents();Check(TopMost&&Visible&&captionPin.Visible,"pin survives tray hide and restore");
+            var pinOffset=captionPin.Location- (Size)Location;var originalLocation=Location;Location=new Point(Location.X+10,Location.Y+10);Application.DoEvents();Check(captionPin.Location-(Size)Location==pinOffset,"caption follows window movement");Location=originalLocation;
+            WindowState=FormWindowState.Maximized;Application.DoEvents();Check(captionPin.Visible&&captionPin.Bottom<=PointToScreen(Point.Empty).Y,"caption stays in maximized titlebar");WindowState=FormWindowState.Normal;Application.DoEvents();
+            WindowState=FormWindowState.Minimized;Application.DoEvents();Restore();Check(TopMost&&WindowState==FormWindowState.Normal,"pin survives minimize and restore");
+            captionPin.TestClick();Check(!TopMost&&!Settings.Load().AlwaysOnTop&&!captionPin.Pinned&&(WindowChrome.GetWindowLongW(Handle,-20)&8)==0,"unpin clears native topmost style and persists");
+            CurrentPalette=Palette.Find(Preferences.Theme);ApplyTheme();
+            Check(navigation.Count==(RecordingBuild?7:6)&&navigation.ContainsKey("Helios")&&navigation.ContainsKey("文件工具")&&navigation.ContainsKey("达芬奇")&&!navigation.ContainsKey("文件夹同步"),"module navigation hierarchy");
             Check(!pages["首页"].Controls.Cast<Control>().SelectMany(Descendants).Any(c=>c is SoftButton),"home quick actions removed");
             Check(statusLabel.Text=="","no startup footer remark");
             string mixed=Path.Combine(folder,"中文 日志目录").Replace('\\','/');string prepared=FolderLauncher.Prepare(mixed);Check(Directory.Exists(prepared)&&!prepared.Contains("/"),"normalized directory path with spaces and Chinese");
             Navigate("首页");CaptureWindow(this,Path.Combine(folder,"01-home.png"));
+            Navigate("Helios");Check(!heliosDownloads.Enabled&&heliosGrid.Rows.Count==0,"Helios starts paused with no real downloads in UI tests");
+            foreach(var palette in Palette.All){CurrentPalette=palette;ApplyTheme();CaptureWindow(this,Path.Combine(folder,"helios-"+palette.Name+".png"));Check(heliosGrid.DefaultCellStyle.BackColor==palette.Surface,"Helios grid follows all seven themes");}
+            CurrentPalette=Palette.Find(Preferences.Theme);ApplyTheme();Navigate("首页");
             var sample=new object[]{Data.Map("id","sample10","index",1,"name","10","folder","Master / 精剪","tracks",1,"outputName","10"),Data.Map("id","sample2","index",3,"name","2","folder","Master / 精剪","tracks",1,"outputName","2"),Data.Map("id","sample3","index",2,"name","0000","folder","Master / 模板","tracks",0,"outputName","0000")};
             var state=Data.Map("connected",true,"projectId","test-project","projectName","界面测试项目","timelines",sample,"folders",new[]{Data.Map("id","folder1","path","Master"),Data.Map("id","folder2","path","Master / 精剪")},"presets",new[]{"成片渲染","成片渲染720竖屏","成片渲染无字幕"},"sync",Data.Map("state","stopped","message","未启动","rows",new object[0]));
             ApplySnapshot(state);Check(TimelineGrid.Rows.Count==3,"timeline count");Check(((Timeline)TimelineGrid.Rows[1].Tag).Name=="2","natural numeric sorting");
@@ -94,6 +115,13 @@ namespace Xiaolu.Desktop {
             Check(jianyingJobs.Rows.Count==2,"Jianying media preview");Check(Convert.ToString(jianyingJobs.Rows[0].Cells[2].Value)=="第167集.md","Jianying episode alias pairing");
             Check(Convert.ToString(jianyingJobs.Rows[1].Cells[4].Value)=="缺少对应文稿","Jianying missing manuscript visible");Check(!Convert.ToBoolean(jianyingJobs.Rows[1].Cells[0].Value),"missing manuscript unchecked");Check(!Directory.Exists(output),"Jianying scan never creates exports");
             foreach(var palette in Palette.All){CurrentPalette=palette;ApplyTheme();Check(jianyingJobs.DefaultCellStyle.BackColor==palette.Surface,"Jianying theme grid");CheckComboPopup(jianyingMode);CaptureWindow(this,Path.Combine(folder,"jianying-"+palette.Name+".png"));}
+            try{
+                jianyingRunning=true;jianyingTotal=3;jianyingCompleted=1;jianyingCurrentIndex=2;jianyingCurrentFile="168.mp4";jianyingStarted=DateTime.Now.AddSeconds(-25);jianyingProgress.Visible=true;
+                ReportJianying("复制回读，核对文稿完整内容");jianyingStepStarted=DateTime.Now.AddSeconds(-7);RefreshJianyingProgress();
+                Check(jianyingProgress.Value==33&&jianyingMessage.Text.Contains("1 / 3")&&jianyingMessage.Text.Contains("第 2 个：168.mp4")&&jianyingMessage.Text.Contains("本步骤 7 秒"),"Jianying batch counts filename step elapsed");
+                foreach(var palette in Palette.All){CurrentPalette=palette;ApplyTheme();CaptureWindow(this,Path.Combine(folder,"jianying-progress-"+palette.Name+".png"));Check(jianyingProgress.Palette==palette,"Jianying progress theme");Check(jianyingMessage.Height-jianyingMessage.Padding.Vertical>=jianyingMessage.Font.Height*3,"three progress lines fit");}
+                jianyingCompleted=3;ReportJianying("完成");Check(jianyingProgress.Value==100,"Jianying progress only reaches 100 after all jobs complete");
+            }finally{jianyingRunning=false;jianyingProgress.Visible=false;}
             jianyingMode.SelectedIndex=0;Check(!jianyingManuscripts.Enabled&&!jianyingPickManuscripts.Enabled&&jianyingJobs.Rows.Count==0,"Jianying mode clears stale preview");ScanJianyingJobs();Check(jianyingJobs.Rows.Cast<DataGridViewRow>().All(r=>Convert.ToString(r.Cells[4].Value)=="可处理"),"speech mode needs no manuscript");
             jianyingSource.Text+="x";Check(jianyingJobs.Rows.Count==0,"Jianying path edit clears stale preview");
         }

@@ -18,6 +18,7 @@ namespace Xiaolu.Desktop {
         readonly Dictionary<string,Panel> pages=new Dictionary<string,Panel>();readonly Dictionary<string,SoftButton> navigation=new Dictionary<string,SoftButton>();
         readonly Dictionary<string,Panel> resolvePages=new Dictionary<string,Panel>();readonly Dictionary<string,SoftButton> resolveTabs=new Dictionary<string,SoftButton>();PageHost resolveContent;
         NavigationRail navigationRail;string currentPage;
+        CaptionPin captionPin;
         PageHost content;bool navigationMotionForTest;Label projectLabel,connectionLabel,statusLabel,selectionLabel,homeProject,homeState;SoftProgressBar progress;
         NotifyIcon tray;RoundedTrayMenu trayMenu;System.Windows.Forms.Timer timer;EventWaitHandle wake;
         bool busy,polling,exiting,testMode,dragging,dragValue;int sortColumn=2;bool descending;
@@ -25,9 +26,10 @@ namespace Xiaolu.Desktop {
         DataGridView syncGrid;Label syncMessage;string syncState="stopped",lastSyncRows="";
         internal MainForm(EventWaitHandle wakeEvent,bool test=false){
             wake=wakeEvent;testMode=test;Preferences=Settings.Load();CurrentPalette=Palette.Find(Preferences.Theme);Backend=new ResolveBackend(Preferences);
-            Text="小鹿的妙妙工具箱 · 独立版 6.3.2";Icon=Icon.ExtractAssociatedIcon(Application.ExecutablePath);Font=new Font("Microsoft YaHei UI",10);
+            Text="小鹿的妙妙工具箱 · 独立版 6.4.7";Icon=Icon.ExtractAssociatedIcon(Application.ExecutablePath);Font=new Font("Microsoft YaHei UI",10);TopMost=Preferences.AlwaysOnTop;
             Size=new Size(1360,880);MinimumSize=new Size(1100,720);StartPosition=FormStartPosition.CenterScreen;AutoScaleMode=AutoScaleMode.Dpi;
-            BuildShell();BuildHome();BuildResolveModule();BuildTimelines();BuildSync();BuildJianying();BuildRecording();BuildSettings();BuildFileTools();SelectResolveView("时间线");Navigate("首页");ApplyTheme();
+            BuildShell();BuildHome();BuildResolveModule();BuildTimelines();BuildSync();BuildJianying();BuildRecording();BuildSettings();BuildFileTools();BuildHelios();SelectResolveView("时间线");Navigate("首页");ApplyTheme();
+            captionPin=new CaptionPin(this,TogglePin);UpdatePin();
             content.PreparePages();
             Backend.Progress+=data=>Dispatch(()=>{
                 int value=Data.Number(data,"index"),total=Data.Number(data,"total",1);progress.Visible=true;progress.Value=Math.Min(100,value*100/Math.Max(1,total));SetStatus(value+" / "+total+"　"+Data.Text(data,"message"));
@@ -41,7 +43,7 @@ namespace Xiaolu.Desktop {
             timer=new System.Windows.Forms.Timer{Interval=1000};timer.Tick+=async(s,e)=>{if(wake!=null&&wake.WaitOne(0))Restore();if(!testMode)await PollAsync();};timer.Start();
             Shown+=async(s,e)=>{if(!testMode)await RefreshCatalog(false);};
             FormClosing+=(s,e)=>{if(!exiting&&e.CloseReason!=CloseReason.WindowsShutDown){e.Cancel=true;Hide();}};
-            FormClosed+=(s,e)=>{StopJianyingBatch();if(jianyingWorkspace!=null)jianyingWorkspace.Dispose();DisposeRecording();timer.Stop();timer.Dispose();tray.Visible=false;tray.Dispose();trayMenu.Dispose();Backend.Dispose();};
+            FormClosed+=(s,e)=>{heliosDownloads.Dispose();captionPin.Dispose();StopJianyingBatch();if(jianyingWorkspace!=null)jianyingWorkspace.Dispose();DisposeRecording();timer.Stop();timer.Dispose();tray.Visible=false;tray.Dispose();trayMenu.Dispose();Backend.Dispose();};
         }
         internal event Action<object> OperationProgress;
         void Dispatch(Action action){if(!IsDisposed&&IsHandleCreated)try{BeginInvoke(action);}catch{}}
@@ -53,14 +55,20 @@ namespace Xiaolu.Desktop {
             connectionLabel=UI.Label("未连接达芬奇",170);
             header.Controls.Add(projectLabel,0,0);shell.Controls.Add(header,1,0);
             var rail=navigationRail=new NavigationRail{Dock=DockStyle.Fill,Padding=new Padding(12,12,4,12),FlowDirection=FlowDirection.TopDown,WrapContents=false};
-            var navIcons=new Dictionary<string,string>{{"首页",Icons.Home},{"达芬奇",Icons.Video},{"录屏",Icons.Record},{"剪映",Icons.Cut},{"文件工具",Icons.Folder},{"设置",Icons.Settings}};
-            foreach(string title in (RecordingBuild?new[]{"首页","达芬奇","录屏","剪映","文件工具","设置"}:new[]{"首页","达芬奇","剪映","文件工具","设置"})){
+            var navIcons=new Dictionary<string,string>{{"首页",Icons.Home},{"达芬奇",Icons.Video},{"Helios",Icons.Video},{"录屏",Icons.Record},{"剪映",Icons.Cut},{"文件工具",Icons.Folder},{"设置",Icons.Settings}};
+            foreach(string title in (RecordingBuild?new[]{"首页","达芬奇","Helios","录屏","剪映","文件工具","设置"}:new[]{"首页","达芬奇","Helios","剪映","文件工具","设置"})){
                 string name=title;var button=UI.Button(name,(s,e)=>Navigate(name),166);button.Navigation=true;button.ExternalIndicator=true;button.SelectionProgress=0;button.Height=46;button.Margin=new Padding(0,0,0,8);
                 if(navIcons.ContainsKey(name))button.Icon=navIcons[name];
                 rail.Controls.Add(button);navigation[name]=button;
             }
             shell.Controls.Add(rail,0,1);shell.SetRowSpan(rail,2);content=new PageHost{Dock=DockStyle.Fill};shell.Controls.Add(content,1,1);
             var footer=new TableLayoutPanel{Dock=DockStyle.Fill,ColumnCount=2,Padding=new Padding(20,4,18,4)};footer.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));footer.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute,160));statusLabel=new Label{Text="",Dock=DockStyle.Fill,TextAlign=ContentAlignment.MiddleLeft,AutoEllipsis=true};progress=new SoftProgressBar{Dock=DockStyle.Fill,Visible=false,Style=ProgressBarStyle.Continuous};footer.Controls.Add(statusLabel,0,0);footer.Controls.Add(progress,1,0);shell.Controls.Add(footer,1,2);
+        }
+        void UpdatePin(){if(captionPin!=null)captionPin.SetState(CurrentPalette,TopMost);}
+        void TogglePin(){
+            bool next=!TopMost,previous=Preferences.AlwaysOnTop;Preferences.AlwaysOnTop=next;
+            try{Preferences.Save();}catch(Exception error){Preferences.AlwaysOnTop=previous;SetStatus("置顶设置保存失败："+error.Message);return;}
+            TopMost=next;UpdatePin();
         }
         Panel Page(string name){var page=new BufferedPanel{Dock=DockStyle.Fill,Visible=false};pages[name]=page;content.Controls.Add(page);return page;}
         internal void Navigate(string name){
@@ -197,7 +205,7 @@ namespace Xiaolu.Desktop {
             layout.Controls.Add(UI.Row(UI.Label("运行日志",110),UI.Button("打开日志目录",(s,e)=>OpenLogs(),160),UI.Button("打开配置目录",(s,e)=>OpenFolder(Settings.Folder),160)),0,2);
             var note=new Label{Name="SettingsNote",Text="日志保留最近 14 天，最多 100 份、20MB；单份达到 2MB 后分卷。\n最小化到任务栏，关闭窗口后常驻托盘，右键托盘可退出工具箱。",Dock=DockStyle.Fill,AutoSize=false,Padding=new Padding(0,12,0,0),AutoEllipsis=false};layout.Controls.Add(note,0,3);
         }
-        internal void ApplyTheme(){content.Finish();resolveContent.Finish();navigationRail.Palette=CurrentPalette;navigationRail.Finish();CurrentPalette.Apply(this);ApplyWindowTheme(CurrentPalette);UpdateCaptureFloatingTheme();homeProject.Parent.BackColor=CurrentPalette.Surface;homeProject.BackColor=CurrentPalette.Surface;homeState.BackColor=CurrentPalette.Surface;statusLabel.ForeColor=CurrentPalette.Muted;connectionLabel.ForeColor=CurrentPalette.Muted;Invalidate(true);}
+        internal void ApplyTheme(){content.Finish();resolveContent.Finish();navigationRail.Palette=CurrentPalette;navigationRail.Finish();CurrentPalette.Apply(this);ApplyWindowTheme(CurrentPalette);UpdateCaptureFloatingTheme();UpdatePin();homeProject.Parent.BackColor=CurrentPalette.Surface;homeProject.BackColor=CurrentPalette.Surface;homeState.BackColor=CurrentPalette.Surface;statusLabel.ForeColor=CurrentPalette.Muted;connectionLabel.ForeColor=CurrentPalette.Muted;Invalidate(true);}
         internal void SetStatus(string message){statusLabel.Text=message??"";}
         internal void Pick(TextBox target,string title){try{string initial=Directory.Exists(target.Text)?target.Text:Preferences.LastDirectory;string path=FolderPicker.Choose(this,title,initial);if(path!=null){target.Text=path;Preferences.LastDirectory=path;Preferences.Save();}}catch(Exception error){SetStatus("无法打开文件夹选择器："+error.Message);}}
         internal async Task<object> RunCommand(string action,object args,bool refresh=true){

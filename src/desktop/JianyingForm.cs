@@ -17,8 +17,17 @@ namespace Xiaolu.Desktop {
         readonly List<Control> jianyingInputs=new List<Control>();
         List<SubtitleJob> jianyingPlan=new List<SubtitleJob>();CancellationTokenSource jianyingCancellation;JianyingWorkspace jianyingWorkspace;
         bool jianyingRunning;
+        SoftProgressBar jianyingProgress;System.Windows.Forms.Timer jianyingProgressTimer;
+        DateTime jianyingStarted,jianyingStepStarted;string jianyingStep,jianyingCurrentFile;int jianyingCompleted,jianyingTotal,jianyingCurrentIndex;
+        void ReportJianying(string step){jianyingStep=step;jianyingStepStarted=DateTime.Now;RefreshJianyingProgress();}
+        void RefreshJianyingProgress(){
+            if(IsDisposed||!jianyingRunning)return;
+            jianyingProgress.Value=jianyingTotal==0?0:jianyingCompleted*100/jianyingTotal;
+            jianyingMessage.Text="已完成 "+jianyingCompleted+" / "+jianyingTotal+" 个"+(String.IsNullOrEmpty(jianyingCurrentFile)?" · 准备中":" · 当前第 "+jianyingCurrentIndex+" 个："+jianyingCurrentFile)+" · 总用时 "+(int)(DateTime.Now-jianyingStarted).TotalSeconds+" 秒\n"+
+                "当前步骤："+jianyingStep+" · 本步骤 "+(int)(DateTime.Now-jianyingStepStarted).TotalSeconds+" 秒\n按 Esc 或点击停止中止；剪映需保持前台。";
+        }
         void BuildJianying(){
-            var layout=UI.Stack(Page("剪映"),52,46,48,48,48,48,0,90);
+            var layout=UI.Stack(Page("剪映"),52,46,48,48,48,48,0,120);
             layout.Controls.Add(new Label{Text="剪映 · 批量字幕",Dock=DockStyle.Fill,Font=new Font(Font.FontFamily,18,FontStyle.Bold)},0,0);
             jianyingMode=UI.Combo(260,"智能识别（无文稿）","文稿匹配（TXT / MD）");
             jianyingSource=UI.Text(570);jianyingManuscripts=UI.Text(570);jianyingOutput=UI.Text(570);
@@ -38,15 +47,21 @@ namespace Xiaolu.Desktop {
             layout.Controls.Add(UI.Row(jianyingScan,jianyingStart,jianyingStop,checkAll,uncheck,UI.Button("打开输出目录",(s,e)=>{try{OpenFolder(jianyingOutput.Text);}catch(Exception error){jianyingMessage.Text=error.Message;}},130)),0,5);
             jianyingJobs=UI.Grid();UI.CheckColumn(jianyingJobs);UI.Column(jianyingJobs,"media","素材",145);UI.Column(jianyingJobs,"manuscript","对应文稿",145);UI.Column(jianyingJobs,"output","输出文件名",145);UI.Column(jianyingJobs,"state","状态",290);layout.Controls.Add(jianyingJobs,0,6);
             jianyingJobs.CellMouseDown+=(s,e)=>{if(!jianyingRunning&&e.RowIndex>=0&&e.ColumnIndex==0){var row=jianyingJobs.Rows[e.RowIndex];if(((SubtitleJob)row.Tag).Ready)row.Cells[0].Value=!Convert.ToBoolean(row.Cells[0].Value);}};
-            jianyingMessage=new Label{Text="先扫描并勾选任务；程序会新建专用草稿，每次只处理一个素材，输出同名 SRT，不覆盖已有文件。\n运行期间剪映需保持前台，鼠标键盘由程序使用；按 Esc 或点击停止中止。快捷键方案须与剪映一致。",Dock=DockStyle.Fill,Padding=new Padding(0,10,0,0)};layout.Controls.Add(jianyingMessage,0,7);
+            var progressPanel=new Panel{Dock=DockStyle.Fill};
+            jianyingProgress=new SoftProgressBar{Dock=DockStyle.Top,Height=22,Visible=false};
+            jianyingMessage=new Label{Text="先扫描并勾选任务；程序会新建专用草稿，每次只处理一个素材，输出同名 SRT，不覆盖已有文件。\n运行期间剪映需保持前台，鼠标键盘由程序使用；按 Esc 或点击停止中止。快捷键方案须与剪映一致。",Dock=DockStyle.Fill,Padding=new Padding(0,8,0,0)};
+            progressPanel.Controls.Add(jianyingMessage);progressPanel.Controls.Add(jianyingProgress);layout.Controls.Add(progressPanel,0,7);
+            jianyingProgressTimer=new System.Windows.Forms.Timer{Interval=1000};jianyingProgressTimer.Tick+=(s,e)=>RefreshJianyingProgress();
+            Disposed+=(s,e)=>jianyingProgressTimer.Dispose();
             jianyingInputs.AddRange(new Control[]{jianyingSource,jianyingManuscripts,jianyingOutput,jianyingMode,jianyingProfile,sourceBrowse,jianyingPickManuscripts,outputBrowse,checkAll,uncheck,jianyingScan});
             jianyingMode.SelectedIndexChanged+=(s,e)=>{UpdateJianyingMode();ClearJianyingPreview();};
             foreach(var field in new[]{jianyingSource,jianyingManuscripts,jianyingOutput})field.TextChanged+=(s,e)=>ClearJianyingPreview();
             UpdateJianyingMode();
         }
         void UpdateJianyingMode(){bool manuscript=jianyingMode.SelectedIndex==1;jianyingManuscripts.Enabled=manuscript;jianyingPickManuscripts.Enabled=manuscript;}
-        void ClearJianyingPreview(){if(jianyingJobs==null||jianyingRunning)return;jianyingPlan.Clear();jianyingJobs.Rows.Clear();if(jianyingStart!=null)jianyingStart.Enabled=false;if(jianyingMessage!=null)jianyingMessage.Text="条件已变更，请重新扫描后选择任务。扫描不会操作剪映或写入字幕。";}
+        void ClearJianyingPreview(){if(jianyingJobs==null||jianyingRunning)return;jianyingPlan.Clear();jianyingJobs.Rows.Clear();if(jianyingProgress!=null)jianyingProgress.Visible=false;if(jianyingStart!=null)jianyingStart.Enabled=false;if(jianyingMessage!=null)jianyingMessage.Text="条件已变更，请重新扫描后选择任务。扫描不会操作剪映或写入字幕。";}
         void ScanJianyingJobs(){
+            jianyingProgress.Visible=false;
             try{
                 var jobs=SubtitlePlan.Scan(jianyingSource.Text,jianyingManuscripts.Text,jianyingOutput.Text,jianyingMode.SelectedIndex==1?SubtitleMode.Manuscript:SubtitleMode.Speech);jianyingPlan=jobs;
                 jianyingJobs.Rows.Clear();
@@ -60,19 +75,22 @@ namespace Xiaolu.Desktop {
             var selected=jianyingJobs.Rows.Cast<DataGridViewRow>().Where(r=>Convert.ToBoolean(r.Cells[0].Value)).Select(r=>(SubtitleJob)r.Tag).ToList();
             if(selected.Count==0){jianyingMessage.Text="请先勾选可处理的素材。";return;}
             jianyingRunning=true;jianyingCancellation=new CancellationTokenSource();foreach(var control in jianyingInputs)control.Enabled=false;jianyingStart.Enabled=false;jianyingStop.Enabled=true;
+            jianyingTotal=selected.Count;jianyingCompleted=0;jianyingCurrentIndex=0;jianyingCurrentFile="";jianyingStarted=DateTime.Now;jianyingProgress.Visible=true;jianyingProgress.Value=0;
+            ReportJianying("即将切换剪映，新建专用草稿");jianyingProgressTimer.Start();
             string folder=Path.Combine(ResolveBackend.Logs,"jianying-"+DateTime.Now.ToString("yyyyMMdd-HHmmss"));
             try{
-                jianyingMessage.Text="即将切换到剪映，新建专用草稿。请勿操作鼠标键盘；Esc 可中止。";await Task.Delay(1500,jianyingCancellation.Token);
-                jianyingWorkspace=new JianyingWorkspace(LocalOcr.FindRuntime(),folder,jianyingProfile.Text,message=>{if(!IsDisposed)jianyingMessage.Text=message+"\n按 Esc 或点击停止中止；不要切换剪映草稿。";});
+                await Task.Delay(800,jianyingCancellation.Token);
+                jianyingWorkspace=new JianyingWorkspace(LocalOcr.FindRuntime(),folder,jianyingProfile.Text,message=>{if(!IsDisposed)ReportJianying(message);});
                 await jianyingWorkspace.Prepare(jianyingCancellation.Token);
                 var mode=jianyingMode.SelectedIndex==1?SubtitleMode.Manuscript:SubtitleMode.Speech;
                 await new SubtitleBatch(jianyingWorkspace).Run(selected,mode,job=>{
                     if(IsDisposed)return;foreach(DataGridViewRow row in jianyingJobs.Rows)if(Object.ReferenceEquals(row.Tag,job))row.Cells[4].Value=job.State;
+                    jianyingCurrentIndex=selected.IndexOf(job)+1;jianyingCurrentFile=Path.GetFileName(job.MediaPath);jianyingCompleted=selected.Count(j=>j.State.StartsWith("完成（"));ReportJianying(job.State);
                 },jianyingCancellation.Token);
                 jianyingMessage.Text="所选 "+selected.Count+" 个素材处理完成。SRT 已保存到指定目录。";
-            }catch(Exception error){Directory.CreateDirectory(folder);File.WriteAllText(Path.Combine(folder,"error.txt"),error.ToString(),Encoding.UTF8);if(!IsDisposed)jianyingMessage.Text=(jianyingCancellation.IsCancellationRequested||error is OperationCanceledException?"已停止。":"已暂停："+error.Message)+"\n已保存的字幕保留；请检查剪映窗口后重新扫描重试。";}
+            }catch(Exception error){Directory.CreateDirectory(folder);File.WriteAllText(Path.Combine(folder,"error.txt"),error.ToString(),Encoding.UTF8);if(!IsDisposed)jianyingMessage.Text=(jianyingCancellation.IsCancellationRequested||error is OperationCanceledException?"已停止。":"已暂停："+error.Message)+"\n已完成 "+jianyingCompleted+" / "+jianyingTotal+" 个；当前文件："+jianyingCurrentFile+"\n已保存的字幕保留；请检查剪映窗口后重新扫描重试。";}
             finally{
-                if(jianyingWorkspace!=null){jianyingWorkspace.Dispose();jianyingWorkspace=null;}jianyingCancellation.Dispose();jianyingCancellation=null;jianyingRunning=false;
+                jianyingProgressTimer.Stop();if(jianyingWorkspace!=null){jianyingWorkspace.Dispose();jianyingWorkspace=null;}jianyingCancellation.Dispose();jianyingCancellation=null;jianyingRunning=false;
                 if(!IsDisposed){foreach(var control in jianyingInputs)control.Enabled=true;UpdateJianyingMode();jianyingStop.Enabled=false;jianyingStart.Enabled=false;}
             }
         }

@@ -35,8 +35,25 @@ local function identity(obj)
     return ok and type(value)=='string' and 'unique:'..value or ''
 end
 local function project()
-    if not resolve then resolve=bmd.scriptapp('Resolve') end
-    return resolve and resolve:GetProjectManager():GetCurrentProject() or nil
+    local function manager()
+        if not resolve then resolve=bmd.scriptapp('Resolve') end
+        return resolve and resolve:GetProjectManager() or nil
+    end
+    local ok,pm=pcall(manager)
+    if not ok or not pm then
+        -- Resolve can invalidate its Lua proxy while the desktop stays open.
+        -- Refresh only the read-side handle; never replay a mutating request.
+        resolve=nil
+        ok,pm=pcall(manager)
+        if not ok or (resolve and not pm) then
+            resolve=nil
+            error('达芬奇脚本连接暂时不可用，正在重新连接；请确认达芬奇已打开，外部脚本设为本地。',0)
+        end
+    end
+    if not pm then return nil end
+    local read,p=pcall(function() return pm:GetCurrentProject() end)
+    if not read then resolve=nil;error(p,0) end
+    return p
 end
 local function guard(id)
     local p=project();assert(p and p:GetUniqueId()==id,'项目已切换，操作已停止，请刷新列表')

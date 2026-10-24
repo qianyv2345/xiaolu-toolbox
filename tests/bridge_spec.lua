@@ -42,7 +42,10 @@ end
 local a=makeProject('同名项目','a-'..root);local b=makeProject('同名项目','b-'..root);active=a
 local t1=a.timeline('0000');local t2=a.timeline('10');b.timeline('另一个项目')
 local failProjectRead=false
-local resolve={GetProjectManager=function() return {GetCurrentProject=function() if failProjectRead then failProjectRead=false;error('temporary project API failure') end;return active end} end};bmd={scriptapp=function() return resolve end}
+local resolve={GetProjectManager=function() return {GetCurrentProject=function() if failProjectRead then failProjectRead=false;error('temporary project API failure') end;return active end} end}
+local validManager=resolve.GetProjectManager
+local nextResolve,acquireCalls=nil,0
+bmd={scriptapp=function() acquireCalls=acquireCalls+1;return nextResolve or resolve end}
 local checks,responses=0,{}
 local auditEvents={}
 local originalPrint=print
@@ -57,6 +60,24 @@ local function request(action,args,after,id)
 end
 local ids={'unique:'..t1.id,'unique:'..t2.id}
 request('snapshot',{},function(r) check(r.ok and #r.data.timelines==2,'snapshot') end)
+request('tick',{},function(r) check(r.ok,'cached connection works');resolve.GetProjectManager=nil;nextResolve={GetProjectManager=validManager} end)
+request('snapshot',{},function(r)
+    check(r.ok and #r.data.timelines==2 and acquireCalls==2,'stale Resolve proxy reacquired before reading project')
+    nextResolve.GetProjectManager=nil
+end)
+request('snapshot',{},function(r)
+    check(not r.ok and r.error:find('正在重新连接',1,true) and not r.error:find('nil value',1,true),'unavailable replacement reports actionable connection message')
+    nextResolve={GetProjectManager=validManager}
+end)
+request('snapshot',{},function(r)
+    check(r.ok and #r.data.timelines==2,'next request recovers after unavailable proxy')
+    nextResolve.GetProjectManager=function() return nil end
+end)
+request('snapshot',{},function(r)
+    check(not r.ok and r.error:find('正在重新连接',1,true),'missing project manager retries without crashing')
+    nextResolve={GetProjectManager=validManager}
+end)
+request('snapshot',{},function(r) check(r.ok and imports==0 and #a.jobs==0 and t1.name=='0000','reconnection reads never mutate project') end)
 request('rename',{ids=ids,oldNames={'0000','10'},newNames={'293','294'},options={mode=3,sort=3,start=293,digits=0,prefix='',suffix=''}},function(r) check(r.ok and t1.name=='293' and t2.name=='294','rename') end)
 request('copy',{ids={ids[1]},targetId='unique:'..a.root.id,options={count=2,start=300,digits=0,prefix='',suffix=''}},function(r) check(r.ok and #a.timelines==4 and t1.name=='293','duplicate keeps original') end)
 request('track_set',{ids=ids,kind='video',indices='1-2',enabled=false},function(r) check(r.ok and t1.states.video1==false and t2.states.video2==false,'track toggle') end)

@@ -121,10 +121,13 @@ namespace Xiaolu.Jianying {
                     job.State=mode==SubtitleMode.Manuscript?"文稿匹配":"智能识别";changed(job);await workspace.Recognize(job,mode,manuscript,token);
                     token.ThrowIfCancellationRequested();await workspace.CheckOwnedDraft(token);
                     Directory.CreateDirectory(Path.GetDirectoryName(job.OutputPath));
-                    temporary=Path.Combine(Path.GetDirectoryName(job.OutputPath),"XL"+Guid.NewGuid().ToString("N").Substring(0,10)+".srt");
+                    string staging=Path.Combine(Path.GetDirectoryName(job.OutputPath),"xiaolu-export-"+Guid.NewGuid().ToString("N").Substring(0,10));
+                    Directory.CreateDirectory(staging);temporary=Path.Combine(staging,Path.GetFileName(job.OutputPath));
                     job.State="导出并校验";changed(job);await workspace.ExportSrt(job,temporary,token);
                     token.ThrowIfCancellationRequested();int cues=SrtCheck.Validate(temporary);
                     File.Move(temporary,job.OutputPath);published=true;
+                    // Only remove our now-empty staging folder; failed exports remain inspectable.
+                    try{Directory.Delete(staging);}catch{}
                     token.ThrowIfCancellationRequested();await workspace.CheckOwnedDraft(token);
                     job.State="字幕已保存，清理时间线";changed(job);await workspace.ClearOwnedTimeline(token);
                     job.State="完成（"+cues+"条）";changed(job);

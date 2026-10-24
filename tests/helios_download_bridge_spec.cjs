@@ -1,0 +1,35 @@
+const assert=require('node:assert/strict');
+const fs=require('node:fs'),path=require('node:path'),vm=require('node:vm');
+const {spawn}=require('node:child_process');
+const {once}=require('node:events');
+(async()=>{
+  const folder=path.resolve('work/helios-http-'+Date.now());
+  const process=spawn(path.resolve('work/HeliosDownloadsSpec.exe'),[folder,'--serve'],{windowsHide:true,stdio:['pipe','pipe','inherit']});
+  try{
+    let output='';const firstLine=new Promise((resolve,reject)=>{process.stdout.on('data',chunk=>{output+=chunk;if(output.includes('\n'))resolve(output.split('\n')[0]);});process.on('error',reject);});
+    const {token}=JSON.parse(await firstLine),origin='chrome-extension://'+'a'.repeat(32),base='http://127.0.0.1:18801';
+    const request=async(route,body,headers={})=>fetch(base+route,{method:body===undefined?'GET':'POST',headers:{Origin:origin,'X-Xiaolu-Token':token,'Content-Type':'application/json',...headers},body:body===undefined?undefined:JSON.stringify(body)});
+    assert.equal((await request('/status',undefined,{'X-Xiaolu-Token':'wrong'})).status,403);
+    assert.equal((await request('/status',undefined,{Origin:'https://helios-web.crazytalkai.com'})).status,403);
+    const preflight=await fetch(base+'/scan',{method:'OPTIONS',headers:{Origin:origin,'Access-Control-Request-Headers':'x-xiaolu-token,content-type'}});assert.equal(preflight.status,200);assert.equal(preflight.headers.get('access-control-allow-origin'),origin);
+    const store={},events=[];let listener;
+    const chrome={runtime:{id:'a'.repeat(32),onMessage:{addListener:f=>listener=f}},storage:{local:{get:async keys=>typeof keys==='string'?{[keys]:store[keys]}:Object.fromEntries(keys.map(k=>[k,store[k]])),set:async value=>Object.assign(store,value)}},tabs:{query:async()=>[{id:1,url:'https://helios-web.crazytalkai.com/projects/c0a24d83-1de0-49da-8745-327693e6a61f'}],sendMessage:async(...args)=>events.push(args)}};
+    vm.runInNewContext(fs.readFileSync('plugins/helios-download/background.js','utf8'),{chrome,URL,AbortSignal,crypto:require('node:crypto').webcrypto,Uint8Array,setTimeout,fetch:(url,options)=>fetch(url.replace(':18797',':18801'),{...options,headers:{...options.headers,Origin:origin}})});
+    const call=(message,sender={id:chrome.runtime.id})=>new Promise(resolve=>listener(message,sender,resolve));
+    const connect=await call({type:'connect'});assert.equal(connect.ok,true);assert.equal(connect.pending,true);
+    for(let i=0;i<60&&!store.enabled;i++)await new Promise(r=>setTimeout(r,20));assert.equal(store.enabled,true);assert.equal(store.pendingPair,null);
+    const sender={id:chrome.runtime.id,tab:{url:chrome.tabs.query? 'https://helios-web.crazytalkai.com/projects/c0a24d83-1de0-49da-8745-327693e6a61f':''}};
+    const project=store.project;
+    const snapshot={chapter:59,episode:59,clips:[{id:10,order:0,status:'completed',url:`https://helios.tos-cn-beijing.volces.com/projects/${project}/videos/run/file.mp4?secret=not-persisted`}]};
+    assert.equal((await call({type:'scan',payload:snapshot},sender)).accepted,0);
+    assert.equal((await call({type:'scan',payload:{...snapshot,includeExisting:true}},sender)).accepted,1);
+    let status;for(let i=0;i<50;i++){status=await call({type:'status'});if(status.desktop.completed===1)break;await new Promise(r=>setTimeout(r,20));}
+    assert.equal(status.desktop.completed,1);const files=fs.readdirSync(path.join(folder,'videos','59'));assert(files.some(n=>/^59-1-1-[a-f0-9]{8}\.mp4$/.test(n)));
+    assert.equal((await call({type:'scan',payload:{...snapshot,includeExisting:true}},sender)).accepted,0);
+    assert.equal((await call({type:'scan',payload:snapshot},{...sender,tab:{url:'https://example.com'}})).ok,false);
+    await call({type:'toggle',enabled:false});assert.equal((await call({type:'scan',payload:snapshot},sender)).ok,false);
+    assert.equal((await call({type:'existing'})).ok,false);await call({type:'toggle',enabled:true});await call({type:'existing'});assert.equal(events.length,1);
+    assert.equal(store.token,token);assert(!JSON.stringify(store).includes('secret=not-persisted'));
+    console.log('PASS actual loopback HTTP + extension worker: pairing, origin/token rejection, preflight, baseline, backfill, numeric folder, completed dedup, wrong-site/pause rejection, rescan signal, no signed URL persistence');
+  }finally{process.stdin.end('\n');await once(process,'exit');}
+})().catch(error=>{console.error(error);process.exitCode=1;});

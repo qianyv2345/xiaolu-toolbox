@@ -12,6 +12,8 @@ namespace Xiaolu.Desktop {
         protected override void OnHandleCreated(EventArgs e){base.OnHandleCreated(e);if(WindowPalette!=null)CaptionThemeResult=WindowChrome.Apply(Handle,WindowPalette);}
     }
     internal static class WindowChrome {
+        [DllImport("user32.dll")]internal static extern int GetWindowLongW(IntPtr window,int index);
+        [DllImport("user32.dll")]internal static extern bool ShowWindow(IntPtr window,int command);
         [DllImport("dwmapi.dll")]static extern int DwmSetWindowAttribute(IntPtr window,int attribute,ref int value,int size);
         [DllImport("dwmapi.dll")]internal static extern int DwmGetWindowAttribute(IntPtr window,int attribute,out int value,int size);
         internal static int ColorRef(Color c){return c.R|(c.G<<8)|(c.B<<16);}

@@ -16,11 +16,11 @@ internal static class JianyingSubtitleSpec {
     static void Throws(Action action,string name){bool caught=false;try{action();}catch{caught=true;}Check(caught,name);}
     sealed class FakeWorkspace:ISubtitleWorkspace {
         internal int Imports,Clear,Guards,Recognitions,Exports;internal bool Invalid,WrongDraft,FailCleanup,CancelAfterExport;
-        internal string Manuscript;internal CancellationTokenSource Source;
+        internal string Manuscript,TemporaryPath;internal CancellationTokenSource Source;
         public Task CheckOwnedDraft(CancellationToken t){Guards++;if(WrongDraft)throw new InvalidOperationException("草稿已切换");return Task.FromResult(0);}
         public Task ImportSingle(SubtitleJob j,CancellationToken t){Imports++;return Task.FromResult(0);}
         public Task Recognize(SubtitleJob j,SubtitleMode m,string text,CancellationToken t){Recognitions++;Manuscript=text;return Task.FromResult(0);}
-        public Task ExportSrt(SubtitleJob j,string path,CancellationToken t){Exports++;Put(path,Invalid?"1\n00:00:00,000 --> 00:00:01,000\n":Good);if(CancelAfterExport)Source.Cancel();return Task.FromResult(0);}
+        public Task ExportSrt(SubtitleJob j,string path,CancellationToken t){Exports++;TemporaryPath=path;Put(path,Invalid?"1\n00:00:00,000 --> 00:00:01,000\n":Good);if(CancelAfterExport)Source.Cancel();return Task.FromResult(0);}
         public Task ClearOwnedTimeline(CancellationToken t){Clear++;if(FailCleanup)throw new IOException("清理失败");return Task.FromResult(0);}
     }
     static void Run(){
@@ -47,8 +47,11 @@ internal static class JianyingSubtitleSpec {
         var jobs=SubtitlePlan.Scan(single,manuscripts,Folder("成功"),SubtitleMode.Manuscript);var fake=new FakeWorkspace();
         new SubtitleBatch(fake).Run(jobs,SubtitleMode.Manuscript,j=>{},CancellationToken.None).GetAwaiter().GetResult();
         Check(fake.Imports==1&&fake.Clear==1&&fake.Guards==4,"owned guard at every stage");Check(fake.Manuscript=="台词原文\n\n下一句","manuscript preserved");Check(jobs[0].State.StartsWith("完成")&&SrtCheck.Validate(jobs[0].OutputPath)==2,"success only after valid export and cleanup");
+        Check(Path.GetFileName(fake.TemporaryPath)=="167.srt"&&fake.TemporaryPath!=jobs[0].OutputPath,"Jianying export title matches media while staging stays isolated");
+        Check(!Directory.Exists(Path.GetDirectoryName(fake.TemporaryPath)),"successful staging folder removed");
         jobs=SubtitlePlan.Scan(single,"",Folder("无效导出"),SubtitleMode.Speech);fake=new FakeWorkspace{Invalid=true};var invalid=fake;
         Throws(()=>new SubtitleBatch(invalid).Run(jobs,SubtitleMode.Speech,j=>{},CancellationToken.None).GetAwaiter().GetResult(),"invalid export fails");Check(fake.Clear==0&&!File.Exists(jobs[0].OutputPath),"invalid export never clears or publishes");
+        Check(File.Exists(fake.TemporaryPath),"invalid staged export retained for diagnosis");
         jobs=SubtitlePlan.Scan(single,"",Folder("切换草稿"),SubtitleMode.Speech);fake=new FakeWorkspace{WrongDraft=true};var wrong=fake;
         Throws(()=>new SubtitleBatch(wrong).Run(jobs,SubtitleMode.Speech,j=>{},CancellationToken.None).GetAwaiter().GetResult(),"wrong draft fails");Check(fake.Imports==0,"wrong draft never imports");
         jobs=SubtitlePlan.Scan(single,"",Folder("中止"),SubtitleMode.Speech);var source=new CancellationTokenSource();fake=new FakeWorkspace{Source=source,CancelAfterExport=true};var cancelled=fake;

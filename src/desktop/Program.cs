@@ -8,7 +8,7 @@ using System.Runtime.InteropServices;
 
 [assembly:AssemblyTitle("小鹿的妙妙工具箱")]
 [assembly:AssemblyProduct("小鹿的妙妙工具箱")]
-[assembly:AssemblyVersion("6.3.2.0")]
+[assembly:AssemblyVersion("6.4.7.0")]
 namespace Xiaolu.Desktop {
     internal static class Program {
         [DllImport("user32.dll")]static extern bool SetProcessDPIAware();
@@ -29,6 +29,10 @@ namespace Xiaolu.Desktop {
                     return !smoke||File.Exists(Path.Combine(folder,"result.txt"))?0:1;
                 }
 #endif
+                if(args.Length>1&&args[0]=="--helios-workbench"){
+                    string folder=Path.GetFullPath(args[1]);Settings.Folder=Path.Combine(folder,"settings");Settings.FilePath=Path.Combine(Settings.Folder,"设置.json");
+                    using(var form=new MainForm(null,true)){if(args.Length>2&&args[2]=="--pair")form.PrepareHeliosPairTest(folder);form.Shown+=(s,e)=>{form.Navigate("Helios");form.BeginInvoke(new Action(()=>WindowChrome.ShowWindow(form.Handle,5)));};Application.Run(form);}return 0;
+                }
                 if(args.Length>1&&args[0]=="--jianying-workbench"){
                     string config=Path.GetFullPath(args[1]);Settings.Folder=Path.Combine(Path.GetDirectoryName(config),"workbench-settings");Settings.FilePath=Path.Combine(Settings.Folder,"设置.json");
                     using(var form=new MainForm(null,true)){

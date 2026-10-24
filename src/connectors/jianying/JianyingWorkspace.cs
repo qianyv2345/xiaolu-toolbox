@@ -17,6 +17,11 @@ namespace Xiaolu.Jianying {
         void Log(string text){Directory.CreateDirectory(session);File.AppendAllText(Path.Combine(session,"automation.log"),DateTime.Now.ToString("O")+" "+text+Environment.NewLine,new UTF8Encoding(false));report(text);}
         static async Task Pause(int milliseconds,CancellationToken token){await Task.Delay(milliseconds,token);}
         async Task<OcrFrame> Main(CancellationToken token){return await ocr.Observe(editor.Handle,token);}
+        async Task<OcrFrame> WaitMain(Func<OcrFrame,bool> ready,string step,CancellationToken token){
+            Log(step);DateTime end=DateTime.UtcNow.AddSeconds(12);
+            do{var frame=await Main(token);if(ready(frame))return frame;await Pause(150,token);}while(DateTime.UtcNow<end);
+            throw new TimeoutException(step+"超时，当前界面未就绪。");
+        }
         async Task ClickText(IntPtr window,string text,Rectangle? region,CancellationToken token,bool contains=false){var frame=await ocr.Observe(window,token);NativeDesktop.Click(frame,frame.Need(text,region,contains));await Pause(220,token);}
         void Shortcut(IntPtr window,string action){
             string config=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"JianyingPro","User Data","Config","Shortcut",profile+".json");
@@ -48,12 +53,13 @@ namespace Xiaolu.Jianying {
                 token.ThrowIfCancellationRequested();
                 var windows=NativeDesktop.Windows(editor.ProcessId).Where(matches).ToArray();
                 if(windows.Length>1)throw new InvalidOperationException("找到多个相同对话框，已停止。");
-                if(windows.Length==1){await Pause(800,token);NativeDesktop.RequireForeground(windows[0].Handle);return windows[0];}
-                await Pause(250,token);
+                if(windows.Length==1){await Pause(120,token);NativeDesktop.RequireForeground(windows[0].Handle);return windows[0];}
+                await Pause(120,token);
             }
             throw new TimeoutException("等待剪映对话框超时。");
         }
         internal async Task Prepare(CancellationToken token){
+            Log("准备剪映窗口和本地 OCR");
             editor=NativeDesktop.FindEditor();NativeDesktop.Activate(editor.Handle);await Pause(500,token);NativeDesktop.RequireForeground(editor.Handle);
             await ocr.Start(token);var frame=await Main(token);
             bool fromHome=frame.Has("开始创作",null,true),confirmedNew=fromHome;
@@ -93,10 +99,28 @@ namespace Xiaolu.Jianying {
             var frame=await Main(token);
             if(String.IsNullOrEmpty(draftToken)||!frame.Has(draftToken,frame.Area(0.28,0,0.45,0.05),true))throw new InvalidOperationException("专用草稿名称校验失败，已停止，未操作其他项目。");
             if(empty&&!EmptyTimeline(frame))throw new InvalidOperationException("专用时间线不为空，未继续导入或清空。");
-            if(!empty&&!HasMediaOnTimeline(frame))throw new InvalidOperationException("时间线素材与当前任务不一致，已停止。");
+            if(!empty&&!HasMediaOnTimeline(frame,currentMedia)){
+                Log("整窗未读到素材名，放大核对时间线："+currentMedia);
+                var detail=await ocr.Observe(editor.Handle,token,TimelineDetailArea(frame));
+                if(!HasMediaOnTimeline(detail,currentMedia))throw new InvalidOperationException("未能从时间线读回当前素材名“"+currentMedia+"”，已暂停；未清理时间线。");
+            }
         }
-        bool HasMediaOnTimeline(OcrFrame frame){string wanted=FileText(currentMedia);return frame.Words.Any(w=>frame.Area(0,0.45,0.76,0.55).Contains(w.Center)&&FileText(w.text).Contains(wanted));}
+        internal static Rectangle TimelineDetailArea(OcrFrame frame){return frame.Area(0.035,0.45,0.40,0.53);}
+        internal static bool HasMediaOnTimeline(OcrFrame frame,string media){
+            if(String.IsNullOrEmpty(media))return false;
+            // OCR may join the name and duration. Boundaries prevent 153.mp4 matching 53.mp4.
+            string wanted=Regex.Escape(OcrFrame.Normal(media));
+            return frame.Words.Any(w=>w.score>=0.5&&frame.Area(0,0.45,0.76,0.55).Contains(w.Center)&&Regex.IsMatch(OcrFrame.Normal(w.text),@"(?<![\p{L}\p{N}_.\-])"+wanted+@"(?![\p{L}_.\-])"));
+        }
         static string FileText(string value){return Regex.Replace(OcrFrame.Normal(value),@"[._\-]","");}
+        internal static Rectangle LibraryDetailArea(OcrFrame frame){return frame.Area(0.05,0.10,0.43,0.44);}
+        internal static OcrWord[] MediaLibraryEntries(OcrFrame frame,string name){
+            return frame.Words.Where(w=>w.score>=0.5&&LibraryDetailArea(frame).Contains(w.Center)&&FileText(w.text)==FileText(name)).ToArray();
+        }
+        async Task<OcrFrame> LibraryFrame(CancellationToken token){
+            var bounds=NativeDesktop.Bounds(editor.Handle);
+            return await ocr.Observe(editor.Handle,token,LibraryDetailArea(new OcrFrame{Bounds=bounds}));
+        }
         async Task VerifyInput(IntPtr window,string expected,CancellationToken token){
             string actual="";DateTime end=DateTime.UtcNow.AddSeconds(3);
             do{await Pause(80,token);actual=NativeDesktop.FocusedText(window);if(String.Equals(actual,expected,StringComparison.OrdinalIgnoreCase))return;}while(DateTime.UtcNow<end);
@@ -117,28 +141,35 @@ namespace Xiaolu.Jianying {
             if(!frame.Has(leaf,frame.Area(0,0,0.85,0.22),true))throw new InvalidOperationException("文件对话框没有进入指定目录。");
         }
         public async Task ImportSingle(SubtitleJob job,CancellationToken token){
+            Log("定位素材页，准备导入："+Path.GetFileName(job.MediaPath));
             await CheckOwnedDraft(token);var frame=await Main(token);
             var materialTabs=frame.Match("素材",frame.Area(0,0.035,0.45,0.08));float scale=NativeDesktop.Scale(editor.Handle);
             Point materialPoint=materialTabs.Length==1?new Point(materialTabs[0].Center.X,materialTabs[0].Center.Y-(int)(16*scale)):new Point((int)(32*scale),(int)(52*scale));
-            NativeDesktop.Click(frame,materialPoint);await Pause(800,token);frame=await Main(token);
+            NativeDesktop.Click(frame,materialPoint);frame=await WaitMain(f=>f.Has("导入",f.Area(0,0.09,0.45,0.30),true),"等待素材导入页面",token);
             if(!frame.Has("导入",frame.Area(0,0.09,0.45,0.30),true))throw new InvalidOperationException("未确认已进入素材导入页面。");
             Shortcut(editor.Handle,"importMedia");
             var dialog=await WaitWindow(w=>w.ClassName=="#32770"&&w.Title.Contains("媒体"),10,token);
             await SetDirectory(dialog,Path.GetDirectoryName(job.MediaPath),token);
+            Log("填写素材文件名并确认导入");
             var fileFrame=await ocr.Observe(dialog.Handle,token);NativeDesktop.Click(fileFrame,new Point((int)(fileFrame.Bounds.Width*0.46),(int)(fileFrame.Bounds.Height*0.884)));await Pause(150,token);
             if(NativeDesktop.FocusedClass(dialog.Handle)!="Edit")throw new InvalidOperationException("文件名输入框未获得焦点。");
             string name=Path.GetFileName(job.MediaPath);NativeDesktop.Key(dialog.Handle,65,17);NativeDesktop.Text(dialog.Handle,name);
             await VerifyInput(dialog.Handle,name,token);
             NativeDesktop.Key(dialog.Handle,13);await Pause(700,token);
+            Log("等待素材出现在素材库");
             DateTime deadline=DateTime.UtcNow.AddSeconds(30);OcrWord label=null;
             while(DateTime.UtcNow<deadline){
-                frame=await Main(token);var matches=frame.Words.Where(w=>frame.Area(0.05,0.10,0.63,0.44).Contains(w.Center)&&FileText(w.text)==FileText(name)).ToArray();
-                if(matches.Length==1){label=matches[0];break;}await Pause(500,token);
+                frame=await LibraryFrame(token);var matches=MediaLibraryEntries(frame,name);
+                if(matches.Length>1)throw new InvalidOperationException("素材库中当前文件名重复，未添加时间线："+name);
+                if(matches.Length==1){label=matches[0];break;}await Pause(300,token);
             }
             if(label==null)throw new InvalidOperationException("素材库中未唯一找到刚导入的素材。");
             // Hover the thumbnail, then locate its visible add icon by color and cross shape.
+            Log("将素材加入专用时间线");
             NativeDesktop.Hover(frame,new Point(label.x+40,(int)(label.y-45*NativeDesktop.Scale(editor.Handle))));await Pause(200,token);
-            frame=await Main(token);label=frame.Words.Single(w=>frame.Area(0.05,0.10,0.63,0.44).Contains(w.Center)&&FileText(w.text)==FileText(name));
+            frame=await LibraryFrame(token);var hovered=MediaLibraryEntries(frame,name);
+            if(hovered.Length!=1)throw new InvalidOperationException("悬停后未唯一读回当前素材名，未添加时间线："+name);
+            label=hovered[0];
             Point add=FindAddIcon(frame,label);NativeDesktop.Click(frame,add);await Pause(600,token);
             currentMedia=name;empty=false;await CheckOwnedDraft(token);Log("素材已加入专用时间线："+name);
         }
@@ -161,39 +192,36 @@ namespace Xiaolu.Jianying {
             return names.SelectMany(name=>frame.Match(name,region)).ToArray();
         }
         public async Task Recognize(SubtitleJob job,SubtitleMode mode,string manuscript,CancellationToken token){
+            Log("打开文本与字幕模式");
             await CheckOwnedDraft(token);var frame=await Main(token);
             var textTab=frame.Need("文本",frame.Area(0,0.035,0.45,0.08));
-            NativeDesktop.Click(frame,new Point(textTab.Center.X,textTab.Center.Y-(int)(16*NativeDesktop.Scale(editor.Handle))));await Pause(600,token);frame=await Main(token);
+            NativeDesktop.Click(frame,new Point(textTab.Center.X,textTab.Center.Y-(int)(16*NativeDesktop.Scale(editor.Handle))));
+            frame=await WaitMain(f=>RecognitionEntries(f,mode,new Rectangle(0,(int)(f.Bounds.Height*0.09),(int)(110*NativeDesktop.Scale(editor.Handle)),(int)(f.Bounds.Height*0.5))).Length>0||f.Has("智能文本",f.Area(0,0.09,0.12,0.5)),"等待字幕功能栏",token);
             var left=new Rectangle(0,(int)(frame.Bounds.Height*0.09),(int)(110*NativeDesktop.Scale(editor.Handle)),(int)(frame.Bounds.Height*0.5));
             string entry=mode==SubtitleMode.Manuscript?"文稿匹配":"智能字幕";
             DateTime textEnd=DateTime.UtcNow.AddSeconds(12);
             while(RecognitionEntries(frame,mode,left).Length==0&&!frame.Has("智能文本",left)&&DateTime.UtcNow<textEnd){await Pause(700,token);frame=await Main(token);}
             if(RecognitionEntries(frame,mode,left).Length==0){
-                NativeDesktop.Click(frame,frame.Need("智能文本",left));await Pause(800,token);frame=await Main(token);
+                NativeDesktop.Click(frame,frame.Need("智能文本",left));frame=await WaitMain(f=>RecognitionEntries(f,mode,left).Length>0,"展开字幕模式",token);
             }
             var entries=RecognitionEntries(frame,mode,left);if(entries.Length!=1)throw new InvalidOperationException("字幕模式入口未唯一确认："+entry);
-            NativeDesktop.Click(frame,entries[0]);await Pause(800,token);frame=await Main(token);
+            NativeDesktop.Click(frame,entries[0]);frame=await WaitMain(f=>f.Has(mode==SubtitleMode.Manuscript?"开始使用":"开始识别",f.Area(0.08,0.08,0.62,0.55)),"等待"+entry+"页面",token);
             if(mode==SubtitleMode.Manuscript){
                 NativeDesktop.Click(frame,frame.Need("开始使用",frame.Area(0.08,0.08,0.62,0.40)));
-                var dialog=await WaitWindow(w=>w.Title=="输入文稿",10,token);var input=await ocr.Observe(dialog.Handle,token);
+                Log("打开输入文稿窗口");
+                var dialog=await WaitWindow(w=>w.Title=="输入文稿",10,token);var input=await WaitText(dialog.Handle,"在这里",token,true);
                 var placeholder=input.Need("在这里",input.Area(0,0.05,1,0.25),true);NativeDesktop.Click(input,new Point(placeholder.x+12,placeholder.y+12));
-                NativeDesktop.Text(dialog.Handle,manuscript);
-                int expected=manuscript.Replace("\r\n","\n").Length;
-                bool complete=false;DateTime inputEnd=DateTime.UtcNow.AddSeconds(Math.Max(30,expected/25+10));
-                do{
-                    await Pause(600,token);input=await ocr.Observe(dialog.Handle,token);
-                    var counters=input.Words.Select(w=>Regex.Match(w.text,@"(\d+)\s*[/／]\s*5000")).Where(m=>m.Success).ToArray();
-                    complete=counters.Length==1&&Int32.Parse(counters[0].Groups[1].Value)==expected;
-                }while(!complete&&DateTime.UtcNow<inputEnd);
-                if(!complete)throw new InvalidOperationException("未确认文稿输入完整，未提交匹配。");
+                await ManuscriptInput.PasteAndVerify(dialog.Handle,manuscript,token,Log);
+                input=await WaitText(dialog.Handle,"开始匹配",token);Log("提交文稿匹配");
                 NativeDesktop.Click(input,input.Need("开始匹配"));
             }else NativeDesktop.Click(frame,frame.Need("开始识别",frame.Area(0.08,0.1,0.62,0.55)));
             Log(mode==SubtitleMode.Manuscript?"等待剪映文稿匹配":"等待剪映智能识别");
-            DateTime deadline=DateTime.UtcNow.AddMinutes(10);int stable=0;
+            DateTime deadline=DateTime.UtcNow.AddMinutes(10),started=DateTime.UtcNow;int stable=0;DateTime nextReport=started;
             while(DateTime.UtcNow<deadline){
                 await Pause(1000,token);IntPtr active=NativeDesktop.GetForegroundWindow();
                 if(NativeDesktop.ProcessId(active)!=editor.ProcessId)throw new InvalidOperationException("识别期间窗口焦点切换，已暂停。");
                 var observation=await ocr.Observe(active,token);
+                if(DateTime.UtcNow>=nextReport){Log("等待剪映"+(mode==SubtitleMode.Manuscript?"文稿匹配":"智能识别")+"完成（已等待 "+(int)(DateTime.UtcNow-started).TotalSeconds+" 秒）");nextReport=DateTime.UtcNow.AddSeconds(5);}
                 foreach(string error in new[]{"识别失败","匹配失败","积分不足","网络错误","请登录","立即购买"})if(observation.Has(error,null,true))throw new InvalidOperationException("剪映提示："+error);
                 var inspector=observation.Area(0.45,0.035,0.3,0.11);
                 bool subtitleTools=observation.Has("字幕",inspector)||(observation.Has("文本",inspector)&&observation.Has("动画",inspector)&&observation.Has("朗读",inspector)&&observation.Has("数字人",inspector));
@@ -203,12 +231,13 @@ namespace Xiaolu.Jianying {
             throw new TimeoutException("等待字幕识别超过10分钟，已停止。");
         }
         async Task<OcrFrame> ExportFrame(IntPtr window,CancellationToken token){return await ocr.Observe(window,token);}
-        async Task<OcrFrame> WaitText(IntPtr window,string text,CancellationToken token){
+        async Task<OcrFrame> WaitText(IntPtr window,string text,CancellationToken token,bool contains=false){
             DateTime end=DateTime.UtcNow.AddSeconds(15);OcrFrame frame;
-            do{await Pause(500,token);frame=await ocr.Observe(window,token);if(frame.Has(text))return frame;}while(DateTime.UtcNow<end);
+            do{frame=await ocr.Observe(window,token);if(frame.Has(text,null,contains))return frame;await Pause(150,token);}while(DateTime.UtcNow<end);
             throw new InvalidOperationException("对话框未就绪："+text);
         }
         public async Task ExportSrt(SubtitleJob job,string temporaryPath,CancellationToken token){
+            Log("打开字幕导出窗口");
             await CheckOwnedDraft(token);var frame=await Main(token);
             Shortcut(editor.Handle,"exportVideo");
             var dialog=await WaitWindow(w=>w.Title.StartsWith("导出-",StringComparison.Ordinal),10,token);frame=await WaitText(dialog.Handle,"标题",token);
@@ -218,27 +247,26 @@ namespace Xiaolu.Jianying {
             frame=await ExportFrame(dialog.Handle,token);
             if(!frame.Has(basename,frame.Area(0.65,0.05,0.35,0.2),true))throw new InvalidOperationException("导出文件名没有正确识别，未导出。");
             var location=frame.Need("导出至",frame.Area(0.5,0.05,0.5,0.3));NativeDesktop.Click(frame,new Point((int)(frame.Bounds.Width*0.81),location.Center.Y));
+            Log("设置字幕输出目录");
             var folder=await WaitWindow(w=>w.ClassName=="#32770"&&w.Title.Contains("导出路径"),10,token);
             await SetDirectory(folder,Path.GetDirectoryName(temporaryPath),token);var choice=await ocr.Observe(folder.Handle,token);
             NativeDesktop.Click(choice,choice.Need("选择文件夹",choice.Area(0.5,0.75,0.5,0.25)));await Pause(200,token);
-            frame=await ExportFrame(dialog.Handle,token);await EnsureCheckbox(dialog.Handle,"视频导出",false,token);
+            frame=await WaitText(dialog.Handle,"视频导出",token,true);Log("设置仅导出 SRT 字幕");frame=await EnsureCheckbox(dialog.Handle,"视频导出",false,token,frame);
             // Scroll the options pane only; no settings from the previous export are trusted.
             for(int i=0;i<5;i++){
-                frame=await ExportFrame(dialog.Handle,token);
-                if(frame.Has("音频导出",null,true))await EnsureCheckbox(dialog.Handle,"音频导出",false,token);
-                frame=await ExportFrame(dialog.Handle,token);
-                if(frame.Has("GIF导出",null,true))await EnsureCheckbox(dialog.Handle,"GIF导出",false,token);
-                frame=await ExportFrame(dialog.Handle,token);
+                if(frame.Has("音频导出",null,true))frame=await EnsureCheckbox(dialog.Handle,"音频导出",false,token,frame);
+                if(frame.Has("GIF导出",null,true))frame=await EnsureCheckbox(dialog.Handle,"GIF导出",false,token,frame);
                 if(frame.Has("字幕导出",null,true))break;
                 NativeDesktop.Wheel(frame,new Point((int)(frame.Bounds.Width*0.9),(int)(frame.Bounds.Height*0.75)),-480);await Pause(150,token);
+                frame=await ExportFrame(dialog.Handle,token);
             }
-            await EnsureCheckbox(dialog.Handle,"字幕导出",true,token);frame=await ExportFrame(dialog.Handle,token);
+            frame=await EnsureCheckbox(dialog.Handle,"字幕导出",true,token,frame);
             if(!frame.Has("SRT",frame.Area(0.6,0.3,0.4,0.6),true)){
                 var format=frame.Need("格式",frame.Area(0.5,0.5,0.5,0.4));NativeDesktop.Click(frame,new Point((int)(frame.Bounds.Width*0.81),format.Center.Y));await Pause(100,token);
                 frame=await ExportFrame(dialog.Handle,token);NativeDesktop.Click(frame,frame.Need("SRT",null,true));await Pause(100,token);
             }
             frame=await ExportFrame(dialog.Handle,token);if(!frame.Has("SRT",frame.Area(0.6,0.3,0.4,0.6),true))throw new InvalidOperationException("未确认字幕格式为 SRT。");
-            NativeDesktop.Click(frame,frame.Need("导出",frame.Area(0.5,0.88,0.5,0.12)));
+            Log("导出字幕，等待文件写入并校验");NativeDesktop.Click(frame,frame.Need("导出",frame.Area(0.5,0.88,0.5,0.12)));
             DateTime deadline=DateTime.UtcNow.AddSeconds(60);long last=-1;int stable=0;
             while(DateTime.UtcNow<deadline){
                 await Pause(500,token);
@@ -250,24 +278,69 @@ namespace Xiaolu.Jianying {
             if(open.Length==1){frame=await ExportFrame(open[0].Handle,token);var finish=frame.Match("完成");if(finish.Length==1)NativeDesktop.Click(frame,finish[0]);else if(frame.Has("关闭"))NativeDesktop.Click(frame,frame.Need("关闭"));else throw new InvalidOperationException("字幕已导出，但完成窗口未关闭；请手动关闭后重试。");await Pause(200,token);}
             await CheckOwnedDraft(token);Log("SRT 已导出并校验");
         }
-        async Task EnsureCheckbox(IntPtr window,string label,bool required,CancellationToken token){
-            var frame=await ExportFrame(window,token);var word=frame.Need(label,null,true);bool selected=Checkbox(frame,word);
-            if(selected==required)return;
-            NativeDesktop.Click(frame,new Point(word.x-(int)(14*NativeDesktop.Scale(window)),word.Center.Y));await Pause(150,token);
-            frame=await ExportFrame(window,token);if(Checkbox(frame,frame.Need(label,null,true))!=required)throw new InvalidOperationException("无法确认导出选项："+label);
+        async Task<OcrFrame> EnsureCheckbox(IntPtr window,string label,bool required,CancellationToken token,OcrFrame frame){
+            var word=frame.Need(label,null,true);var box=FindCheckbox(frame,word);bool selected=box.Selected;
+            if(selected==required)return frame;
+            NativeDesktop.Click(frame,box.Center);await Pause(150,token);
+            DateTime end=DateTime.UtcNow.AddSeconds(5);
+            do{
+                frame=await ExportFrame(window,token);
+                var labels=frame.Match(label,null,true);
+                if(labels.Length==1){
+                    CheckboxLocation updated=null;try{updated=FindCheckbox(frame,labels[0]);}catch(InvalidOperationException){}
+                    if(updated!=null&&updated.Selected==required)return frame;
+                }
+                await Pause(150,token);
+            }while(DateTime.UtcNow<end);
+            throw new InvalidOperationException("无法确认导出选项："+label+"，未继续导出。");
         }
-        internal static bool Checkbox(OcrFrame frame,OcrWord label){
-            int x=label.x-(int)(14*NativeDesktop.Scale(frame.Window)),y=label.Center.Y;int colored=0,gray=0;
-            using(var image=new Bitmap(frame.SnapshotFile))for(int dy=-3;dy<=3;dy++)for(int dx=-3;dx<=3;dx++){
-                Color c=image.GetPixel(x+dx,y+dy);if(c.R<110&&c.G>120&&c.B>120)colored++;else if(c.R>=55&&Math.Abs(c.R-c.G)<12&&Math.Abs(c.G-c.B)<12)gray++;
+        internal sealed class CheckboxLocation {internal Point Center;internal bool Selected;}
+        internal static bool Checkbox(OcrFrame frame,OcrWord label){return FindCheckbox(frame,label).Selected;}
+        static int CheckboxPixel(Color c){if(c.R<110&&c.G>120&&c.B>120)return 1;if(c.R>=55&&c.R<=180&&Math.Abs(c.R-c.G)<12&&Math.Abs(c.G-c.B)<12)return 2;return 0;}
+        internal static CheckboxLocation FindCheckbox(OcrFrame frame,OcrWord label){
+            float scale=NativeDesktop.Scale(frame.Window);var found=new List<CheckboxLocation>();
+            using(var image=new Bitmap(frame.SnapshotFile)){
+                // OCR can merge the checkbox into its text box (e.g. “✅视频导出”).
+                // Search for an actual compact checkbox on either side of the text's left edge.
+                var area=Rectangle.Intersect(new Rectangle(0,0,image.Width,image.Height),Rectangle.FromLTRB(label.x-(int)(26*scale),label.Center.Y-(int)(13*scale),label.x+(int)(19*scale),label.Center.Y+(int)(14*scale)));
+                var visited=new bool[area.Width,area.Height];
+                for(int y=area.Top;y<area.Bottom;y++)for(int x=area.Left;x<area.Right;x++){
+                    if(visited[x-area.Left,y-area.Top])continue;int kind=CheckboxPixel(image.GetPixel(x,y));if(kind==0)continue;
+                    var queue=new Queue<Point>();queue.Enqueue(new Point(x,y));visited[x-area.Left,y-area.Top]=true;
+                    int minX=x,maxX=x,minY=y,maxY=y,count=0;
+                    while(queue.Count>0){var p=queue.Dequeue();count++;minX=Math.Min(minX,p.X);maxX=Math.Max(maxX,p.X);minY=Math.Min(minY,p.Y);maxY=Math.Max(maxY,p.Y);
+                        foreach(var n in new[]{new Point(p.X-1,p.Y),new Point(p.X+1,p.Y),new Point(p.X,p.Y-1),new Point(p.X,p.Y+1)}){
+                            if(!area.Contains(n)||visited[n.X-area.Left,n.Y-area.Top]||CheckboxPixel(image.GetPixel(n.X,n.Y))!=kind)continue;
+                            visited[n.X-area.Left,n.Y-area.Top]=true;queue.Enqueue(n);
+                        }
+                    }
+                    int width=maxX-minX+1,height=maxY-minY+1;
+                    if(width<8*scale||height<8*scale||width>22*scale||height>22*scale||Math.Abs(width-height)>4*scale||count<width*height*.4||Math.Abs((minY+maxY)/2-label.Center.Y)>8*scale)continue;
+                    found.Add(new CheckboxLocation{Center=new Point((minX+maxX)/2,(minY+maxY)/2),Selected=kind==1});
+                }
             }
-            if(colored>5)return true;if(gray>15)return false;throw new InvalidOperationException("导出勾选框位置未确认："+label.text);
+            if(found.Count!=1)throw new InvalidOperationException("导出勾选框未唯一确认："+label.text+"（"+found.Count+"处），未继续导出。");
+            return found[0];
+        }
+        internal static async Task WaitForEmptyTimeline(Func<Task<OcrFrame>> observe,string ownedDraft,Action<string> progress,CancellationToken token,int timeoutMilliseconds=15000){
+            DateTime started=DateTime.UtcNow,end=started.AddMilliseconds(timeoutMilliseconds);int stable=0;
+            do{
+                token.ThrowIfCancellationRequested();var frame=await observe();
+                if(String.IsNullOrEmpty(ownedDraft)||!frame.Has(ownedDraft,frame.Area(0.28,0,0.45,0.05),true))
+                    throw new InvalidOperationException("清理期间专用草稿名称校验失败，未处理下一条。");
+                stable=EmptyTimeline(frame)?stable+1:0;
+                if(stable>=2)return;
+                progress("等待剪映刷新空时间线（已等待 "+(int)(DateTime.UtcNow-started).TotalSeconds+" 秒，不重复删除）");
+                await Pause(200,token);
+            }while(DateTime.UtcNow<end);
+            throw new InvalidOperationException("等待15秒仍未确认时间线已清空，已保存字幕保留，未处理下一条。");
         }
         public async Task ClearOwnedTimeline(CancellationToken token){
+            Log("清理专用时间线，准备下一条素材");
             await CheckOwnedDraft(token);var frame=await Main(token);
             NativeDesktop.Click(frame,new Point((int)(frame.Bounds.Width*0.3),(int)(frame.Bounds.Height*0.91)));
-            NativeDesktop.Key(editor.Handle,65,17);Shortcut(editor.Handle,"del");await Pause(400,token);
-            frame=await Main(token);if(!EmptyTimeline(frame))throw new InvalidOperationException("未确认时间线已清空，未处理下一条。");
+            Shortcut(editor.Handle,"selectAll");await Pause(150,token);Shortcut(editor.Handle,"del");
+            await WaitForEmptyTimeline(()=>Main(token),draftToken,Log,token);
             empty=true;currentMedia=null;await CheckOwnedDraft(token);Log("专用时间线已清空");
         }
         public void Dispose(){ocr.Dispose();}
