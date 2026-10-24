@@ -12,7 +12,7 @@
 
 ## 下载与使用
 
-从 [Releases](https://github.com/qianyv2345/xiaolu-toolbox/releases) 下载，解压后运行 `小鹿的妙妙工具箱.exe`。使用达芬奇功能需要先打开 Resolve Studio 项目。
+从 [Releases](https://github.com/qianyv2345/xiaolu-toolbox/releases) 下载。v6.4.7 使用4个分卷（`.001`～`.004`），同时下载两个 `Merge_` 文件，放在同一目录，双击 `.cmd` 合并并自动校验。解压生成的 ZIP 后运行 `小鹿的妙妙工具箱.exe`。使用达芬奇功能需要先打开 Resolve Studio 项目。
 
 剪映需保留 EXE 旁完整的 `jianying-runtime` 目录，无需另装 Python。运行时剪映保持前台，程序会使用鼠标键盘；按 Esc 或“停止”中止。版本与布局验证范围见 [剪映验证记录](docs/JIANYING_SUBTITLE_BATCH.md)。
 
@@ -34,7 +34,7 @@ python build/build_desktop.py
 
 界面位于 `src/desktop`，连接模块位于 `src/connectors`，达芬奇插件位于 `plugins/resolve`。
 
-当前本地源码为 v6.4.7：素材库改为局部放大识别，修复第三张素材文件名漏识别导致暂停，悬停后再次核对文件名。保留删除后等待确认、导出勾选框修复、同名标题、文稿粘贴回读、步骤进度、Helios 和达芬奇同步。尚未发布到 Releases。Helios 使用说明见 [视频下载扩展](plugins/helios-download/README.md)，开发进度和验证记录见 [项目状态](docs/PROJECT_STATUS.md)。
+当前版本 [v6.4.7](https://github.com/qianyv2345/xiaolu-toolbox/releases/tag/v6.4.7) 已发布：素材库改为局部放大识别，修复第三张素材文件名漏识别导致暂停，悬停后再次核对文件名。保留删除后等待确认、导出勾选框修复、同名标题、文稿粘贴回读、步骤进度、Helios 和达芬奇同步。Helios 使用说明见 [视频下载扩展](plugins/helios-download/README.md)，两个插件各有独立维护分支，见 [分支安排](docs/BRANCHES.md)。开发进度和验证记录见 [项目状态](docs/PROJECT_STATUS.md)。
 
 渲染配置按项目记住预设、输出目录和勾选状态。“添加任务”后会再次显示时间线、预设、输出目录和总任务数，可双击目录重新选择并保存，也可返回修改；勾选“添加完成后自动开始渲染”后，全部任务成功加入并确认存在时，只启动本次新增任务。自动开始选项按项目保存，每次仍需确认；失败或待确认的任务不会触发自动渲染。
 
