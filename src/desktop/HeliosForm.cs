@@ -9,8 +9,8 @@ namespace Xiaolu.Desktop {
         HeliosDownloads heliosDownloads;
         TextBox heliosRoot;Label heliosState;DataGridView heliosGrid;
         void BuildHelios(){
-            var layout=UI.Stack(Page("Helios"),56,50,48,48,64,0,52);
-            layout.Controls.Add(new Label{Text="Helios · 视频自动下载",Dock=DockStyle.Fill,Font=new Font(Font.FontFamily,18,FontStyle.Bold)},0,0);
+            var layout=UI.Stack(Page("Helios"),56,50,48,48,0,52);
+            layout.Controls.Add(new Label{Text="Helios · 下载与同步",Dock=DockStyle.Fill,Font=new Font(Font.FontFamily,18,FontStyle.Bold)},0,0);
             heliosDownloads=new HeliosDownloads(Settings.Folder);
             heliosRoot=UI.Text(560);heliosRoot.ReadOnly=true;heliosRoot.Text=heliosDownloads.Root;
             layout.Controls.Add(UI.Row(UI.Label("保存目录",90),heliosRoot,UI.Button("选择目录",(s,e)=>{
@@ -26,9 +26,8 @@ namespace Xiaolu.Desktop {
                 SetSyncSources(syncSources.Concat(new[]{projectFolder}).Distinct(StringComparer.OrdinalIgnoreCase).ToArray());
                 Navigate("达芬奇");SelectResolveView("文件夹同步");SetStatus("已添加当前 Helios 项目目录；选择媒体池父文件夹并开始自动同步，后续成片会自动导入。");
             },170),UI.Button("打开下载目录",(s,e)=>{if(Directory.Exists(heliosRoot.Text))OpenFolder(heliosRoot.Text);},150)),0,3);
-            layout.Controls.Add(new Label{Dock=DockStyle.Fill,Text="先选目录 → 在扩展点击连接工具箱 → 在工具箱允许连接，自动启用接收。\n保存为 60 / 60-1-1-随机码.mp4；每个目录绑定一部剧，首次已有视频按位置编号，后插镜头沿用前镜头号。",Padding=new Padding(0,6,0,0)},0,4);
-            heliosGrid=UI.Grid();UI.Column(heliosGrid,"episode","集数",55);UI.Column(heliosGrid,"clip","分镜 ID",90);UI.Column(heliosGrid,"name","视频文件名",270);UI.Column(heliosGrid,"status","下载状态",100);UI.Column(heliosGrid,"error","说明",300);layout.Controls.Add(heliosGrid,0,5);
-            heliosState=new Label{Dock=DockStyle.Fill,Padding=new Padding(0,10,0,0)};layout.Controls.Add(heliosState,0,6);
+            heliosGrid=UI.Grid();UI.Column(heliosGrid,"episode","集数",55);UI.Column(heliosGrid,"clip","分镜 ID",90);UI.Column(heliosGrid,"name","视频文件名",270);UI.Column(heliosGrid,"status","下载状态",100);UI.Column(heliosGrid,"error","说明",300);layout.Controls.Add(heliosGrid,0,4);
+            heliosState=new Label{Dock=DockStyle.Fill,Padding=new Padding(0,10,0,0)};layout.Controls.Add(heliosState,0,5);
             heliosDownloads.Changed+=()=>Dispatch(RefreshHelios);
             heliosDownloads.PairRequested+=pair=>Dispatch(()=>ConfirmHeliosPair(pair));
             if(!testMode)heliosDownloads.Start();RefreshHelios();

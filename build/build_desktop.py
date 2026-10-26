@@ -59,8 +59,9 @@ if options.recording:
  cmd+=[str(p) for p in sorted((root/'src/connectors/recording').glob('*.cs'))]
  cmd+=[str(p) for p in sorted((root/'src/connectors/obs').glob('*.cs'))]
 subprocess.run(cmd,check=True)
-if (root/'plugins/helios-download').is_dir():
- shutil.copytree(root/'plugins/helios-download',out/'Helios视频下载插件',dirs_exist_ok=True)
+import runpy
+runpy.run_path(str(root/'build/build_helios_extension.py'))
+shutil.copytree(root/'outputs/helios-extension-1.0.0',out/'Helios功能扩展',dirs_exist_ok=True)
 (out/'使用说明.txt').write_text('''小鹿的妙妙工具箱 · 独立版 6.4.7
 
 剪映素材库更新：局部放大识别当前素材的文件名，修复第三张卡片漏识别；悬停后再次核对文件名和加号再上轨，不按固定卡片位置猜测。已有字幕继续跳过。
@@ -73,7 +74,7 @@ if (root/'plugins/helios-download').is_dir():
 
 剪映更新：文稿整段粘贴后复制回读，核对完整内容；减少重复 OCR 与部分固定等待。底部显示当前文件、步骤、已完成数量和耗时，进度条按实际完成文件数计算。剪映匹配本身仍需等待；运行时请勿操作鼠标键盘或剪贴板。
 
-Helios：扩展文件在“Helios视频下载插件”文件夹。工具箱 Helios 页面选目录；浏览器加载扩展，点击“连接工具箱”，在工具箱弹窗点“允许连接”即可自动启用接收，无需复制配对码。
+Helios：扩展文件在“Helios功能扩展”文件夹。工具箱 Helios 页面选目录；浏览器加载扩展，点击“连接工具箱”，在工具箱弹窗点“允许连接”即可自动启用接收，无需复制配对码。
 视频自动保存到目录下的数字集数文件夹，例如 59 / 59-1-1-随机码.mp4。首次连接不自动补旧视频，可在扩展点“补下载本集已有视频”。
 “设置达芬奇同步”添加下载目录；选择媒体池父文件夹并开始自动同步后，完整视频自动导入媒体池，不自动上时间线。
 

@@ -26,7 +26,7 @@
     throw new Error('页面组件已变化，请联系更新插件');
   }
   function context() {
-    const projectId = location.pathname.match(/^\/projects\/([\w-]+)\/?$/)?.[1];
+    const projectId = window.XiaoluHeliosProject?.id() || location.pathname.match(/^\/projects\/([\w-]+)\/?$/)?.[1];
     if (!projectId) throw new Error('请先打开项目分镜工作台');
     const qc = client();
     const queries = qc.getQueryCache().getAll().filter(q => q.queryKey[0] === 'clips' && q.getObserversCount() > 0 && Array.isArray(q.state.data));
