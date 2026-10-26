@@ -1,5 +1,5 @@
 const assert = require('node:assert/strict');
-const {createNotifier, copyButton} = require('../plugins/helios-copy/ui.js');
+const {createNotifier, copyButton} = require('../plugins/helios-extension/modules/copy/ui.js');
 const nodes = new Map(), jobs = new Map(); let serial = 0;
 function element(tag) {return {tag, style:{}, dataset:{}, attrs:{}, children:[],
   setAttribute(k,v) {this.attrs[k]=v;}, append(...items) {this.children.push(...items);},

@@ -1,6 +1,6 @@
 const assert=require('node:assert/strict');
-global.XiaoluHeliosCopyCore=require('../plugins/helios-copy/core.js');
-const {merge,transfer}=require('../plugins/helios-copy/references.js');
+global.XiaoluHeliosCopyCore=require('../plugins/helios-extension/modules/copy/core.js');
+const {merge,transfer}=require('../plugins/helios-extension/modules/copy/references.js');
 const character={type:'character',id:30,name:'角色',lookboardId:41,lookboard:'夜装'};
 const station={type:'image',name:'站位草图',asset_uri:'asset://station',url:'projects/station.png',display_url:'signed-old'};
 const source={id:10,chapter_id:5,clip_number:10,version:3,detected_refs:[character,{type:'location',id:31,name:'院子'},{type:'item',id:32,name:'剑'}],manual_refs:[station],dismissed_refs:['item:旧道具'],prompt:'来源提示词',generation_status:'completed'};

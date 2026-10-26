@@ -204,6 +204,19 @@ request('snapshot',{},function(r)
 end)
 request('sync_start',{sources={source},targetId='unique:'..a.root.id,interval=180},function(r) check(r.ok and imports==6,'observing outside media does not import it') end)
 request('sync_stop',{},function(r) check(r.ok,'stop after external observation') end)
+local singlePath='\\\\NAS\\音效 素材\\打雷02.WAV'
+local beforeSingle
+request('snapshot',{},function(r) beforeSingle=imports end)
+request('import_media',{path=singlePath},function(r)
+    check(r.ok and imports==beforeSingle+1,'single UNC audio imports exactly once: '..tostring(r.error)..' '..tostring(imports)..' / '..tostring(beforeSingle))
+    check(a:GetMediaPool():GetCurrentFolder()==a.root,'single import preserves current bin')
+end)
+request('import_media',{path=singlePath:lower()},function(r) check(r.ok and imports==beforeSingle+1 and r.data.message:find('已存在',1,true),'same-path existing clip does not import twice') end)
+request('import_media',{path=''},function(r) check(not r.ok and imports==beforeSingle+1,'empty path rejected without import');active=b end)
+request('import_media',{path=singlePath},function(r) check(not r.ok and imports==beforeSingle+1,'changed project rejected before import');active=a end)
+local realImport
+request('snapshot',{},function(r) realImport=a:GetMediaPool().ImportMedia;a:GetMediaPool().ImportMedia=function() return {} end end)
+request('import_media',{path='D:\\unsupported.xyz'},function(r) check(not r.ok,'unsupported import reports failure');a:GetMediaPool().ImportMedia=realImport end)
 request('exit',{},function(r) check(r.ok,'graceful exit') end)
 local index=0;local oldLines=io.lines
 io.lines=function()

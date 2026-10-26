@@ -227,6 +227,23 @@ local function execute(req)
     if action=='snapshot' then return snapshot() end
     if action=='exit' then for _,s in pairs(sessions) do s.desired=false;pause(s,'已停止') end;return {message='已退出'} end
     local p=guard(req.projectId)
+    if action=='import_media' then
+        assert(type(a.path)=='string' and a.path~='' and not a.path:find('%z'),'请选择一个素材文件')
+        local pool=assert(p:GetMediaPool(),'无法读取素材库')
+        local folder=assert(pool:GetCurrentFolder(),'无法读取素材库当前文件夹')
+        local key=M.sync_key(a.path)
+        for _,clip in pairs(folder:GetClipList() or {}) do
+            local ok,path=pcall(function() return clip:GetClipProperty('File Path') end)
+            if ok and type(path)=='string' and path~='' and M.sync_key(path)==key then
+                return {message='已存在：'..p:GetName()..' / '..folder:GetName()}
+            end
+        end
+        guard(req.projectId)
+        M.sync_trace('single_import_request',{path=a.path,target=folder:GetName()})
+        local clips=pool:ImportMedia({a.path})
+        assert(type(clips)=='table' and next(clips),'格式不支持、文件不可访问或导入失败')
+        return {message='已添加：'..p:GetName()..' / '..folder:GetName()}
+    end
     if action=='sync_stop' then local s=sessions[req.projectId];if s then s.desired=false;pause(s,'已停止') end;return tick() end
     if action=='sync_saved' then
         local s=sessions[req.projectId]

@@ -1,0 +1,45 @@
+const assert=require('node:assert/strict'),c=require('../plugins/helios-extension/modules/reference/core.js');
+let checks=0;const test=(name,fn)=>{fn();checks++;console.log('PASS '+name);};
+const rule=(type,name,outfit='',scope='61-2')=>({type,name,outfit,scope:c.parseScope(scope),scopeText:scope,source:'本地测试'});
+const data={rules:[rule('character','沈明姝','日常1'),rule('character','Q版沈明姝','Q版'),rule('character','萧承砚','日常8'),rule('character','系统'),rule('location','别院内'),rule('item','军令'),rule('item','茶杯')]};
+const catalog=[['character','沈明姝','日常1'],['character','Q版沈明姝','Q版'],['character','萧承砚','日常8'],['character','系统',''],['location','61-2别院内',''],['item','军令',''],['item','茶杯','']].map(([type,name,label],id)=>({name,label,usable:true,key:type+':'+id+':base',ref:{type,id,name}}));
+const analyze=(p,scene='61-2')=>c.analyzePrompt(data,catalog,61,p,scene);
+test('按提示词提取素材，不拉整集未提及项',()=>{const r=analyze('【场景】别院内。@沈明姝 右手持军令。');assert.deepEqual(r.plan.map(p=>p.name).sort(),['别院内','军令','沈明姝'].sort());});
+test('Q版名称不误带真人',()=>{const p=analyze('只有@Q版沈明姝 双手叉腰').plan;assert(p.some(r=>r.name==='Q版沈明姝'));assert(!p.some(r=>r.name==='沈明姝'));});
+test('同段真人与Q版分别保留',()=>assert.equal(analyze('@沈明姝 看向@Q版沈明姝').plan.length,2));
+test('人物不要求项目必须有Q版',()=>assert(analyze('@萧承砚 手持军令').plan.some(p=>p.name==='萧承砚')));
+test('提示词编号和时间轴不充当场次',()=>assert.equal(analyze('提示词编号：61-09\n【场景】别院内。\n【镜头时间轴】0-5秒｜61-10 @沈明姝','').scene,''));
+test('仅场景段独立场次可辅助筛选',()=>assert.equal(analyze('【场景】61-2，别院内\n【人物】@沈明姝','').scene,'61-2'));
+test('明确选择场次优先',()=>assert.equal(analyze('【场景】61-3 别院内','61-2').scene,'61-2'));
+test('空提示词拒绝',()=>assert.throws(()=>analyze(''),/没有提示词/));
+test('不匹配的提示词不会回退整集',()=>assert.equal(analyze('只拍无人天空').plan.length,0));
+test('场景名中人名不误当人物',()=>{const d={rules:[rule('character','兵部尚书'),rule('location','兵部尚书别院内'),rule('character','沈明姝')]};const p=c.analyzePrompt(d,[],61,'【场景】61-2 兵部尚书别院内，@沈明姝 站立','61-2').plan;assert(!p.some(r=>r.type==='character'&&r.name==='兵部尚书'));});
+test('纯数字表格项不会被场次时间码命中',()=>{const d={rules:[rule('item','1'),rule('item','2'),rule('item','6')]};assert.equal(c.analyzePrompt(d,[],61,'【场景】61-2 6秒','61-2').plan.length,0);});
+test('范围不符列出待核对，不自动选择',()=>{const p=analyze('@沈明姝','61-3').plan[0];assert.equal(p.choice,'');assert.match(p.reason,/范围不符/);});
+test('网站有而表格未列的名称可作候选',()=>assert(analyze('仅拍军令').plan.length===1));
+test('默认下拉只列同名项',()=>{const a=c.nameOptions(catalog,'character','沈明姝');assert.equal(a.length,1);assert.equal(a[0].name,'沈明姝');});
+test('搜索可跨名找网站素材',()=>assert.equal(c.nameOptions(catalog,'character','沈明姝','萧承砚')[0].name,'萧承砚'));
+test('全部同类仍不混入场景道具',()=>assert(c.nameOptions(catalog,'character','沈明姝','',true).every(x=>x.ref.type==='character')));
+test('搜索同时支持造型标签',()=>assert.equal(c.nameOptions(catalog,'character','沈明姝','日常8')[0].name,'萧承砚'));
+test('默认列出总场景名下的具体网站场景',()=>{
+ const items=['靖国公府','靖国公府前厅-夜-31-3、40-2、58-2b','靖国公府书房59-2','摄政王府'].map((name,id)=>({name,label:'',usable:true,key:'location:'+id,ref:{type:'location',id,name}}));
+ const found=c.nameOptions(items,'location','靖国公府');assert.equal(found.length,3);assert.equal(found[0].name,'靖国公府');assert(!found.some(x=>x.name==='摄政王府'));
+});
+test('相关场景只作候选，不变成唯一自动匹配',()=>{const r={type:'location',name:'靖国公府',outfit:'',scope:c.parseScope('61-2'),scopeText:'61-2',source:'test'},name='靖国公府前厅-夜';const p=c.makePlan({rules:[r]},[{name,label:'',usable:true,key:'location:1',ref:{type:'location',id:1,name}}],61,'61-2')[0];assert.equal(p.choice,'');});
+async function clearTests(){
+ const base={id:1,version:2,prompt:'原提示词',generation_status:'draft',manual_refs:[{type:'image',id:9}],detected_refs:[catalog[0].ref,catalog[4].ref,catalog[5].ref,{type:'image',id:99,name:'自定义参考图'}],dismissed_refs:['item:旧项']};
+ let clips,writes;const reset=()=>{clips=[structuredClone(base)];writes=[];};reset();
+ const opt={mode:'clear',targets:[{id:1,version:2}],assertContext:()=>{},read:async()=>structuredClone(clips),write:async(id,body)=>{writes.push(body);clips=clips.map(x=>x.id===id?{...x,...body,version:x.version+1}:x);}};
+ let r=await c.apply(opt);
+ test('清空三类引用并回读',()=>{assert(r[0].ok);assert.deepEqual(clips[0].detected_refs,[{type:'image',id:99,name:'自定义参考图'}]);});
+ test('清空保留手动站位图和提示词',()=>{assert.deepEqual(clips[0].manual_refs,base.manual_refs);assert.equal(clips[0].prompt,base.prompt);assert.deepEqual(Object.keys(writes[0]).sort(),['version','detected_refs','dismissed_refs'].sort());});
+ test('清空将移除项加入忽略名单',()=>{assert(clips[0].dismissed_refs.includes('character:沈明姝'));assert(clips[0].dismissed_refs.includes('item:旧项'));});
+ r=await c.apply({...opt,targets:[{id:1,version:3}]});test('再次清空无变化则不写入',()=>{assert(r[0].skipped);assert.equal(writes.length,1);});
+ reset();r=await c.apply({...opt,targets:[{id:1,version:1}]});test('清空保护预览版本',()=>{assert(!r[0].ok);assert.equal(writes.length,0);});
+ reset();clips[0].generation_status='generating';r=await c.apply(opt);test('清空拒绝生成中分镜',()=>{assert(!r[0].ok);assert.equal(writes.length,0);});
+ reset();r=await c.apply({...opt,write:async()=>{}});test('清空回读不符标记待确认',()=>assert(r[0].uncertain&&!r[0].ok));
+ reset();r=await c.apply({...opt,shouldStop:()=>true});test('停止后不再开始新分镜',()=>{assert(r[0].stopped);assert.equal(writes.length,0);});
+ reset();let calls=0;r=await c.apply({...opt,assertContext:()=>{if(++calls===2)throw Error('切集');}});test('清空读取时切集不写',()=>assert.equal(writes.length,0));
+ console.log('PASS '+checks+' prompt/search/clear checks (local rules, simulated persistence)');
+}
+clearTests().catch(e=>{console.error(e);process.exitCode=1;});

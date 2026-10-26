@@ -26,9 +26,9 @@ namespace Xiaolu.Desktop {
         DataGridView syncGrid;Label syncMessage;string syncState="stopped",lastSyncRows="";
         internal MainForm(EventWaitHandle wakeEvent,bool test=false){
             wake=wakeEvent;testMode=test;Preferences=Settings.Load();CurrentPalette=Palette.Find(Preferences.Theme);Backend=new ResolveBackend(Preferences);
-            Text="小鹿的妙妙工具箱 · 独立版 6.4.7";Icon=Icon.ExtractAssociatedIcon(Application.ExecutablePath);Font=new Font("Microsoft YaHei UI",10);TopMost=Preferences.AlwaysOnTop;
+            Text="小鹿的妙妙工具箱 · 独立版 6.4.12";Icon=Icon.ExtractAssociatedIcon(Application.ExecutablePath);Font=new Font("Microsoft YaHei UI",10);TopMost=Preferences.AlwaysOnTop;
             Size=new Size(1360,880);MinimumSize=new Size(1100,720);StartPosition=FormStartPosition.CenterScreen;AutoScaleMode=AutoScaleMode.Dpi;
-            BuildShell();BuildHome();BuildResolveModule();BuildTimelines();BuildSync();BuildJianying();BuildRecording();BuildSettings();BuildFileTools();BuildHelios();SelectResolveView("时间线");Navigate("首页");ApplyTheme();
+            BuildShell();BuildHome();BuildResolveModule();BuildTimelines();BuildSync();BuildJianying();BuildRecording();BuildSettings();BuildFileTools();BuildHelios();InitializeImportHotkey();SelectResolveView("时间线");Navigate("首页");ApplyTheme();
             captionPin=new CaptionPin(this,TogglePin);UpdatePin();
             content.PreparePages();
             Backend.Progress+=data=>Dispatch(()=>{
@@ -40,7 +40,7 @@ namespace Xiaolu.Desktop {
             trayMenu=new RoundedTrayMenu();trayMenu.Items.Add("打开工具箱",null,(s,e)=>Restore());trayMenu.Items.Add("隐藏到托盘",null,(s,e)=>Hide());trayMenu.Items.Add("查看日志",null,(s,e)=>OpenLogs());trayMenu.Items.Add(new ToolStripSeparator());trayMenu.Items.Add("退出工具箱",null,async(s,e)=>await ExitAsync()).ForeColor=Color.FromArgb(190,58,71);
             tray=new NotifyIcon{Icon=Icon,Text="小鹿的妙妙工具箱 · 独立版",ContextMenuStrip=trayMenu,Visible=!test};tray.DoubleClick+=(s,e)=>Restore();
             ConfigureRecordingTray();
-            timer=new System.Windows.Forms.Timer{Interval=1000};timer.Tick+=async(s,e)=>{if(wake!=null&&wake.WaitOne(0))Restore();if(!testMode)await PollAsync();};timer.Start();
+            timer=new System.Windows.Forms.Timer{Interval=1000};timer.Tick+=async(s,e)=>{if(wake!=null&&wake.WaitOne(0))Restore();if(!testMode){await ProcessExplorerImport();await PollAsync();}};timer.Start();
             Shown+=async(s,e)=>{if(!testMode)await RefreshCatalog(false);};
             FormClosing+=(s,e)=>{if(!exiting&&e.CloseReason!=CloseReason.WindowsShutDown){e.Cancel=true;Hide();}};
             FormClosed+=(s,e)=>{heliosDownloads.Dispose();captionPin.Dispose();StopJianyingBatch();if(jianyingWorkspace!=null)jianyingWorkspace.Dispose();DisposeRecording();timer.Stop();timer.Dispose();tray.Visible=false;tray.Dispose();trayMenu.Dispose();Backend.Dispose();};
@@ -200,10 +200,12 @@ namespace Xiaolu.Desktop {
             }
         }
         void BuildSettings(){
-            var layout=UI.Stack(Page("设置"),64,52,56,100,0);layout.Controls.Add(new Label{Text="设置",Dock=DockStyle.Fill,Font=new Font(Font.FontFamily,18,FontStyle.Bold)},0,0);
+            var layout=UI.Stack(Page("设置"),64,52,56,56,56,100,0);layout.Controls.Add(new Label{Text="设置",Dock=DockStyle.Fill,Font=new Font(Font.FontFamily,18,FontStyle.Bold)},0,0);
             var themes=UI.Combo(240,Palette.All.Select(p=>p.Name).ToArray());themes.SelectedItem=CurrentPalette.Name;themes.SelectedIndexChanged+=(s,e)=>{Preferences.Theme=Convert.ToString(themes.SelectedItem);Preferences.Save();CurrentPalette=Palette.Find(Preferences.Theme);ApplyTheme();};layout.Controls.Add(UI.Row(UI.Label("界面主题",110),themes),0,1);
             layout.Controls.Add(UI.Row(UI.Label("运行日志",110),UI.Button("打开日志目录",(s,e)=>OpenLogs(),160),UI.Button("打开配置目录",(s,e)=>OpenFolder(Settings.Folder),160)),0,2);
-            var note=new Label{Name="SettingsNote",Text="日志保留最近 14 天，最多 100 份、20MB；单份达到 2MB 后分卷。\n最小化到任务栏，关闭窗口后常驻托盘，右键托盘可退出工具箱。",Dock=DockStyle.Fill,AutoSize=false,Padding=new Padding(0,12,0,0),AutoEllipsis=false};layout.Controls.Add(note,0,3);
+            layout.Controls.Add(UI.Row(UI.Label("素材右键菜单",110),UI.Button("启用第一层右键菜单",async(s,e)=>await ChangeModernExplorerMenu(true),220),UI.Button("移除右键菜单",async(s,e)=>await ChangeModernExplorerMenu(false),160)),0,3);
+            importKeyLabel=UI.Label("",300);layout.Controls.Add(UI.Row(UI.Label("素材导入快捷键",110),importKeyLabel,UI.Button("自定义快捷键",(s,e)=>ConfigureImportShortcut(),160)),0,4);
+            var note=new Label{Name="SettingsNote",Text="日志保留最近 14 天，最多 100 份、20MB；单份达到 2MB 后分卷。\n最小化到任务栏，关闭窗口后常驻托盘，右键托盘可退出工具箱。",Dock=DockStyle.Fill,AutoSize=false,Padding=new Padding(0,12,0,0),AutoEllipsis=false};layout.Controls.Add(note,0,5);
         }
         internal void ApplyTheme(){content.Finish();resolveContent.Finish();navigationRail.Palette=CurrentPalette;navigationRail.Finish();CurrentPalette.Apply(this);ApplyWindowTheme(CurrentPalette);UpdateCaptureFloatingTheme();UpdatePin();homeProject.Parent.BackColor=CurrentPalette.Surface;homeProject.BackColor=CurrentPalette.Surface;homeState.BackColor=CurrentPalette.Surface;statusLabel.ForeColor=CurrentPalette.Muted;connectionLabel.ForeColor=CurrentPalette.Muted;Invalidate(true);}
         internal void SetStatus(string message){statusLabel.Text=message??"";}

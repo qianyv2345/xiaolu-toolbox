@@ -1,6 +1,7 @@
 from pathlib import Path
 import subprocess
 import sys
+import uuid
 
 root = Path(__file__).resolve().parents[1]
 output = root / 'work/HeliosDownloadsSpec.exe'
@@ -11,4 +12,4 @@ subprocess.run([
     str(root / 'src/desktop/SettingsFile.cs'), str(root / 'src/desktop/HeliosDownloads.cs'),
     str(root / 'tests/HeliosDownloadsSpec.cs'),
 ], check=True)
-subprocess.run([str(output), str(root / 'work/helios-downloads-spec'), *sys.argv[1:]], check=True, cwd=root)
+subprocess.run([str(output), str(root / ('work/helios-downloads-spec-' + uuid.uuid4().hex[:10])), *sys.argv[1:]], check=True, cwd=root)

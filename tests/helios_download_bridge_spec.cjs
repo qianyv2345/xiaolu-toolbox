@@ -14,17 +14,25 @@ const {once}=require('node:events');
     const preflight=await fetch(base+'/scan',{method:'OPTIONS',headers:{Origin:origin,'Access-Control-Request-Headers':'x-xiaolu-token,content-type'}});assert.equal(preflight.status,200);assert.equal(preflight.headers.get('access-control-allow-origin'),origin);
     const store={},events=[];let listener;
     const chrome={runtime:{id:'a'.repeat(32),onMessage:{addListener:f=>listener=f}},storage:{local:{get:async keys=>typeof keys==='string'?{[keys]:store[keys]}:Object.fromEntries(keys.map(k=>[k,store[k]])),set:async value=>Object.assign(store,value)}},tabs:{query:async()=>[{id:1,url:'https://helios-web.crazytalkai.com/projects/c0a24d83-1de0-49da-8745-327693e6a61f'}],sendMessage:async(...args)=>events.push(args)}};
-    vm.runInNewContext(fs.readFileSync('plugins/helios-download/background.js','utf8'),{chrome,URL,AbortSignal,crypto:require('node:crypto').webcrypto,Uint8Array,setTimeout,fetch:(url,options)=>fetch(url.replace(':18797',':18801'),{...options,headers:{...options.headers,Origin:origin}})});
+    let oldDesktop=false,scanRequests=0;
+    vm.runInNewContext(fs.readFileSync('plugins/helios-extension/modules/download/background.js','utf8'),{chrome,URL,AbortSignal,crypto:require('node:crypto').webcrypto,Uint8Array,setTimeout,fetch:async(url,options)=>{
+      if(url.endsWith('/scan'))scanRequests++;
+      const response=await fetch(url.replace(':18797',':18801'),{...options,headers:{...options.headers,Origin:origin}});
+      if(oldDesktop&&url.endsWith('/status')){const data=await response.json();delete data.namingVersion;return {ok:true,json:async()=>data};}return response;
+    }});
     const call=(message,sender={id:chrome.runtime.id})=>new Promise(resolve=>listener(message,sender,resolve));
     const connect=await call({type:'connect'});assert.equal(connect.ok,true);assert.equal(connect.pending,true);
     for(let i=0;i<60&&!store.enabled;i++)await new Promise(r=>setTimeout(r,20));assert.equal(store.enabled,true);assert.equal(store.pendingPair,null);
     const sender={id:chrome.runtime.id,tab:{url:chrome.tabs.query? 'https://helios-web.crazytalkai.com/projects/c0a24d83-1de0-49da-8745-327693e6a61f':''}};
     const project=store.project;
-    const snapshot={chapter:59,episode:59,clips:[{id:10,order:0,status:'completed',url:`https://helios.tos-cn-beijing.volces.com/projects/${project}/videos/run/file.mp4?secret=not-persisted`}]};
+    const snapshot={namingVersion:2,chapter:59,episode:59,clips:[{id:10,order:0,status:'completed',shotNumber:'59-03A',url:`https://helios.tos-cn-beijing.volces.com/projects/${project}/videos/run/file.mp4?secret=not-persisted`}]};
+    assert.equal((await call({type:'scan',payload:{...snapshot,namingVersion:undefined}},sender)).ok,false);
+    oldDesktop=true;const refused=await call({type:'scan',payload:snapshot},sender);assert.equal(refused.ok,false);assert(refused.error.includes('v6.4.10'));assert.equal(scanRequests,0);oldDesktop=false;
     assert.equal((await call({type:'scan',payload:snapshot},sender)).accepted,0);
     assert.equal((await call({type:'scan',payload:{...snapshot,includeExisting:true}},sender)).accepted,1);
     let status;for(let i=0;i<50;i++){status=await call({type:'status'});if(status.desktop.completed===1)break;await new Promise(r=>setTimeout(r,20));}
-    assert.equal(status.desktop.completed,1);const files=fs.readdirSync(path.join(folder,'videos','59'));assert(files.some(n=>/^59-1-1-[a-f0-9]{8}\.mp4$/.test(n)));
+    assert.equal(status.desktop.completed,1);const files=fs.readdirSync(path.join(folder,'videos','59'));assert(files.some(n=>/^59-03A-01-[a-f0-9]{8}\.mp4$/.test(n)));
+    const bad={...snapshot,clips:[{...snapshot.clips[0],id:11,shotNumber:''}]};const skipped=await call({type:'scan',payload:{...bad,includeExisting:true}},sender);assert.equal(skipped.accepted,0);assert.equal(skipped.skipped,1);assert(store.last.includes('跳过 1 个'));
     assert.equal((await call({type:'scan',payload:{...snapshot,includeExisting:true}},sender)).accepted,0);
     assert.equal((await call({type:'scan',payload:snapshot},{...sender,tab:{url:'https://example.com'}})).ok,false);
     await call({type:'toggle',enabled:false});assert.equal((await call({type:'scan',payload:snapshot},sender)).ok,false);

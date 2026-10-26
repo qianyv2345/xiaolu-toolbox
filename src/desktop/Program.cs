@@ -8,7 +8,7 @@ using System.Runtime.InteropServices;
 
 [assembly:AssemblyTitle("小鹿的妙妙工具箱")]
 [assembly:AssemblyProduct("小鹿的妙妙工具箱")]
-[assembly:AssemblyVersion("6.4.7.0")]
+[assembly:AssemblyVersion("6.4.12.0")]
 namespace Xiaolu.Desktop {
     internal static class Program {
         [DllImport("user32.dll")]static extern bool SetProcessDPIAware();
@@ -83,8 +83,11 @@ namespace Xiaolu.Desktop {
                     }
                     return File.Exists(Path.Combine(output,"result.txt"))?0:1;
                 }
+                string importPath=null;
+                if(args.Length>0&&args[0]=="--import-media"){if(args.Length!=2)throw new ArgumentException("每次只能添加一个素材文件。");importPath=ExplorerImport.Validate(args[1]);}
                 bool created;using(var mutex=new Mutex(true,@"Local\XiaoluToolbox_Independent",out created))using(var wake=new EventWaitHandle(false,EventResetMode.AutoReset,@"Local\XiaoluToolbox_Independent_Wake")){
-                    if(!created){wake.Set();return 0;}Application.Run(new MainForm(wake));
+                    if(!created){if(importPath!=null)ExplorerImport.Forward(importPath);else wake.Set();return 0;}
+                    using(var form=new MainForm(wake)){form.EnableExplorerImport(importPath);Application.Run(form);}
                 }
                 return 0;
             }catch(Exception error){MessageBox.Show(error.Message,"小鹿的妙妙工具箱",MessageBoxButtons.OK,MessageBoxIcon.Error);return 2;}

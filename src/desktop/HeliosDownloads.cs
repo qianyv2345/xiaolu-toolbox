@@ -20,6 +20,7 @@ namespace Xiaolu.Desktop {
         Dictionary<string,object> settings,state;
         readonly Queue<Tuple<string,string>> queue=new Queue<Tuple<string,string>>();
         readonly HashSet<string> queued=new HashSet<string>();
+        readonly Dictionary<string,object[]> numberingNotes=new Dictionary<string,object[]>();
         TcpListener listener;bool working,disposed;HttpWebRequest activeRequest;
         internal event Action Changed;
         internal sealed class PairRequest {
@@ -81,6 +82,7 @@ namespace Xiaolu.Desktop {
                 if(enabled){root=Path.GetFullPath(root);if(!Directory.Exists(root))throw new IOException("请先选择已有下载目录。");}
                 if(queued.Count>0&&!String.Equals(root,Root,StringComparison.OrdinalIgnoreCase))throw new InvalidOperationException("下载完成后才能切换目录。");
                 if(Project!=""&&Directory.Exists(root))BindDirectory(root,Project);
+                if(!String.Equals(root,Root,StringComparison.OrdinalIgnoreCase))numberingNotes.Clear();
                 settings["root"]=root;settings["enabled"]=enabled;SaveSettings();
             }Notify();
         }
@@ -99,10 +101,22 @@ namespace Xiaolu.Desktop {
                 byte[] bytes=Encoding.UTF8.GetBytes(Data.Serialize(Data.Map("project",project)));stream.Write(bytes,0,bytes.Length);stream.Flush(true);
             }
         }
-        internal void Unbind(){lock(gate){if(queued.Count>0)throw new InvalidOperationException("请等待下载结束。");settings["project"]="";settings["enabled"]=false;settings["extensionOrigin"]="";byte[] bytes=new byte[32];using(var rng=RandomNumberGenerator.Create())rng.GetBytes(bytes);settings["token"]=Convert.ToBase64String(bytes);SaveSettings();}Notify();}
+        internal void Unbind(){lock(gate){if(queued.Count>0)throw new InvalidOperationException("请等待下载结束。");numberingNotes.Clear();settings["project"]="";settings["enabled"]=false;settings["extensionOrigin"]="";byte[] bytes=new byte[32];using(var rng=RandomNumberGenerator.Create())rng.GetBytes(bytes);settings["token"]=Convert.ToBase64String(bytes);SaveSettings();}Notify();}
         IEnumerable<Dictionary<string,object>> Jobs(){return Data.Obj(state["jobs"]).Values.Select(Data.Obj);}
-        internal object[] Rows(){lock(gate)return Jobs().OrderByDescending(j=>Data.Text(j,"created")).Select(j=>Data.Parse(Data.Serialize(j))).ToArray();}
-        internal object Status(){lock(gate)return Data.Map("ok",true,"enabled",Enabled,"root",Root,"project",Project,"queued",queued.Count,"completed",Jobs().Count(j=>Data.Text(j,"status")=="已完成"),"failed",Jobs().Count(j=>Data.Text(j,"status")=="失败"||Data.Text(j,"status")=="已中断"));}
+        internal object[] Rows(){lock(gate)return numberingNotes.Values.SelectMany(n=>n).Concat(Jobs().OrderByDescending(j=>Data.Text(j,"created"))).Select(j=>Data.Parse(Data.Serialize(j))).ToArray();}
+        internal object Status(){lock(gate)return Data.Map("ok",true,"namingVersion",2,"enabled",Enabled,"root",Root,"project",Project,"queued",queued.Count,"completed",Jobs().Count(j=>Data.Text(j,"status")=="已完成"),"failed",Jobs().Count(j=>Data.Text(j,"status")=="失败"||Data.Text(j,"status")=="已中断"),"skipped",numberingNotes.Values.Sum(n=>n.Length));}
+        internal static string ParseShotNumber(string number,int episode){
+            var match=System.Text.RegularExpressions.Regex.Match(number??"",@"\A([0-9]{1,5})-([0-9]{1,5})([A-Za-z]?)\z");
+            if(!match.Success)throw new InvalidOperationException("编号格式错误，请在提示词第一行写 提示词编号：59-03。");
+            int sourceEpisode=Int32.Parse(match.Groups[1].Value),shot=Int32.Parse(match.Groups[2].Value);
+            if(sourceEpisode!=episode)throw new InvalidOperationException("提示词编号的集数与当前网页集数不一致，请核对后修改。");
+            if(shot<1)throw new InvalidOperationException("镜头编号须从01开始。");
+            return shot.ToString("D2")+match.Groups[3].Value.ToUpperInvariant();
+        }
+        static string JobShot(object job){
+            string shot=Data.Text(job,"shot");int number;
+            return Int32.TryParse(shot,out number)?number.ToString("D2"):shot;
+        }
         internal static Uri VideoUri(string url,string project){
             Uri uri;if(!Uri.TryCreate(url,UriKind.Absolute,out uri)||uri.Scheme!="https"||uri.Host!="helios.tos-cn-beijing.volces.com"||!uri.IsDefaultPort||uri.UserInfo!=""||!uri.AbsolutePath.StartsWith("/projects/"+project+"/videos/",StringComparison.Ordinal)||!uri.AbsolutePath.EndsWith(".mp4",StringComparison.OrdinalIgnoreCase))throw new InvalidOperationException("不是当前项目的 Helios 视频地址。");
             return uri;
@@ -111,6 +125,7 @@ namespace Xiaolu.Desktop {
         internal object Scan(object request){
             lock(gate){
                 if(!Enabled)throw new InvalidOperationException("请先在工具箱启用下载接收。");
+                if(Data.Number(request,"namingVersion")!=2)throw new InvalidOperationException("请更新 Helios 视频下载扩展至 v1.1.1，并刷新网页，使用提示词编号下载。");
                 string project=Data.Text(request,"project");if(project==""||project!=Project)throw new InvalidOperationException("网页项目与工具箱绑定不一致。");
                 int chapter=Data.Number(request,"chapter"),episode=Data.Number(request,"episode",-1);
                 var clips=Data.Items(Data.Get(request,"clips")).OrderBy(c=>Data.Number(c,"order")).ThenBy(c=>Data.Number(c,"id")).ToArray();
@@ -120,41 +135,41 @@ namespace Xiaolu.Desktop {
                 var groups=Data.Obj(state["groups"]);string chapterKey=project+":"+chapter;
                 var map=Data.Obj(Data.Get(groups,chapterKey));groups[chapterKey]=map;
                 bool first=!map.ContainsKey("initialized"),existing=Data.Bool(request,"includeExisting");
-                var shots=Data.Obj(Data.Get(map,"shots"));map["shots"]=shots;
                 var observed=Data.Obj(Data.Get(map,"observed"));map["observed"]=observed;
-                int accepted=0;
+                int accepted=0;var notes=new List<object>();
                 for(int index=0;index<clips.Length;index++){
                     var clip=clips[index];string id=Data.Text(clip,"id"),url=Data.Text(clip,"url");
                     if(Data.Text(clip,"status")!="completed"||url=="")continue;
                     string identity=VideoUri(url,project).GetLeftPart(UriPartial.Path),key=Hash(chapterKey+":"+id+":"+identity);
-                    if(!shots.ContainsKey(id)){
-                        int previous=0;bool next=false;
-                        for(int i=index-1;i>=0;i--)if(shots.ContainsKey(Data.Text(clips[i],"id"))){previous=Convert.ToInt32(shots[Data.Text(clips[i],"id")]);break;}
-                        for(int i=index+1;i<clips.Length;i++)if(shots.ContainsKey(Data.Text(clips[i],"id"))){next=true;break;}
-                        // Existing videos seed shot numbers in position order. A later
-                        // insertion between two known shots belongs to its predecessor.
-                        int shot=!first&&previous>0&&next?previous:shots.Values.Select(Convert.ToInt32).DefaultIfEmpty(0).Max()+1;
-                        shots[id]=shot;
+                    var jobs=Data.Obj(state["jobs"]);var job=Data.Obj(Data.Get(jobs,key));
+                    if(job.Count>0&&(queued.Contains(key)||Data.Text(job,"status")=="已完成"&&File.Exists(Data.Text(job,"path"))))continue;
+                    string shot;
+                    try{
+                        string number=Data.Text(clip,"shotNumber");
+                        if(number=="")throw new InvalidOperationException(Data.Text(clip,"numberError")==""?"未设置编号，请在提示词第一行写 提示词编号：59-03。":"编号格式错误，请在提示词第一行写 提示词编号：59-03。");
+                        shot=ParseShotNumber(number,episode);
+                    }catch(InvalidOperationException error){
+                        notes.Add(Data.Map("episode",episode,"clip",Convert.ToInt32(id),"name","","status","已跳过","error",error.Message));continue;
                     }
                     bool seen=Data.Text(observed,id)==identity;observed[id]=identity;
-                    var jobs=Data.Obj(state["jobs"]);var job=Data.Obj(Data.Get(jobs,key));
                     if(job.Count>0){
-                        if(queued.Contains(key)||Data.Text(job,"status")=="已完成"&&File.Exists(Data.Text(job,"path")))continue;
                         if(!existing)continue;
                     }else{
                         if((first||seen)&&!existing)continue;
-                        int shot=Convert.ToInt32(shots[id]);
-                        int sequence=Jobs().Where(j=>Data.Text(j,"project")==project&&Data.Number(j,"chapter")==chapter&&Data.Number(j,"shot")==shot).Select(j=>Data.Number(j,"sequence")).DefaultIfEmpty(0).Max()+1;
-                        string name=episode+"-"+shot+"-"+sequence+"-"+Guid.NewGuid().ToString("N").Substring(0,8)+".mp4";
+                        int sequence=Jobs().Where(j=>Data.Text(j,"project")==project&&Data.Number(j,"chapter")==chapter&&JobShot(j)==shot).Select(j=>Data.Number(j,"sequence")).DefaultIfEmpty(0).Max()+1;
+                        string name=episode+"-"+shot+"-"+sequence.ToString("D2")+"-"+Guid.NewGuid().ToString("N").Substring(0,8)+".mp4";
                         string folder=Path.Combine(Root,episode.ToString());
-                        job=Data.Obj(Data.Map("key",key,"project",project,"chapter",chapter,"episode",episode,"clip",Convert.ToInt32(id),"shot",shot,"sequence",sequence,"name",name,"path",Path.Combine(folder,name),"created",DateTime.UtcNow.ToString("o")));
+                        job=Data.Obj(Data.Map("key",key,"project",project,"chapter",chapter,"episode",episode,"clip",Convert.ToInt32(id),"shot",shot,"promptNumber",episode+"-"+shot,"sequence",sequence,"name",name,"path",Path.Combine(folder,name),"created",DateTime.UtcNow.ToString("o")));
                         jobs[key]=job;
                     }
                     job["status"]="排队中";job["error"]="";queued.Add(key);queue.Enqueue(Tuple.Create(key,url));accepted++;
                 }
+                object[] previousNotes;numberingNotes.TryGetValue(chapterKey,out previousNotes);
+                bool notesChanged=Data.Serialize(previousNotes??new object[0])!=Data.Serialize(notes.ToArray());
+                numberingNotes[chapterKey]=notes.ToArray();
                 map["initialized"]=true;SaveState();
                 if(!working&&queue.Count>0){working=true;Task.Run((Action)Work);}
-                if(accepted>0)Notify();return Data.Map("ok",true,"accepted",accepted,"shots",shots,"status",Status());
+                if(accepted>0||notesChanged)Notify();return Data.Map("ok",true,"accepted",accepted,"skipped",notes.Count,"status",Status());
             }
         }
         void Work(){

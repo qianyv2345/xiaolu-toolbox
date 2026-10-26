@@ -26,8 +26,9 @@ function monitorPair(){
     }catch(error){await chrome.storage.local.set({pendingPair:null,lastError:error.message});}
   })().finally(()=>{pairingTask=null;});return pairingTask;
 }
-const projectOf=url=>{try{const u=new URL(url);return u.origin==='https://helios-web.crazytalkai.com'?u.pathname.match(/^\/projects\/([\w-]+)\/?$/)?.[1]:null;}catch{return null;}};
+const projectOf=url=>{if(typeof XiaoluHeliosProject!=='undefined')return XiaoluHeliosProject.fromURL(url);try{const u=new URL(url);return u.origin==='https://helios-web.crazytalkai.com'?u.pathname.match(/^\/projects\/([\w-]+)\/?$/)?.[1]:null;}catch{return null;}};
 async function handle(message,sender){
+  if(sender.id!==chrome.runtime.id)throw Error('来源无效');
   if(sender.tab){
     const project=projectOf(sender.tab.url);if(!project)throw Error('请打开项目工作台');
     const config=await chrome.storage.local.get(['enabled','project','watched']);
@@ -36,23 +37,27 @@ async function handle(message,sender){
     if(message.type==='scan'){
       if(!config.enabled||config.project!==project)throw Error('自动监测未启用或项目未绑定');
       const source=message.payload;
+      if(source.namingVersion!==2)throw Error('请刷新 Helios 网页，以启用提示词编号识别');
       if(!Number.isSafeInteger(source.chapter)||source.chapter<=0||!Number.isSafeInteger(source.episode)||source.episode<0||!Array.isArray(source.clips)||source.clips.length>2000)throw Error('剧集信息异常');
-      const body={project,chapter:source.chapter,episode:source.episode,includeExisting:source.includeExisting===true,clips:source.clips.map(c=>({id:c.id,order:c.order,status:c.status,url:c.url||''}))};
+      const status=await desktop('/status');
+      if(status.namingVersion!==2)throw Error('提示词编号需要工具箱 v6.4.10 或更新版本，请退出旧版再打开新版');
+      const body={namingVersion:2,project,chapter:source.chapter,episode:source.episode,includeExisting:source.includeExisting===true,clips:source.clips.map(c=>({id:c.id,order:c.order,status:c.status,shotNumber:String(c.shotNumber||'').slice(0,32),numberError:c.numberError?'编号格式错误，请写 提示词编号：59-03':'',url:c.url||''}))};
       const result=await desktop('/scan',body);
       const watched={...config.watched,[source.chapter]:source.episode};
-      await chrome.storage.local.set({watched,last:`第${source.episode}集：新增下载 ${result.accepted} 个`,lastScan:Date.now(),lastError:''});return result;
+      await chrome.storage.local.set({watched,last:`第${source.episode}集：新增下载 ${result.accepted} 个，编号问题跳过 ${result.skipped||0} 个`,lastScan:Date.now(),lastError:''});return result;
     }
-    throw Error('不支持的页面消息');
+    if(!['status','connect','toggle','existing','open-panel'].includes(message.type))throw Error('不支持的页面消息');
   }
   if(sender.id!==chrome.runtime.id)throw Error('来源无效');
   if(message.type==='status'){
     const config=await chrome.storage.local.get(['enabled','project','last','lastError','lastScan','pendingPair']);
     if(config.pendingPair)monitorPair();
     let status;try{status=await desktop('/status');}catch(e){status={error:e.message};}
-    return {ok:true,...config,desktop:status};
+    const tab=sender.tab||(await chrome.tabs.query({active:true,currentWindow:true}))[0];
+    return {ok:true,...config,activeProject:projectOf(tab?.url)||'',desktop:status};
   }
   if(message.type==='connect'){
-    const [tab]=await chrome.tabs.query({active:true,currentWindow:true});const project=projectOf(tab?.url);if(!project)throw Error('请先打开 Helios 项目网页');
+    const tab=sender.tab||(await chrome.tabs.query({active:true,currentWindow:true}))[0];const project=projectOf(tab?.url);if(!project)throw Error('请先打开 Helios 项目网页');
     const previous=await chrome.storage.local.get('pendingPair');
     if(previous.pendingPair&&previous.pendingPair.expires>Date.now()){monitorPair();return {ok:true,pending:true};}
     const challenge=Array.from(crypto.getRandomValues(new Uint8Array(32)),b=>b.toString(16).padStart(2,'0')).join('');
@@ -60,9 +65,10 @@ async function handle(message,sender){
     await chrome.storage.local.set({pendingPair:{challenge,project,expires:Date.now()+120000},last:'请在工具箱弹出的窗口点击“允许连接”',lastError:''});
     monitorPair();return {ok:true,pending:true};
   }
-  if(message.type==='toggle'){await chrome.storage.local.set({enabled:!!message.enabled});return {ok:true};}
+  if(message.type==='toggle'){if(sender.tab&&message.enabled){const saved=await chrome.storage.local.get('project');if(saved.project!==projectOf(sender.tab.url))throw Error('请先连接当前项目');}await chrome.storage.local.set({enabled:!!message.enabled});return {ok:true};}
+  if(message.type==='open-panel'){const tab=sender.tab||(await chrome.tabs.query({active:true,currentWindow:true}))[0];if(!projectOf(tab?.url))throw Error('请先打开Helios项目网页');await chrome.tabs.sendMessage(tab.id,{type:'open-panel'});return {ok:true};}
   if(message.type==='existing'){
-    const [tab]=await chrome.tabs.query({active:true,currentWindow:true});if(!projectOf(tab?.url))throw Error('请先打开 Helios 分镜工作台');
+    const tab=sender.tab||(await chrome.tabs.query({active:true,currentWindow:true}))[0];if(!projectOf(tab?.url))throw Error('请先打开 Helios 分镜工作台');
     const config=await chrome.storage.local.get(['enabled','project']);if(!config.enabled||config.project!==projectOf(tab.url))throw Error('请先连接当前项目并开启监测');
     await chrome.tabs.sendMessage(tab.id,{type:'existing'});return {ok:true};
   }

@@ -21,9 +21,9 @@ namespace Xiaolu.Desktop {
     }
     static class HeliosDownloadsSpec {
         const string project="c0a24d83-1de0-49da-8745-327693e6a61f";static int checks;
-        static object Clip(int id,int order,string video){return Data.Map("id",id,"order",order,"status",video==""?"generating":"completed","url",video==""?"":Url(video));}
+        static object Clip(int id,int order,string video,string number=null){return Data.Map("shotNumber",number??("60-"+id),"id",id,"order",order,"status",video==""?"generating":"completed","url",video==""?"":Url(video));}
         static string Url(string name){return "https://helios.tos-cn-beijing.volces.com/projects/"+project+"/videos/task/"+name+".mp4?signature=private";}
-        static object Scan(params object[] clips){return Data.Map("project",project,"chapter",60,"episode",60,"clips",clips);}
+        static object Scan(params object[] clips){return Data.Map("namingVersion",2,"project",project,"chapter",60,"episode",60,"clips",clips);}
         static object Existing(params object[] clips){var data=Data.Obj(Scan(clips));data["includeExisting"]=true;return data;}
         static void Check(bool ok,string name){if(!ok)throw new Exception(name);checks++;Console.WriteLine("PASS "+name);}
         static void Reject(Action action,string name){try{action();}catch(InvalidOperationException){Check(true,name);return;}throw new Exception("Expected rejection: "+name);}
@@ -56,12 +56,12 @@ namespace Xiaolu.Desktop {
                     Check(service.Rows().Length==0,"initial completed videos only establish baseline");
                     service.Scan(Existing(Clip(1,0,"old1"),Clip(2,10,"old2"),Clip(3,20,"")));Wait(service);
                     var rows=service.Rows();Check(rows.Length==2,"explicit backfill downloads existing videos");
-                    Check(rows.Any(r=>Data.Text(r,"name").StartsWith("60-1-1-"))&&rows.Any(r=>Data.Text(r,"name").StartsWith("60-2-1-")),"existing shot numbers follow position");
+                    Check(rows.Any(r=>Data.Text(r,"name").StartsWith("60-01-01-"))&&rows.Any(r=>Data.Text(r,"name").StartsWith("60-02-01-")),"explicit prompt numbers determine filenames");
                     Check(rows.All(r=>File.Exists(Data.Text(r,"path"))&&Path.GetDirectoryName(Data.Text(r,"path"))==Path.Combine(downloads,"60")),"numeric episode folders sit directly under selected root");
-                    service.Scan(Scan(Clip(1,0,"old1"),Clip(9,5,"insert"),Clip(2,10,"old2"),Clip(3,20,"")));Wait(service);
-                    Check(service.Rows().Any(r=>Data.Number(r,"clip")==9&&Data.Text(r,"name").StartsWith("60-1-2-")),"inserted shot retains predecessor number and advances video sequence");
-                    service.Scan(Scan(Clip(1,0,"regenerated"),Clip(9,5,"insert"),Clip(2,10,"old2"),Clip(3,20,"new3")));Wait(service);
-                    Check(service.Rows().Any(r=>Data.Text(r,"name").StartsWith("60-1-3-"))&&service.Rows().Any(r=>Data.Text(r,"name").StartsWith("60-3-1-")),"regeneration and first new completion numbered independently");
+                    service.Scan(Scan(Clip(1,0,"old1"),Clip(9,5,"insert","60-01"),Clip(2,10,"old2"),Clip(3,20,"")));Wait(service);
+                    Check(service.Rows().Any(r=>Data.Number(r,"clip")==9&&Data.Text(r,"name").StartsWith("60-01-02-")),"new clip with same explicit number advances shared version");
+                    service.Scan(Scan(Clip(1,0,"regenerated"),Clip(9,5,"insert","60-01"),Clip(2,10,"old2"),Clip(3,20,"new3")));Wait(service);
+                    Check(service.Rows().Any(r=>Data.Text(r,"name").StartsWith("60-01-03-"))&&service.Rows().Any(r=>Data.Text(r,"name").StartsWith("60-03-01-")),"regeneration and first new completion numbered independently");
                     int count=service.Rows().Length;var signed=Data.Obj(Clip(1,0,"regenerated"));signed["url"]=Url("regenerated")+"changed";
                     service.Scan(Scan(signed));Wait(service);Check(service.Rows().Length==count,"rotating signed query does not duplicate video");
                     var other=Data.Obj(Scan(Clip(1,0,"x")));other["project"]=Guid.NewGuid().ToString();Reject(()=>service.Scan(other),"different project rejected");
@@ -72,7 +72,43 @@ namespace Xiaolu.Desktop {
                 }
                 using(var restored=new HeliosDownloads(folder,Mp4)){
                     int count=restored.Rows().Length;restored.Scan(Existing(Clip(1,0,"regenerated")));Wait(restored);Check(restored.Rows().Length==count,"restart preserves numbering and completed dedup");
-                    restored.Scan(Scan(Clip(1,0,"afterrestart")));Wait(restored);Check(restored.Rows().Any(r=>Data.Text(r,"name").StartsWith("60-1-4-")),"restart continues video sequence");
+                    restored.Scan(Scan(Clip(1,0,"afterrestart")));Wait(restored);Check(restored.Rows().Any(r=>Data.Text(r,"name").StartsWith("60-01-04-")),"restart continues video sequence");
+                }
+                Check(HeliosDownloads.ParseShotNumber("060-3a",60)=="03A","padding and lowercase supplement normalize");
+                Reject(()=>HeliosDownloads.ParseShotNumber("59-03",60),"episode mismatch rejected");
+                Reject(()=>HeliosDownloads.ParseShotNumber("60-00",60),"zero shot rejected");
+                foreach(string number in new[]{"60-../x","60-03/evil","60-03AA","60-03\n","60-100000","60-3.5"})Reject(()=>HeliosDownloads.ParseShotNumber(number,60),"invalid shot rejected: "+number.Trim());
+                using(var manual=new HeliosDownloads(Path.Combine(root,"manual"),Mp4)){
+                    manual.Configure(downloads,true);manual.Bind(project);
+                    var oldClient=Data.Obj(Scan());oldClient.Remove("namingVersion");Reject(()=>manual.Scan(oldClient),"old extension cannot silently use completion-order numbering");
+                    manual.Scan(Scan(Clip(100,0,"","60-01"),Clip(101,1,"","60-02"),Clip(102,2,"","60-03")));
+                    manual.Scan(Scan(Clip(100,0,"","60-01"),Clip(101,1,"","60-02"),Clip(102,2,"late-order-3","60-03")));Wait(manual);
+                    manual.Scan(Scan(Clip(100,0,"late-order-1","60-01"),Clip(102,2,"late-order-3","60-03")));Wait(manual);
+                    Check(manual.Rows().Any(r=>Data.Number(r,"clip")==102&&Data.Text(r,"name").StartsWith("60-03-01-"))&&manual.Rows().Any(r=>Data.Number(r,"clip")==100&&Data.Text(r,"name").StartsWith("60-01-01-")),"third clip finishing before first keeps explicit numbers");
+                    manual.Scan(Scan(Clip(110,0,"unnumbered","")));Wait(manual);
+                    Check(manual.Rows().Any(r=>Data.Number(r,"clip")==110&&Data.Text(r,"status")=="已跳过"&&Data.Text(r,"error").Contains("未设置编号")),"unmarked autogenerated clip shows skip reason");
+                    Check(Data.Number(manual.Status(),"completed")==2,"unmarked video not downloaded");
+                    manual.Scan(Scan(Clip(110,0,"unnumbered","60-04")));Wait(manual);
+                    Check(manual.Rows().Any(r=>Data.Number(r,"clip")==110&&Data.Text(r,"name").StartsWith("60-04-01-"))&&Data.Number(manual.Status(),"skipped")==0,"adding missing number allows same video on next poll and clears notice");
+                    manual.Scan(Scan(Clip(111,1,"wrong-episode","59-05"),Clip(112,2,"malformed","60-../x")));Wait(manual);
+                    Check(Data.Number(manual.Status(),"skipped")==2&&Data.Number(manual.Status(),"completed")==3,"bad format and wrong episode skip without blocking valid jobs");
+                    manual.Scan(Scan(Clip(111,0,"supplement","60-03a"),Clip(113,1,"new-version","060-3")));Wait(manual);
+                    Check(manual.Rows().Any(r=>Data.Text(r,"name").StartsWith("60-03A-01-"))&&manual.Rows().Any(r=>Data.Text(r,"name").StartsWith("60-03-02-")),"supplement independent and new clip shares normalized version counter");
+                    int count=manual.Rows().Length;manual.Scan(Existing(Clip(102,0,"late-order-3","60-99"),Clip(100,10,"late-order-1","")));Wait(manual);
+                    Check(manual.Rows().Length==count&&manual.Rows().Any(r=>Data.Number(r,"clip")==102&&Data.Text(r,"name").StartsWith("60-03-01-")),"moving and editing downloaded clips never renames or redownloads existing video");
+                    Check(!File.ReadAllText(Path.Combine(root,"manual","Helios下载记录.json")).Contains("wrong-episode"),"skipped signed video metadata not stored");
+                }
+                // A pre-upgrade ledger reserves the old filename and sequence.
+                string legacyFolder=Path.Combine(root,"legacy");Directory.CreateDirectory(legacyFolder);
+                string legacyName="60-3-7-12345678.mp4",legacyPath=Path.Combine(downloads,"60",legacyName);Mp4("",legacyPath);
+                string legacyIdentity=Url("legacy").Split('?')[0],legacyKey;
+                using(var sha=System.Security.Cryptography.SHA256.Create())legacyKey=BitConverter.ToString(sha.ComputeHash(Encoding.UTF8.GetBytes(project+":60:120:"+legacyIdentity))).Replace("-","").ToLowerInvariant();
+                File.WriteAllText(Path.Combine(legacyFolder,"Helios下载记录.json"),Data.Serialize(Data.Map("groups",Data.Map(project+":60",Data.Map("initialized",true,"shots",Data.Map("120",3),"observed",Data.Map("120",legacyIdentity))),"jobs",Data.Map(legacyKey,Data.Map("project",project,"chapter",60,"episode",60,"clip",120,"shot",3,"sequence",7,"status","已完成","name",legacyName,"path",legacyPath)))));
+                using(var legacy=new HeliosDownloads(legacyFolder,Mp4)){
+                    legacy.Configure(downloads,true);legacy.Bind(project);legacy.Scan(Existing(Clip(120,0,"legacy","60-03")));Wait(legacy);
+                    Check(legacy.Rows().Length==1&&Data.Text(legacy.Rows()[0],"name")==legacyName,"legacy completed file and record retained");
+                    legacy.Scan(Scan(Clip(121,0,"legacy-next","60-03")));Wait(legacy);
+                    Check(legacy.Rows().Any(r=>Data.Text(r,"name").StartsWith("60-03-08-")),"new numbering continues legacy numeric sequence without collision");
                 }
                 using(var foreign=new HeliosDownloads(Path.Combine(root,"foreign"),Mp4)){
                     foreign.Configure(downloads,true);Reject(()=>foreign.Bind(Guid.NewGuid().ToString()),"selected folder cannot mix different projects");

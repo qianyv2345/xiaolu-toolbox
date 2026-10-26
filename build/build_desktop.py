@@ -11,9 +11,9 @@ parser.add_argument('--jianying-runtime',type=Path,help='Use an existing prepare
 parser.set_defaults(recording=True,jianying=True)
 options=parser.parse_args()
 root=Path(__file__).resolve().parents[1];build=root/'work/independent-build';build.mkdir(parents=True,exist_ok=True)
-name='小鹿的妙妙工具箱_独立EXE_v6.4.7_整合版' if options.jianying else '小鹿的妙妙工具箱_独立EXE_v6.4.7_OBS试用版'
-if not options.recording:name='小鹿的妙妙工具箱_独立EXE_v6.4.7_剪映版' if options.jianying else '小鹿的妙妙工具箱_独立EXE_v6.4.7_精简检查版'
-out=(options.output or root/'outputs'/name).resolve()
+name='小鹿的妙妙工具箱_独立EXE_v6.4.12_整合版' if options.jianying else '小鹿的妙妙工具箱_独立EXE_v6.4.12_OBS试用版'
+if not options.recording:name='小鹿的妙妙工具箱_独立EXE_v6.4.12_剪映版' if options.jianying else '小鹿的妙妙工具箱_独立EXE_v6.4.12_精简检查版'
+out=(options.output or root/'outputs/current'/name).resolve()
 runtime=(options.jianying_runtime or root/'outputs/jianying-runtime').resolve()
 if options.jianying:
  required=['python/python.exe','python/python312.dll','ocr_worker.py','runtime-ready.json','models/manifest.json','models/LICENSE-PaddleOCR.txt','models/LICENSE-RapidOCR.txt']
@@ -31,6 +31,8 @@ if options.jianying:
  if out==runtime or out.is_relative_to(runtime):raise SystemExit('输出目录不能位于 OCR 运行库内部，请用 --output 选择独立目录。')
 elif (out/'jianying-runtime').exists():raise SystemExit('输出目录保留了旧剪映运行库，请用 --output 选择新目录以构建无 OCR 版本。')
 out.mkdir(parents=True,exist_ok=True)
+from prepare_explorer_runtime import prepare as prepare_explorer
+prepare_explorer(root,out)
 if options.jianying:
  bundled_runtime=out/'jianying-runtime'
  def copy_runtime_file(source,destination):
@@ -44,7 +46,7 @@ if options.recording:
  obs_payload=prepare(root)
 assets={name:root/'src/connectors/resolve'/name for name in ['bootstrap.lua','bridge.lua','core.lua','json.lua']}
 assets['toolbox-logo.png']=root/'assets/toolbox-logo.png'
-assets['BatchMediaCopy.ps1']=root/'src/connectors/resolve/BatchMediaCopy.ps1';assets['toolbox-icon.ico']=root/'assets/toolbox-icon.ico'
+assets['BatchMediaCopy.ps1']=root/'src/connectors/resolve/BatchMediaCopy.ps1';assets['toolbox-icon.ico']=root/'assets/toolbox-desktop.ico'
 compiler=r'C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe'
 cmd=[compiler,'/nologo','/target:winexe','/platform:x64','/optimize+','/reference:System.Windows.Forms.dll','/reference:System.Drawing.dll','/reference:System.Web.Extensions.dll','/reference:System.Management.dll','/reference:System.IO.Compression.dll','/reference:System.IO.Compression.FileSystem.dll',f'/out:{out/"小鹿的妙妙工具箱.exe"}',f'/win32icon:{assets["toolbox-icon.ico"]}']
 cmd+=[f'/resource:{path},Payload.{name}' for name,path in assets.items()]
@@ -59,9 +61,15 @@ if options.recording:
  cmd+=[str(p) for p in sorted((root/'src/connectors/recording').glob('*.cs'))]
  cmd+=[str(p) for p in sorted((root/'src/connectors/obs').glob('*.cs'))]
 subprocess.run(cmd,check=True)
-if (root/'plugins/helios-download').is_dir():
- shutil.copytree(root/'plugins/helios-download',out/'Helios视频下载插件',dirs_exist_ok=True)
-(out/'使用说明.txt').write_text('''小鹿的妙妙工具箱 · 独立版 6.4.7
+import runpy
+runpy.run_path(str(root/'build/build_helios_extension.py'))
+shutil.copytree(root/'outputs/current/helios-extension-1.0.2',out/'Helios功能扩展',dirs_exist_ok=True)
+(out/'提示词编号示例.txt').write_text('提示词编号：61-01\n整段视频默认无文字无字幕；剧本明确要求的剧情内文字除外。\n\n【场景】\n在这里继续写原有提示词正文。\n\n说明：编号单独放第一行；独立补镜可用61-01A、61-01B。\n正文里的时间轴镜头编号不参与文件命名。\n',encoding='utf-8-sig')
+(out/'使用说明.txt').write_text('''小鹿的妙妙工具箱 · 独立版 6.4.12
+
+Helios 命名：提示词第一行写 提示词编号：59-03，补镜写 提示词编号：59-03A。按该编号保存为 59/59-03-01-随机码.mp4，同编号版本递增；无编号、格式错误或集数不符时跳过并显示原因。配套安装“Helios功能扩展”，停用旧复制/下载扩展并刷新网页。首次扫描只建基线，旧视频需点击补下载。已有文件不改名。
+
+新增：设置 → 素材右键菜单 → 启用添加到达芬奇。Windows 11 右键音频、视频或图片 → 添加到达芬奇（第一层菜单）。设置中可自定义素材导入快捷键，默认 Ctrl+Alt+D；仅从前台资源管理器当前标签页读取单个选中文件，不改动剪贴板。保留 shell-extension 文件夹。第一层菜单使用本地签名组件，启用时为当前用户注册菜单，首次需要管理员确认，将随包公开证书加入本机受信任人员，移除时撤销本工具新增的信任。导入当前项目素材库当前文件夹，同路径已存在则跳过，不上时间线。保留工具箱安装目录，移动后重新启用；设置中可移除。升级前先从托盘退出旧版。
 
 剪映素材库更新：局部放大识别当前素材的文件名，修复第三张卡片漏识别；悬停后再次核对文件名和加号再上轨，不按固定卡片位置猜测。已有字幕继续跳过。
 
@@ -73,8 +81,8 @@ if (root/'plugins/helios-download').is_dir():
 
 剪映更新：文稿整段粘贴后复制回读，核对完整内容；减少重复 OCR 与部分固定等待。底部显示当前文件、步骤、已完成数量和耗时，进度条按实际完成文件数计算。剪映匹配本身仍需等待；运行时请勿操作鼠标键盘或剪贴板。
 
-Helios：扩展文件在“Helios视频下载插件”文件夹。工具箱 Helios 页面选目录；浏览器加载扩展，点击“连接工具箱”，在工具箱弹窗点“允许连接”即可自动启用接收，无需复制配对码。
-视频自动保存到目录下的数字集数文件夹，例如 59 / 59-1-1-随机码.mp4。首次连接不自动补旧视频，可在扩展点“补下载本集已有视频”。
+Helios：扩展文件在“Helios功能扩展”文件夹，包含表格引用、分镜复制和视频下载。工具箱 Helios 页面选目录；浏览器加载扩展，点击“连接工具箱”，在工具箱弹窗点“允许连接”即可自动启用接收，无需复制配对码。
+视频自动保存到目录下的数字集数文件夹，例如 59 / 59-03-01-随机码.mp4。首次连接不自动补旧视频，可在扩展点“补下载本集已有视频”。
 “设置达芬奇同步”添加下载目录；选择媒体池父文件夹并开始自动同步后，完整视频自动导入媒体池，不自动上时间线。
 
 直接运行 小鹿的妙妙工具箱.exe，界面不依赖达芬奇窗口，可在达芬奇未启动时打开。

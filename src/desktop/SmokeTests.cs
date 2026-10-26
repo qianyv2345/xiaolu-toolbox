@@ -83,6 +83,15 @@ namespace Xiaolu.Desktop {
             SetSyncSources(new[]{@"C:\素材甲",@"D:\素材乙"});Check(syncSource.ReadOnly&&syncSources.Count==2&&syncSource.Text.Contains("2 个"),"multi-folder source summary");
             foreach(var palette in Palette.All){using(var dialog=new SyncSourcesDialog(this,palette,syncSources)){dialog.Show(this);Application.DoEvents();CheckDialogCorners(dialog);CaptureWindow(dialog,Path.Combine(folder,"sync-sources-"+palette.Name+".png"));dialog.Close();}}
             Navigate("设置");
+            Check(importKeyLabel.Text!="","import shortcut label initialized");
+            foreach(var palette in Palette.All){using(var dialog=new ImportShortcutDialog(this,palette,Keys.Control|Keys.Alt|Keys.D,ApplyImportShortcut)){
+                dialog.Show(this);Application.DoEvents();CheckDialogCorners(dialog);
+                var input=Descendants(dialog).OfType<ImportKeyBox>().Single();
+                var command=typeof(ImportKeyBox).GetMethod("ProcessCmdKey",System.Reflection.BindingFlags.Instance|System.Reflection.BindingFlags.NonPublic);
+                command.Invoke(input,new object[]{Message.Create(input.Handle,0x0100,IntPtr.Zero,IntPtr.Zero),Keys.Control|Keys.Alt|Keys.F6});
+                Check(input.Text==ImportHotkey.Describe(Keys.Control|Keys.Alt|Keys.F6),"import shortcut captures custom combination");
+                if(palette.Name=="浅樱粉")CaptureWindow(dialog,Path.Combine(folder,"import-shortcut-dialog.png"));dialog.Close();
+            }}
             var note=(Label)Controls.Find("SettingsNote",true)[0];Check(note.ClientSize.Height-note.Padding.Vertical>=note.Font.Height*2,"settings note fits both lines");CaptureWindow(this,Path.Combine(folder,"10-settings.png"));
             foreach(var combo in Descendants(pages["设置"]).OfType<ComboBox>())CheckComboPopup(combo);
             CheckJianyingPreview(folder);Navigate("设置");
