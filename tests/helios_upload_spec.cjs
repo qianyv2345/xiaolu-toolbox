@@ -1,5 +1,5 @@
 const assert=require('node:assert/strict');
-const {addedImage,applySaved,uploadOnce}=require('../plugins/helios-copy/upload.js');
+const {addedImage,applySaved,uploadOnce}=require('../plugins/helios-extension/modules/copy/upload.js');
 const ref=id=>({type:'image',name:'站位草图',asset_uri:'asset://'+id,url:'projects/test/'+id+'.png'});
 let passed=0;
 async function test(name,fn){await fn();passed++;console.log('PASS '+name);}

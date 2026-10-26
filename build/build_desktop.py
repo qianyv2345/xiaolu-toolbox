@@ -61,7 +61,7 @@ if options.recording:
 subprocess.run(cmd,check=True)
 import runpy
 runpy.run_path(str(root/'build/build_helios_extension.py'))
-shutil.copytree(root/'outputs/helios-extension-1.0.1',out/'Helios功能扩展',dirs_exist_ok=True)
+shutil.copytree(root/'outputs/helios-extension-1.0.2',out/'Helios功能扩展',dirs_exist_ok=True)
 (out/'使用说明.txt').write_text('''小鹿的妙妙工具箱 · 独立版 6.4.7
 
 剪映素材库更新：局部放大识别当前素材的文件名，修复第三张卡片漏识别；悬停后再次核对文件名和加号再上轨，不按固定卡片位置猜测。已有字幕继续跳过。

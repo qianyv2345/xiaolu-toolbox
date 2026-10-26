@@ -1,5 +1,5 @@
 const assert=require('node:assert/strict');
-const {label,cards}=require('../plugins/helios-copy/site.js');
+const {label,cards}=require('../plugins/helios-extension/modules/copy/site.js');
 function button(text,aria){return {textContent:text,getAttribute:n=>n==='aria-label'?aria:null};}
 function container(buttons,parentElement=null){const node={parentElement,querySelectorAll:()=>buttons};for(const b of buttons)b.parentElement=node;return node;}
 function fixture(iconOnly){

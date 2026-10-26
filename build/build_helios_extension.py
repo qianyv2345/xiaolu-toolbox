@@ -2,14 +2,17 @@
 from pathlib import Path
 import hashlib
 import json
-import runpy
+import importlib.util
 import shutil
 import zipfile
 
 root = Path(__file__).resolve().parents[1]
 (root / 'work').mkdir(parents=True, exist_ok=True)
 source = root / 'plugins/helios-extension'
-runpy.run_path(str(root / 'build/build_helios_reference.py'))
+spec=importlib.util.spec_from_file_location('prepare_helios_reference',root/'build/prepare_helios_reference.py')
+preparer=importlib.util.module_from_spec(spec)
+spec.loader.exec_module(preparer)
+preparer.prepare(root)
 version = json.loads((source / 'manifest.json').read_text(encoding='utf-8'))['version']
 name = 'helios-extension-' + version
 out = root / 'outputs' / name
@@ -17,15 +20,15 @@ files = {}
 for relative in ['manifest.json','project.js','background.js','control.js','download-ui.js','popup.html','popup.js','README.md']:
     files[relative] = source / relative
 for directory, names in {
-    'helios-copy':['core.js','ui.js','upload.js','references.js','site.js','cache.js','content.js'],
-    'helios-download':['watch.js','bridge.js','background.js'],
-    'helios-reference':['bridge.js','panel.js','vendor/pako-LICENSE'],
+    'copy':['core.js','ui.js','upload.js','references.js','site.js','cache.js','content.js'],
+    'download':['watch.js','bridge.js','background.js'],
+    'reference':['bridge.js','panel.js','vendor/pako-LICENSE'],
 }.items():
-    prefix={'helios-copy':'copy','helios-download':'download','helios-reference':'reference'}[directory]
+    prefix=directory
     for relative in names:
-        files[prefix+'/'+relative] = root / 'plugins' / directory / relative
+        files[prefix+'/'+relative] = source / 'modules' / directory / relative
 for size in [16,32,48,128]:
-    files[f'icons/{size}.png'] = root / f'plugins/helios-copy/icons/{size}.png'
+    files[f'icons/{size}.png'] = source / f'icons/{size}.png'
 for relative, origin in files.items():
     target = out / relative
     target.parent.mkdir(parents=True, exist_ok=True)

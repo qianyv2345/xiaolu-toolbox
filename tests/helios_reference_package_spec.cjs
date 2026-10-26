@@ -1,6 +1,6 @@
 const fs=require('node:fs'),path=require('node:path'),vm=require('node:vm'),assert=require('node:assert/strict');
-const root=path.resolve(__dirname,'../plugins/helios-reference');
-const manifest=JSON.parse(fs.readFileSync(path.join(root,'manifest.json'),'utf8'));
+const root=path.resolve(__dirname,'../plugins/helios-extension/modules/reference');
+const manifest={content_scripts:[{world:'MAIN',js:['bridge.js']},{js:['panel.js']}]};
 const paths=manifest.content_scripts.flatMap(s=>s.js);
 assert.equal(new Set(paths).size,paths.length,'Execution worlds must have distinct entrypoints');
 for(const script of manifest.content_scripts){
@@ -14,7 +14,7 @@ for(const script of manifest.content_scripts){
   assert.equal(mappings[0].type,'item');
   if(script.world==='MAIN')assert(window.__xiaoluTableRefPage);
   else {
-    assert.equal(typeof window.XiaoluRefFile?.readXLSX,'function');
+    assert.equal(typeof window.XiaoluRefFile?.readXLSX,'function');assert.equal(typeof window.XiaoluSelectUI?.install,'function');
     assert.equal(window.XiaoluRefFile.parseDelimited('名称,场次\n杯子,61-2',',')[1][0],'杯子');
   }
 }

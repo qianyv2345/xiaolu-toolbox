@@ -1,5 +1,5 @@
 const assert=require('node:assert/strict'),fs=require('node:fs'),path=require('node:path'),vm=require('node:vm');
-const root=path.resolve('outputs/helios-extension-1.0.1'),manifest=JSON.parse(fs.readFileSync(path.join(root,'manifest.json'),'utf8'));
+const root=path.resolve('outputs/helios-extension-1.0.2'),manifest=JSON.parse(fs.readFileSync(path.join(root,'manifest.json'),'utf8'));
 const project='c0a24d83-1de0-49da-8745-327693e6a61f',url='https://helios-web.crazytalkai.com/projects/'+project;
 const shared=require('../plugins/helios-extension/project.js');
 assert.equal(shared.fromURL(url),project);assert.equal(shared.fromURL('https://example.com/projects/'+project),'');assert.equal(shared.fromURL(url+'/other'),'');
@@ -12,7 +12,7 @@ for(const group of manifest.content_scripts){
   for(const file of group.js)vm.runInNewContext(fs.readFileSync(path.join(root,file),'utf8'),context,{filename:file});
   assert.equal(typeof window.XiaoluRefCore.detect,'function');
   if(group.world==='MAIN'){assert.equal(window.XiaoluHeliosProject.id(),project);assert(window.XiaoluHeliosCopyCore);assert(window.XiaoluHeliosReferences);assert(window.__xiaoluTableRefPage);}
-  else {assert.equal(typeof window.XiaoluRefFile.readXLSX,'function');assert.equal(typeof window.XiaoluHeliosDownloadUI.mount,'function');}
+  else {assert.equal(typeof window.XiaoluRefFile.readXLSX,'function');assert.equal(typeof window.XiaoluSelectUI.install,'function');assert.equal(typeof window.XiaoluHeliosDownloadUI.mount,'function');}
 }
 const store={project,token:'private-local-token',enabled:true,watched:{}};let listener;const requests=[],messages=[];
 const chrome={runtime:{id:'extension-test',onMessage:{addListener:f=>listener=f}},storage:{local:{get:async keys=>typeof keys==='string'?{[keys]:store[keys]}:Object.fromEntries(keys.map(k=>[k,store[k]])),set:async v=>Object.assign(store,v)}},tabs:{query:async()=>[{id:1,url}],sendMessage:async(...v)=>messages.push(v)}};

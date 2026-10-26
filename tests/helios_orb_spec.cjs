@@ -1,5 +1,5 @@
 const assert=require('node:assert/strict'),fs=require('node:fs'),vm=require('node:vm');
-const code=fs.readFileSync('plugins/helios-reference/orb.js','utf8');
+const code=fs.readFileSync('plugins/helios-extension/modules/reference/orb.js','utf8');
 function fixture(saved){
  const events={},windowEvents={},style={},classes=new Set(),values={},writes=[];let capture=false;
  const window={innerWidth:1280,innerHeight:720,addEventListener:(t,f)=>windowEvents[t]=f};

@@ -1,6 +1,6 @@
 'use strict';
 const assert = require('node:assert/strict');
-const {duplicate, payload, equivalent} = require('../plugins/helios-copy/core.js');
+const {duplicate, payload, equivalent} = require('../plugins/helios-extension/modules/copy/core.js');
 const sample = {id: 10, chapter_id: 5, clip_number: 2, sort_order: 2, version: 7, duration: 15,
   prompt: '【场景】夜\n@角色「原文。」', voice_direction: '低声', bgm_prompt: '', sfx_prompt: '风声', mode: 'normal',
   detected_refs: [{type: 'character', id: 30, lookboardId: 41, lookboard: '夜装'}, {type: 'location', id: 31}, {type: 'item', id: 32}],

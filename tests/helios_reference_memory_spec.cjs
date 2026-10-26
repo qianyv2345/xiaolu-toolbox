@@ -1,4 +1,4 @@
-const assert=require('node:assert/strict'),c=require('../plugins/helios-reference/core.js');
+const assert=require('node:assert/strict'),c=require('../plugins/helios-extension/modules/reference/core.js');
 let count=0;const test=(name,fn)=>{fn();count++;console.log('PASS '+name);};
 const context={project:'p1',episode:58,scene:'58-2',clip:14},scope=c.selectionScope(context);
 const make=()=>({key:'character:系统:',type:'character',name:'系统',outfit:'',choice:'auto',reason:'自动'});

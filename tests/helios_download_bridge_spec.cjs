@@ -15,7 +15,7 @@ const {once}=require('node:events');
     const store={},events=[];let listener;
     const chrome={runtime:{id:'a'.repeat(32),onMessage:{addListener:f=>listener=f}},storage:{local:{get:async keys=>typeof keys==='string'?{[keys]:store[keys]}:Object.fromEntries(keys.map(k=>[k,store[k]])),set:async value=>Object.assign(store,value)}},tabs:{query:async()=>[{id:1,url:'https://helios-web.crazytalkai.com/projects/c0a24d83-1de0-49da-8745-327693e6a61f'}],sendMessage:async(...args)=>events.push(args)}};
     let oldDesktop=false,scanRequests=0;
-    vm.runInNewContext(fs.readFileSync('plugins/helios-download/background.js','utf8'),{chrome,URL,AbortSignal,crypto:require('node:crypto').webcrypto,Uint8Array,setTimeout,fetch:async(url,options)=>{
+    vm.runInNewContext(fs.readFileSync('plugins/helios-extension/modules/download/background.js','utf8'),{chrome,URL,AbortSignal,crypto:require('node:crypto').webcrypto,Uint8Array,setTimeout,fetch:async(url,options)=>{
       if(url.endsWith('/scan'))scanRequests++;
       const response=await fetch(url.replace(':18797',':18801'),{...options,headers:{...options.headers,Origin:origin}});
       if(oldDesktop&&url.endsWith('/status')){const data=await response.json();delete data.namingVersion;return {ok:true,json:async()=>data};}return response;

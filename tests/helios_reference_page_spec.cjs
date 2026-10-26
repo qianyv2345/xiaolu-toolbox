@@ -1,5 +1,5 @@
 const fs=require('node:fs'),vm=require('node:vm'),assert=require('node:assert/strict');
-const core=require('../plugins/helios-reference/core.js');
+const core=require('../plugins/helios-extension/modules/reference/core.js');
 const project='c0a24d83-1de0-49da-8745-327693e6a61f',chapter=99;let listener,fetches=[],posts=[],activeChapter=chapter;
 let clips=[{id:10,chapter_id:chapter,clip_number:1,version:2,prompt:'@角色甲 手持杯子',generation_status:'draft',detected_refs:[],manual_refs:[{type:'image',name:'站位草图'}]}];
 const data={characters:[{id:1,name:'角色甲',project_id:project,img_url:'picture',outfits:[]},{id:2,name:'无图角色',project_id:project,outfits:[]}],locations:[{id:3,name:'房间',project_id:project,img_url:'picture'}],items:[{id:4,name:'杯子',project_id:project,img_url:'picture'}],'project-lookboards':{items:[{id:11,character_id:1,label:'1-1',panel_img_url:'picture'}]},chapters:[{id:chapter,project_id:project,chapter_number:1}],projects:{name:'测试项目'}};
@@ -9,7 +9,7 @@ const context={window,location:{pathname:'/projects/'+project,origin:'https://he
  fetches.push({url,options});assert(url.startsWith('https://helios-srv.crazytalkai.com:8080/api/v1/chapters/99/clips'));if(options.method==='PUT'){const body=JSON.parse(options.body);assert.deepEqual(Object.keys(body).sort(),['version','detected_refs','dismissed_refs'].sort());clips=[{...clips[0],...body,version:clips[0].version+1}];}
  return {ok:true,status:200,json:async()=>({clips:structuredClone(clips)})};
 }};
-vm.runInNewContext(fs.readFileSync('plugins/helios-reference/page.js','utf8'),context);
+vm.runInNewContext(fs.readFileSync('plugins/helios-extension/modules/reference/page.js','utf8'),context);
 const call=async(operation,payload)=>{const id=String(posts.length);await listener({source:window,origin:context.location.origin,data:{channel:'xiaolu-table-reference-v1',direction:'panel',id,operation,payload}});return posts.at(-1);};
 (async()=>{
  let result=await call('snapshot');assert(result.ok);assert.equal(result.data.clips[0].prompt,'@角色甲 手持杯子');assert.equal(result.data.catalog.length,5);assert.equal(result.data.catalog.filter(c=>c.usable).length,4);assert(!JSON.stringify(result).includes('test-secret'));assert(!JSON.stringify(result).includes('picture'));

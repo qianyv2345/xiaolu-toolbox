@@ -3,7 +3,7 @@
   const host=document.getElementById('xiaolu-table-reference'),shadow=host?.shadowRoot;if(!shadow||shadow.getElementById('extension-tabs'))return;
   const doc=document,body=shadow.getElementById('panel-body'),panel=shadow.getElementById('panel');
   host.dataset.extensionName='Helios 功能扩展';panel.setAttribute('aria-label','Helios 功能扩展');shadow.getElementById('close').setAttribute('aria-label','收起Helios 功能扩展');shadow.getElementById('open').setAttribute('aria-label',panel.hidden?'打开Helios 功能扩展':'收起Helios 功能扩展悬浮球');
-  shadow.querySelector('h2').textContent='Helios 功能扩展';shadow.querySelector('.version').textContent='1.0.1';shadow.querySelector('.brand-subtitle').textContent='素材引用 · 分镜复制 · 视频下载';
+  shadow.querySelector('h2').textContent='Helios 功能扩展';shadow.querySelector('.version').textContent='1.0.2';shadow.querySelector('.brand-subtitle').textContent='素材引用 · 分镜复制 · 视频下载';
   const references=doc.createElement('div');references.id='reference-view';while(body.firstChild)references.append(body.firstChild);body.append(references);
   const download=doc.createElement('div');download.id='download-view';download.hidden=true;body.append(download);
   const tabs=doc.createElement('div');tabs.id='extension-tabs';tabs.className='bar';tabs.setAttribute('role','tablist');tabs.style.cssText='flex:none;padding:10px 20px;border-bottom:1px solid var(--line);background:#fffafb';

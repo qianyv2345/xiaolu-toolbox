@@ -1,5 +1,5 @@
 const assert=require('node:assert/strict'),fs=require('node:fs');
-const c=require('../plugins/helios-reference/core.js');let count=0;
+const c=require('../plugins/helios-extension/modules/reference/core.js');let count=0;
 const check=(name,fn)=>{fn();count++;console.log('PASS '+name);};
 const scope=(s,ep,scene='',mode='scene')=>c.applies(c.parseScope(s,mode),ep,scene);
 const sheets=[

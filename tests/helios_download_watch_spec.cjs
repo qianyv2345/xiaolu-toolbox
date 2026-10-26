@@ -6,7 +6,7 @@ const assert=require('node:assert/strict'),fs=require('node:fs'),vm=require('nod
   const window={addEventListener:(_,f)=>events.push(f),postMessage:(value,origin)=>posts.push({value,origin})};
   const location={pathname:'/projects/'+project,origin:'https://helios-web.crazytalkai.com'};
   let clips=[{id:10,sort_order:0,generation_status:'completed',video_url:'signed-url',prompt:'提示词编号：60-03\nprivate-prompt'},{id:11,sort_order:1,generation_status:'generating',video_url:'old-video'}];
-  vm.runInNewContext(fs.readFileSync('plugins/helios-download/watch.js','utf8'),{window,location,document:{querySelectorAll:()=>[button]},localStorage:{getItem:()=>JSON.stringify({state:{token:'login-secret'}})},setInterval:f=>tick=f,AbortSignal,fetch:async(url,options)=>{requests.push({url,options});return {ok:true,json:async()=>({clips})};}});
+  vm.runInNewContext(fs.readFileSync('plugins/helios-extension/modules/download/watch.js','utf8'),{window,location,document:{querySelectorAll:()=>[button]},localStorage:{getItem:()=>JSON.stringify({state:{token:'login-secret'}})},setInterval:f=>tick=f,AbortSignal,fetch:async(url,options)=>{requests.push({url,options});return {ok:true,json:async()=>({clips})};}});
   const send=(type,payload)=>events[0]({source:window,origin:location.origin,data:{channel:'xiaolu-helios-download-v1',direction:'extension',type,payload}});
   await tick();assert.equal(requests.length,0);
   send('config',{enabled:true,project,watched:{60:60}});await tick();

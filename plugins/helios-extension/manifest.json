@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Helios 功能扩展",
-  "version": "1.0.1",
+  "version": "1.0.2",
   "description": "表格引用、分镜与引用复制、视频自动下载，共用当前Helios项目ID。",
   "permissions": ["storage", "activeTab"],
   "host_permissions": ["http://127.0.0.1:18797/*"],

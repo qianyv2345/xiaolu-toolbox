@@ -19,4 +19,6 @@
 
 文字匹配不能理解“不出现/画外”等语义，添加前核对勾选。生成中拒绝修改；网络或回读不确定时停止，不自动重试写入。更新前从托盘退出旧工具箱。
 
-开发：源模块保留在三个历史目录，统一入口和清单在本目录；运行 `python build/build_helios_extension.py` 构建安装包。第三方pako许可证随包保留。
+开发：当前源码统一位于本目录的modules/copy、modules/download和modules/reference；旧独立插件移至archive/helios-standalone/2026-10-26，仅供追溯。统一入口和清单在本目录；运行 `python build/build_helios_extension.py` 构建安装包。第三方pako许可证随包保留。
+
+1.0.2：手动选择素材后自动勾选；所有下拉采用圆角浅粉菜单，支持键盘选择；勾选框使用粉色圆角白勾。总场景名默认列出相关子场景，仍由用户确定具体项。

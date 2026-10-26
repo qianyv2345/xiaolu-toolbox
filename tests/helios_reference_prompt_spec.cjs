@@ -1,4 +1,4 @@
-const assert=require('node:assert/strict'),c=require('../plugins/helios-reference/core.js');
+const assert=require('node:assert/strict'),c=require('../plugins/helios-extension/modules/reference/core.js');
 let checks=0;const test=(name,fn)=>{fn();checks++;console.log('PASS '+name);};
 const rule=(type,name,outfit='',scope='61-2')=>({type,name,outfit,scope:c.parseScope(scope),scopeText:scope,source:'本地测试'});
 const data={rules:[rule('character','沈明姝','日常1'),rule('character','Q版沈明姝','Q版'),rule('character','萧承砚','日常8'),rule('character','系统'),rule('location','别院内'),rule('item','军令'),rule('item','茶杯')]};
@@ -21,6 +21,11 @@ test('默认下拉只列同名项',()=>{const a=c.nameOptions(catalog,'character
 test('搜索可跨名找网站素材',()=>assert.equal(c.nameOptions(catalog,'character','沈明姝','萧承砚')[0].name,'萧承砚'));
 test('全部同类仍不混入场景道具',()=>assert(c.nameOptions(catalog,'character','沈明姝','',true).every(x=>x.ref.type==='character')));
 test('搜索同时支持造型标签',()=>assert.equal(c.nameOptions(catalog,'character','沈明姝','日常8')[0].name,'萧承砚'));
+test('默认列出总场景名下的具体网站场景',()=>{
+ const items=['靖国公府','靖国公府前厅-夜-31-3、40-2、58-2b','靖国公府书房59-2','摄政王府'].map((name,id)=>({name,label:'',usable:true,key:'location:'+id,ref:{type:'location',id,name}}));
+ const found=c.nameOptions(items,'location','靖国公府');assert.equal(found.length,3);assert.equal(found[0].name,'靖国公府');assert(!found.some(x=>x.name==='摄政王府'));
+});
+test('相关场景只作候选，不变成唯一自动匹配',()=>{const r={type:'location',name:'靖国公府',outfit:'',scope:c.parseScope('61-2'),scopeText:'61-2',source:'test'},name='靖国公府前厅-夜';const p=c.makePlan({rules:[r]},[{name,label:'',usable:true,key:'location:1',ref:{type:'location',id:1,name}}],61,'61-2')[0];assert.equal(p.choice,'');});
 async function clearTests(){
  const base={id:1,version:2,prompt:'原提示词',generation_status:'draft',manual_refs:[{type:'image',id:9}],detected_refs:[catalog[0].ref,catalog[4].ref,catalog[5].ref,{type:'image',id:99,name:'自定义参考图'}],dismissed_refs:['item:旧项']};
  let clips,writes;const reset=()=>{clips=[structuredClone(base)];writes=[];};reset();
