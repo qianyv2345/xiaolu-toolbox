@@ -25,7 +25,7 @@ namespace Xiaolu.Desktop {
             }
             var textRect=new Rectangle(box.Right+7,Padding.Top,Math.Max(0,Width-box.Right-7-Padding.Right),Math.Max(0,Height-Padding.Vertical));
             TextRenderer.DrawText(g,Text,Font,textRect,Enabled?p.Text:p.Muted,TextFormatFlags.Left|TextFormatFlags.VerticalCenter|TextFormatFlags.SingleLine|TextFormatFlags.NoPadding|(ShowKeyboardCues?TextFormatFlags.Default:TextFormatFlags.HidePrefix));
-            if(Focused&&ShowFocusCues)ControlPaint.DrawFocusRectangle(g,new Rectangle(0,0,Width-1,Height-1),p.Text,BackColor);
+            if(Focused&&ShowFocusCues)ModernUI.DrawKeyboardFocus(g,ClientRectangle,p.Accent,1);
         }
         void FitAutoSize(){if(AutoSize)MinimumSize=GetPreferredSize(Size.Empty);}
         protected override void OnAutoSizeChanged(EventArgs e){base.OnAutoSizeChanged(e);FitAutoSize();}
@@ -37,5 +37,6 @@ namespace Xiaolu.Desktop {
         protected override void OnEnabledChanged(EventArgs e){base.OnEnabledChanged(e);Invalidate();}
         protected override void OnGotFocus(EventArgs e){base.OnGotFocus(e);Invalidate();}
         protected override void OnLostFocus(EventArgs e){base.OnLostFocus(e);Invalidate();}
+        protected override void OnChangeUICues(UICuesEventArgs e){base.OnChangeUICues(e);Invalidate();}
     }
 }

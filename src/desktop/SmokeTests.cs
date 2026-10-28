@@ -11,6 +11,7 @@ namespace Xiaolu.Desktop {
         static void CaptureWindow(Form form,string path){Application.DoEvents();form.Refresh();using(var image=new Bitmap(form.Width,form.Height)){form.DrawToBitmap(image,new Rectangle(Point.Empty,form.Size));image.Save(path,System.Drawing.Imaging.ImageFormat.Png);}}
         internal void RunUiSmoke(string folder){
             WindowChrome.ShowWindow(Handle,5);Activate();Application.DoEvents();
+            CheckThemedInputs(folder);
 #if RECORDING
             CheckCaptureControlStability();
 #endif
@@ -39,6 +40,10 @@ namespace Xiaolu.Desktop {
             Navigate("首页");CaptureWindow(this,Path.Combine(folder,"01-home.png"));
             Navigate("Helios");Check(!heliosDownloads.Enabled&&heliosGrid.Rows.Count==0,"Helios starts paused with no real downloads in UI tests");
             foreach(var palette in Palette.All){CurrentPalette=palette;ApplyTheme();CaptureWindow(this,Path.Combine(folder,"helios-"+palette.Name+".png"));Check(heliosGrid.DefaultCellStyle.BackColor==palette.Surface,"Helios grid follows all seven themes");}
+            ShowHeliosReferences(dialog=>{
+                foreach(var palette in Palette.All){CurrentPalette=palette;palette.Apply(dialog);dialog.ApplyWindowTheme(palette);CaptureWindow(dialog,Path.Combine(folder,"helios-reference-"+palette.Name+".png"));Check(dialog.BackColor==palette.Background,"reference manager follows all seven themes");}
+                dialog.Close();
+            });
             CurrentPalette=Palette.Find(Preferences.Theme);ApplyTheme();Navigate("首页");
             var sample=new object[]{Data.Map("id","sample10","index",1,"name","10","folder","Master / 精剪","tracks",1,"outputName","10"),Data.Map("id","sample2","index",3,"name","2","folder","Master / 精剪","tracks",1,"outputName","2"),Data.Map("id","sample3","index",2,"name","0000","folder","Master / 模板","tracks",0,"outputName","0000")};
             var state=Data.Map("connected",true,"projectId","test-project","projectName","界面测试项目","timelines",sample,"folders",new[]{Data.Map("id","folder1","path","Master"),Data.Map("id","folder2","path","Master / 精剪")},"presets",new[]{"成片渲染","成片渲染720竖屏","成片渲染无字幕"},"sync",Data.Map("state","stopped","message","未启动","rows",new object[0]));

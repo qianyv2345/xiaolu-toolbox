@@ -26,6 +26,11 @@ namespace Xiaolu.Desktop {
     }
 
     internal static class ModernUI {
+        internal static void DrawKeyboardFocus(Graphics graphics,Rectangle bounds,Color color,int inset){
+            bounds.Inflate(-inset,-inset);if(bounds.Width<4||bounds.Height<4)return;
+            graphics.SmoothingMode=SmoothingMode.AntiAlias;
+            using(var shape=RoundedTrayMenu.Shape(bounds,6))using(var pen=new Pen(color,1.5f))graphics.DrawPath(pen,shape);
+        }
         static readonly string iconFamily=FindIconFamily();
         static string FindIconFamily(){
             foreach(string name in new[]{"Segoe Fluent Icons","Segoe MDL2 Assets","Microsoft YaHei UI"}){
@@ -210,11 +215,14 @@ namespace Xiaolu.Desktop {
                 var descFont=descriptionFont;
                 TextRenderer.DrawText(e.Graphics, CardDescription ?? "", descFont, new Rectangle(textX, Padding.Top + 36, textWidth, 62), p.Muted, TextFormatFlags.Top | TextFormatFlags.WordBreak);
             }
-            if(Focused&&ShowFocusCues)ControlPaint.DrawFocusRectangle(e.Graphics,Rectangle.Inflate(ClientRectangle,-7,-7),p.Accent,p.Surface);
+            if(Focused&&ShowFocusCues)ModernUI.DrawKeyboardFocus(e.Graphics,ClientRectangle,p.Accent,7);
         }
         protected override void OnKeyDown(KeyEventArgs e){
             if(e.KeyCode==Keys.Enter||e.KeyCode==Keys.Space){OnClick(EventArgs.Empty);e.Handled=true;e.SuppressKeyPress=true;}base.OnKeyDown(e);
         }
+        protected override void OnGotFocus(EventArgs e){base.OnGotFocus(e);Invalidate();}
+        protected override void OnLostFocus(EventArgs e){base.OnLostFocus(e);Invalidate();}
+        protected override void OnChangeUICues(UICuesEventArgs e){base.OnChangeUICues(e);Invalidate();}
         protected override void OnMouseDown(MouseEventArgs e){if(e.Button==MouseButtons.Left)Focus();base.OnMouseDown(e);}
         protected override void OnFontChanged(EventArgs e){ClearTextFonts();base.OnFontChanged(e);}
         void ClearTextFonts(){if(titleFont!=null){titleFont.Dispose();titleFont=null;}if(descriptionFont!=null){descriptionFont.Dispose();descriptionFont=null;}}

@@ -19,7 +19,7 @@ namespace Xiaolu.Desktop {
         bool batchRunning;
 
         void BuildFileTools(){
-            var layout=UI.Stack(Page("文件工具"),52,48,82,48,44,48,0,50);
+            var layout=UI.Stack(Page("文件工具"),52,48,76,48,32,48,0,38);
             batchMode=UI.Combo(260,"编号范围","自定义名称（每行一个）");
             var header=new TableLayoutPanel{Dock=DockStyle.Fill,ColumnCount=2,Margin=Padding.Empty};
             header.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));header.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute,280));
@@ -30,12 +30,12 @@ namespace Xiaolu.Desktop {
             browse.Icon=Icons.Folder;
             layout.Controls.Add(UI.Row(UI.Label("目标目录",100),batchParent,browse),0,1);
             // A multiline field needs its own tall frame; ordinary input rows are single-line.
-            batchInput=new TextBox{Multiline=true,AcceptsReturn=true,ScrollBars=ScrollBars.Vertical,Dock=DockStyle.Fill,BorderStyle=BorderStyle.None,Text="1-3,6-8"};
-            var inputRow=new TableLayoutPanel{Dock=DockStyle.Fill,ColumnCount=2,Margin=Padding.Empty};
+            var inputCard=new RoundedTextArea{Margin=new Padding(0,4,8,4)};batchInput=inputCard.Editor;batchInput.Text="1-3,6-8";
+            var inputRow=new TableLayoutPanel{Dock=DockStyle.Fill,ColumnCount=2,RowCount=1,Margin=Padding.Empty};
+            inputRow.RowStyles.Add(new RowStyle(SizeType.Percent,100));
             inputRow.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute,108));inputRow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));
             inputRow.Controls.Add(UI.Label("编号 / 名称",100),0,0);
-            var inputCard=new RoundCardPanel{Dock=DockStyle.Fill,Padding=new Padding(12,8,12,8),Margin=new Padding(0,4,8,4)};
-            inputCard.Controls.Add(batchInput);inputRow.Controls.Add(inputCard,1,0);layout.Controls.Add(inputRow,0,2);
+            inputRow.Controls.Add(inputCard,1,0);layout.Controls.Add(inputRow,0,2);
             batchPrefix=UI.Text(160);batchSuffix=UI.Text(160);batchDigits=UI.Number(1,1,9,76);
             layout.Controls.Add(UI.Row(UI.Label("名称前缀",100),batchPrefix,UI.Label("后缀",48),batchSuffix,UI.Label("编号位数",86),batchDigits),0,3);
             batchHint=new Label{Dock=DockStyle.Fill,Text="编号支持 1-3,6-8 或 1.2.3.6.7.8；前缀“第”、后缀“集”、位数 3 可生成“第001集”。",Padding=new Padding(0,8,0,0)};

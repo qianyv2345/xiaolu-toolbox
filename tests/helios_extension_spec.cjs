@@ -1,5 +1,5 @@
 const assert=require('node:assert/strict'),fs=require('node:fs'),path=require('node:path'),vm=require('node:vm');
-const root=path.resolve('outputs/current/helios-extension-1.0.2'),manifest=JSON.parse(fs.readFileSync(path.join(root,'manifest.json'),'utf8'));
+const root=path.resolve('outputs/current/helios-extension-'+JSON.parse(fs.readFileSync('plugins/helios-extension/manifest.json','utf8')).version),manifest=JSON.parse(fs.readFileSync(path.join(root,'manifest.json'),'utf8'));
 const project='c0a24d83-1de0-49da-8745-327693e6a61f',url='https://helios-web.crazytalkai.com/projects/'+project;
 const shared=require('../plugins/helios-extension/project.js');
 assert.equal(shared.fromURL(url),project);assert.equal(shared.fromURL('https://example.com/projects/'+project),'');assert.equal(shared.fromURL(url+'/other'),'');

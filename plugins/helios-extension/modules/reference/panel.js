@@ -305,6 +305,35 @@
 ;
 (function(root){
   'use strict';
+  const reduced=()=>!!root.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+  const ease='cubic-bezier(.22,1,.36,1)';
+  function enter(node,{duration=180,distance=6,scale=1}={}){
+    if(reduced()||!node.animate)return null;
+    const previous=node.__xiaoluEnter;previous?.cancel();
+    const animation=node.animate([{opacity:0,transform:`translateY(${distance}px) scale(${scale})`},{opacity:1,transform:'translateY(0) scale(1)'}],{duration,easing:ease});
+    node.__xiaoluEnter=animation;animation.onfinish=()=>{if(node.__xiaoluEnter===animation)delete node.__xiaoluEnter;};return animation;
+  }
+  function panel(node){
+    let wanted=!node.hidden,animation=null;
+    function set(open){
+      open=!!open;if(open===wanted&&(!node.hidden||!open))return;wanted=open;
+      const current=animation&&root.getComputedStyle?root.getComputedStyle(node):null;
+      const from=current?{opacity:current.opacity,transform:current.transform}:null;
+      animation?.cancel();animation=null;node.inert=!open;
+      if(reduced()||!node.animate){node.hidden=!open;return;}
+      node.hidden=false;node.style.transformOrigin='bottom right';
+      const closed={opacity:0,transform:'translateY(18px) scale(.975)'},opened={opacity:1,transform:'translateY(0) scale(1)'};
+      const next=node.animate([from||(open?closed:opened),open?opened:closed],{duration:open?260:170,easing:ease,fill:'both'});animation=next;
+      next.onfinish=()=>{if(animation!==next)return;node.hidden=!wanted;next.cancel();animation=null;};
+    }
+    return {set,isOpen:()=>wanted};
+  }
+  const api={enter,panel,reduced};root.XiaoluMotion=api;if(typeof module!=='undefined')module.exports=api;
+})(typeof window!=='undefined'?window:globalThis);
+
+;
+(function(root){
+  'use strict';
   function install(shadow){
     const doc=shadow.ownerDocument,widgets=new WeakMap();let sequence=0,active=null;
     const style=doc.createElement('style');style.textContent=`
@@ -317,16 +346,16 @@
       const label=select.getAttribute('aria-label')||Array.from(select.labels?.[0]?.childNodes||[]).filter(n=>n!==select).map(n=>n.textContent).join('').trim()||'选择素材';button.setAttribute('aria-label',label);
       select.before(wrapper);wrapper.append(select,button);select.setAttribute('aria-hidden','true');select.tabIndex=-1;
       const value=Object.getOwnPropertyDescriptor(doc.defaultView.HTMLSelectElement.prototype,'value');
-      function sync(){caption.textContent=select.selectedOptions[0]?.textContent||select.options[0]?.textContent||'请选择';button.disabled=select.disabled;if(active?.select===select)render();}
+      function sync(){const text=select.selectedOptions[0]?.textContent||select.options[0]?.textContent||'请选择';if(caption.textContent!==text)caption.textContent=text;if(button.disabled!==select.disabled)button.disabled=select.disabled;if(active?.select===select)render();}
       Object.defineProperty(select,'value',{get(){return value.get.call(this);},set(v){value.set.call(this,v);sync();},configurable:true});
       function choose(index){const option=select.options[index];if(!option||option.disabled)return;value.set.call(select,option.value);sync();close(true);select.dispatchEvent(new doc.defaultView.Event('change',{bubbles:true}));}
       function render(){if(active?.select!==select)return;const menu=active.menu;menu.replaceChildren();Array.from(select.options).forEach((option,i)=>{const item=doc.createElement('button');item.type='button';item.id=id+'-option-'+i;item.className='xl-select-option';item.textContent=option.textContent;item.setAttribute('role','option');item.setAttribute('aria-selected',String(option.selected));item.disabled=option.disabled;item.tabIndex=-1;if(i===active.index)item.classList.add('is-active');item.onclick=()=>choose(i);menu.append(item);});button.setAttribute('aria-activedescendant',id+'-option-'+active.index);position();}
       function position(){if(active?.select!==select)return;const r=button.getBoundingClientRect(),height=Math.min(270,Math.max(80,root.innerHeight-24)),below=root.innerHeight-r.bottom-12,above=r.top-12,up=below<140&&above>below;const available=Math.max(60,up?above:below);active.menu.style.width=Math.min(Math.max(r.width,180),root.innerWidth-16)+'px';active.menu.style.left=Math.max(8,Math.min(r.left,root.innerWidth-parseFloat(active.menu.style.width)-8))+'px';active.menu.style.maxHeight=Math.min(height,available)+'px';active.menu.style.top=up?'auto':r.bottom+5+'px';active.menu.style.bottom=up?root.innerHeight-r.top+5+'px':'auto';}
-      function open(){if(select.disabled)return;if(active?.select===select){close();return;}close();const menu=doc.createElement('div');menu.className='xl-select-menu';menu.id=id;menu.setAttribute('role','listbox');menu.setAttribute('aria-label',label);active={select,button,wrapper,menu,index:Math.max(0,select.selectedIndex)};button.setAttribute('aria-expanded','true');shadow.append(menu);render();menu.children[active.index]?.scrollIntoView({block:'nearest'});}
+      function open(){if(select.disabled)return;if(active?.select===select){close();return;}close();const menu=doc.createElement('div');menu.className='xl-select-menu';menu.id=id;menu.setAttribute('role','listbox');menu.setAttribute('aria-label',label);active={select,button,wrapper,menu,index:Math.max(0,select.selectedIndex)};button.setAttribute('aria-expanded','true');shadow.append(menu);render();root.XiaoluMotion?.enter(menu,{duration:150,distance:4});menu.children[active.index]?.scrollIntoView({block:'nearest'});}
       button.onclick=open;button.onkeydown=event=>{if(['ArrowDown','ArrowUp','Home','End','Enter',' ','Escape','Tab'].includes(event.key)){if(event.key==='Tab'){close();return;}event.preventDefault();if(event.key==='Escape'){close(true);event.stopPropagation();return;}if(!active||active.select!==select){open();return;}if(event.key==='Enter'||event.key===' '){choose(active.index);return;}const enabled=Array.from(select.options).map((o,i)=>o.disabled?-1:i).filter(i=>i>=0);if(!enabled.length)return;const at=enabled.indexOf(active.index);active.index=event.key==='Home'?enabled[0]:event.key==='End'?enabled.at(-1):enabled[Math.max(0,Math.min(enabled.length-1,at+(event.key==='ArrowUp'?-1:1)))];render();active.menu.children[active.index]?.scrollIntoView({block:'nearest'});}};
       select.addEventListener('change',sync);new doc.defaultView.MutationObserver(sync).observe(select,{childList:true,subtree:true,attributes:true,attributeFilter:['disabled','selected','label']});widgets.set(select,{sync});sync();
     }
-    function scan(){shadow.querySelectorAll('select').forEach(enhance);if(active&&!active.select.isConnected)close();}
+    function scan(records){if(!records)shadow.querySelectorAll('select').forEach(enhance);else{const added=new Set();for(const record of records)for(const node of record.addedNodes){if(node.nodeType!==1)continue;if(node.matches('select'))added.add(node);node.querySelectorAll('select').forEach(s=>added.add(s));}for(const select of added)if(select.isConnected)enhance(select);}if(active&&!active.select.isConnected)close();}
     new doc.defaultView.MutationObserver(scan).observe(shadow,{childList:true,subtree:true});
     doc.addEventListener('pointerdown',event=>{if(active&&!event.composedPath().includes(active.wrapper)&&!event.composedPath().includes(active.menu))close();},true);
     doc.addEventListener('keydown',event=>{if(active&&event.key==='Escape'){close(true);event.stopPropagation();}},true);
@@ -335,6 +364,83 @@
   }
   root.XiaoluSelectUI={install};
 })(typeof window!=='undefined'?window:globalThis);
+
+;
+/* Durable per-project library. No website credentials or generated media are sent. */
+(() => {
+  'use strict';
+  function create({local,send,parseSource,onStatus=()=>{}}){
+    let queue=Promise.resolve();
+    const fields={table:'xiaolu-ref-data:',names:'xiaolu-ref-names:',selections:'xiaolu-ref-selections:',mapping:'xiaolu-ref-mapping:'};
+    const metaKey=p=>'xiaolu-ref-library:'+p;
+    const get=async k=>(await local.get(k))[k];
+    const enqueue=fn=>{const next=queue.catch(()=>{}).then(fn);queue=next;return next;};
+    const storage={get:k=>local.get(k),set:values=>enqueue(async()=>{
+      const extra={};
+      for(const key of Object.keys(values))for(const [field,prefix]of Object.entries(fields))if(key.startsWith(prefix)){
+        const project=key.slice(prefix.length),mk=metaKey(project),meta=extra[mk]||await get(mk)||{};
+        meta.dirty={...meta.dirty,[field]:true};extra[mk]=meta;
+      }
+      await local.set({...values,...extra});
+      if(Object.keys(extra).length)onStatus('变更已存本机缓存，等待工具箱备份');
+    })};
+    async function sync(project,name='',force=false){return enqueue(async()=>{
+      const mk=metaKey(project),meta=await get(mk)||{},reply=await send('reference-load',{project});
+      if(!reply.ok)throw Error(reply.error||'工具箱顺场表读取失败');
+      let record=reply.record,dirty=meta.dirty||{},changed=false;
+      const remote=record.state||{},empty=!record.version;
+      if(force&&empty)throw Error('工具箱尚无此项目备份，请先同步本页表格');
+      if(force)dirty={};
+      if(!force&&record.version&&meta.version&&meta.version!==record.version&&Object.keys(dirty).length){
+        throw Error('工具箱备份已被其他页面修改，本页选择仍保留。请先导出本页规则，再点“恢复工具箱备份”或刷新后核对。');
+      }
+      const values={};
+      if(force){values[fields.table+project]=null;values[fields.names+project]={};values[fields.selections+project]={scopes:{},clips:{},views:{}};values[fields.mapping+project]=null;changed=true;}
+      // A new extension has no local version; the durable library is authoritative.
+      if(force||!meta.version&&record.version||meta.version!==record.version){
+        for(const [field,prefix]of Object.entries(fields))if(remote[field]!==undefined)values[prefix+project]=remote[field];
+        if(record.version&&!meta.version)dirty={};
+        changed=Object.keys(values).length>0;
+      }
+      if(!force&&(!meta.version||empty)){for(const [field,prefix]of Object.entries(fields)){if(remote[field]!==undefined)continue;const value=await get(prefix+project);if(value!==undefined&&value!==null)dirty[field]=true;}}
+      let table=values[fields.table+project]||await get(fields.table+project);
+      if(dirty.table&&table&&!table.sourceRevision&&record.source&&meta.sourceRevision===record.source.revision){table={...table,sourceRevision:meta.sourceRevision};values[fields.table+project]=table;}
+      if(record.source&&table?.sourceRevision!==record.source.revision){
+        const source=record.source,parts=[];
+        for(let offset=0;offset<source.bytes;){
+          const part=await send('reference-chunk',{project,revision:source.revision,offset});
+          if(!part.ok)throw Error(part.error||'表格读取失败');
+          const bytes=Uint8Array.from(atob(part.base64),c=>c.charCodeAt(0));
+          if(!bytes.length||offset+bytes.length>source.bytes)throw Error('工具箱表格读取不完整');
+          parts.push(bytes);offset+=bytes.length;
+        }
+        table=await parseSource(new File(parts,source.file),values[fields.mapping+project]||remote.mapping);
+        table={...table,boundProject:project,sourceRevision:source.revision};
+        values[fields.table+project]=table;dirty.table=true;changed=true;
+        if(table.mapping){values[fields.mapping+project]=table.mapping;dirty.mapping=true;}
+      }
+      // Keep the source revision when editing columns of the same desktop table.
+      if(table&&!table.sourceRevision&&record.source&&meta.sourceRevision===record.source.revision){table={...table,sourceRevision:meta.sourceRevision};values[fields.table+project]=table;}
+      if(Object.keys(values).length)await local.set(values);
+      // Retain pending uploads across browser restarts or a failed HTTP save.
+      await local.set({[mk]:{version:record.version||'',sourceRevision:record.source?.revision||'',dirty}});
+      const state={};
+      for(const field of Object.keys(dirty)){const value=values[fields[field]+project]??await get(fields[field]+project);if(value!==undefined&&value!==null)state[field]=value;}
+      if(Object.keys(state).length){
+        const saved=await send('reference-save',{project,name,version:record.version||'',state});
+        if(!saved.ok)throw Error(saved.error||'顺场表备份失败');
+        if(saved.conflict)throw Error('工具箱表格刚刚发生变化，本页数据已保留，请重新恢复备份后核对。');
+        record=saved.record;
+      }
+      await local.set({[mk]:{version:record.version||'',sourceRevision:record.source?.revision||'',dirty:{}}});
+      onStatus(record.version?'已连接工具箱备份 · '+(record.updated||''):'工具箱已连接，尚未保存表格');
+      return {changed,record};
+    });}
+    return {storage,sync,flush:()=>queue};
+  }
+  if(typeof module!=='undefined')module.exports={create};
+  else window.XiaoluRefLibrary={create};
+})();
 
 ;
 (() => {
@@ -348,7 +454,7 @@
   let remembered={scopes:{},clips:{},views:{}},saveQueue=Promise.resolve(),refreshing=false,planMode='',lastFresh=0;
   let refreshFinished=Promise.resolve();
   const pending=new Map();
-  const storage=typeof chrome!=='undefined'&&chrome.storage?.local?chrome.storage.local:{get:async k=>({[k]:JSON.parse(localStorage.getItem('xiaolu-ref-demo:'+k)||'null')}),set:async v=>{for(const [k,value]of Object.entries(v))localStorage.setItem('xiaolu-ref-demo:'+k,JSON.stringify(value));}};
+  const localStorageApi=typeof chrome!=='undefined'&&chrome.storage?.local?chrome.storage.local:{get:async k=>({[k]:JSON.parse(localStorage.getItem('xiaolu-ref-demo:'+k)||'null')}),set:async v=>{for(const [k,value]of Object.entries(v))localStorage.setItem('xiaolu-ref-demo:'+k,JSON.stringify(value));}};
   function rpc(operation,payload){
     if(demo)return Promise.resolve().then(()=>demo[operation](payload));
     return new Promise((resolve,reject)=>{
@@ -364,7 +470,7 @@
   <header class="panel-header"><div class="brand"><img src="${logoUrl}" alt="小鹿工具箱"><div><div class="brand-title"><h2>表格引用</h2><span class="version">0.3.1</span></div><div class="brand-subtitle">小鹿的妙妙工具箱 · 本地匹配</div></div></div><button class="collapse" id="close" aria-label="收起表格引用"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>收起</button></header>
   <div class="panel-body" id="panel-body">
   <p class="muted">只按名称与集数／场次匹配已上传素材。Excel在本机解析；图片、备注、分配和定妆意见不参与匹配，不调用AI。</p>
-  <div class="bar"><button id="import" class="primary">导入 Excel / CSV</button><input id="file" type="file" accept=".xlsx,.csv,.tsv" hidden><button id="refresh">刷新本集素材</button><button id="export">导出解析规则</button></div>
+  <div id="library-status" class="muted">工具箱备份尚未连接；表格仍可在插件直接导入。</div><div class="bar"><button id="import" class="primary">导入 Excel / CSV</button><input id="file" type="file" accept=".xlsx,.csv,.tsv" hidden><button id="sync-toolbox">同步工具箱</button><button id="restore-toolbox">恢复工具箱备份</button><button id="connect-toolbox">连接工具箱</button><button id="refresh">刷新本集素材</button><button id="export">导出解析规则</button></div>
   <div class="bar" style="margin-top:10px"><label><input type="checkbox" id="auto-refresh" checked> 自动刷新</label><span class="muted">每3秒检查页面数据，每15秒读取最新分镜；保留手动选择。</span></div>
   <div class="status" id="status" role="status">先导入表格，再刷新本集素材。</div><div id="context" class="muted"></div>
   <details id="mapping-details" hidden><summary>工作表与列对应</summary><div id="mapping"></div><button id="parse">按以上列重新解析</button></details>
@@ -380,6 +486,44 @@
   <div id="confirm" class="confirm" hidden><div id="confirmation"></div><div class="bar" style="margin-top:10px"><button id="apply" class="primary">确认添加引用</button><button id="cancel">返回修改</button></div></div>
   </div></section>`;
   const $=id=>shadow.getElementById(id);
+  const sendDesktop=async(type,payload)=>{
+    const result=await chrome.runtime.sendMessage({type,payload});
+    if(!result?.ok)throw Error(result?.error||'工具箱连接失败');return result;
+  };
+  async function readSource(file,saved){
+    if(!/\.(xlsx|csv|tsv)$/i.test(file.name))throw Error('请选择 XLSX、CSV 或 TSV 表格');
+    const sheets=/\.xlsx$/i.test(file.name)?await fileApi.readXLSX(file):[{name:file.name,rows:fileApi.parseDelimited((await file.text()).replace(/^\ufeff/,''),/\.tsv$/i.test(file.name)?'\t':',')}];
+    let mapped=sheets.map(core.detect);
+    if(saved?.mappings){const signature=JSON.stringify(sheets.map(s=>({name:s.name,headers:s.rows[saved.mappings.find(m=>m.sheet===s.name)?.header||0]})));if(signature===saved.signature)mapped=JSON.parse(JSON.stringify(saved.mappings));}
+    const compiled=core.compile(sheets,mapped);if(!compiled.rules.length)throw Error('工具箱表格没有解析到可用规则，请在插件导入并检查列对应');
+    const signature=JSON.stringify(sheets.map(s=>({name:s.name,headers:s.rows[mapped.find(m=>m.sheet===s.name)?.header||0]})));
+    return {file:file.name,data:compiled,source:{name:file.name,sheets},mapping:{signature,mappings:mapped}};
+  }
+  const library=!demo&&typeof chrome!=='undefined'&&chrome.runtime?.sendMessage&&window.XiaoluRefLibrary?window.XiaoluRefLibrary.create({local:localStorageApi,send:sendDesktop,parseSource:readSource,onStatus:message=>{$('library-status').textContent=message;}}):null;
+  const storage=library?library.storage:localStorageApi;
+  let libraryLast=0,libraryProject='',librarySyncing=false,libraryFlight=Promise.resolve();
+  async function syncLibrary(next,{manual=false,force=false}={}){
+    if(!library){if(manual)throw Error('请在正式 Helios 网页中连接工具箱');return false;}
+    if(librarySyncing){if(!manual)return false;await libraryFlight;}
+    if(!manual&&libraryProject===next.project&&Date.now()-libraryLast<15000)return false;
+    libraryLast=Date.now();libraryProject=next.project;
+    let finish;librarySyncing=true;libraryFlight=new Promise(resolve=>{finish=resolve;});
+    try{
+      const result=await library.sync(next.project,next.projectName,force);
+      await library.flush();
+      if(result.changed){
+        const key='xiaolu-ref-data:'+next.project,table=(await storage.get(key))[key];
+        if(table?.boundProject===next.project){data=table.data;source=table.source||null;mappings=table.mapping?.mappings||[];boundProject=next.project;}
+        else {data=null;source=null;mappings=[];boundProject='';}
+        nameMap=(await storage.get('xiaolu-ref-names:'+next.project))['xiaolu-ref-names:'+next.project]||{};
+        remembered=(await storage.get('xiaolu-ref-selections:'+next.project))['xiaolu-ref-selections:'+next.project]||{scopes:{},clips:{},views:{}};
+        invalidate();selected.clear();plan=[];planMode='';renderMappings();renderIssues();$('assets').textContent='已读取工具箱备份，请选择分镜重新分析。';
+      }
+      return result.changed;
+    }catch(e){$('library-status').textContent='工具箱备份未完成：'+e.message+'（本页缓存保留）';if(manual)throw e;return false;}
+    finally{librarySyncing=false;finish();}
+  }
+
   window.XiaoluSelectUI.install(shadow);
   function el(tag,value,cls){const n=document.createElement(tag);if(value!==undefined)n.textContent=value;if(cls)n.className=cls;return n;}
   function status(message,error=false){$('status').textContent=message;$('status').classList.toggle('error',error);}
@@ -419,11 +563,11 @@
     if(!source)throw Error('请先导入表格');data=core.compile(source.sheets,mappings);invalidate();selected.clear();plan=[];renderAssets();
     if(!data.rules.length)throw Error('没有解析到可用规则，请展开“工作表与列对应”检查列和范围格式');
     const signature=JSON.stringify(source.sheets.map(s=>({name:s.name,headers:s.rows[mappings.find(m=>m.sheet===s.name)?.header||0]})));
-    await storage.set({'xiaolu-ref-column-mapping':{signature,mappings}});
+    await storage.set({'xiaolu-ref-column-mapping':{signature,mappings},...(current?{['xiaolu-ref-mapping:'+current.project]:{signature,mappings}}:{})});
     if(current){boundProject=current.project;await persist();}
     refreshScenes();renderIssues();status('已解析 '+data.rules.length+' 条规则，'+data.issues.length+' 行待核对。'+(current?'已绑定当前项目。':'请刷新本集素材，确认表格所属项目。'));
   }
-  async function persist(){if(current&&data)await storage.set({['xiaolu-ref-data:'+current.project]:{file:source?.name||'',data,boundProject:current.project}});}
+  async function persist(){if(current&&data){const key='xiaolu-ref-data:'+current.project,prior=(await storage.get(key))[key];await storage.set({[key]:{file:source?.name||prior?.file||'',data,boundProject:current.project,source,mapping:{mappings,signature:JSON.stringify(source?.sheets.map(s=>({name:s.name,headers:s.rows[mappings.find(m=>m.sheet===s.name)?.header||0]}))||[])},sourceRevision:prior?.sourceRevision||''}});$('library-status').textContent='已存本机缓存，等待工具箱备份';libraryLast=0;}}
   function scope(){return current?core.selectionScope({project:current.project,episode:current.episode,scene:planScene,clip:$('prompt-clip').value}):'';}
   function rememberWrite(){
     if(!current)return;const key='xiaolu-ref-selections:'+current.project,value=JSON.parse(JSON.stringify(remembered));
@@ -451,7 +595,8 @@
     try{
       await saveQueue.catch(()=>{});const next=await rpc('snapshot',{fresh});if(fresh)lastFresh=Date.now();
       const old=current,delta=core.refreshDelta(old,next),oldClip=$('prompt-clip').value,oldScene=$('scene').value;
-      if(automatic&&!delta.changed)return false;
+      const libraryChanged=await syncLibrary(next);
+      if(automatic&&!delta.changed&&!libraryChanged)return false;
       const sourceBefore=old?.clips.find(c=>String(c.id)===oldClip);
       if(delta.changed)invalidate();
       if(delta.context){selected.clear();targets.clear();plan=[];planMode='';planScene='';$('assets').textContent='请选择分镜分析提示词。';}
@@ -461,7 +606,7 @@
         nameMap=(await storage.get('xiaolu-ref-names:'+next.project))['xiaolu-ref-names:'+next.project]||{};
         remembered=(await storage.get('xiaolu-ref-selections:'+next.project))['xiaolu-ref-selections:'+next.project]||{scopes:{},clips:{},views:{}};
       }
-      if(!data){const key='xiaolu-ref-data:'+next.project,saved=(await storage.get(key))[key];if(saved?.boundProject===next.project){data=saved.data;boundProject=next.project;}}
+      if(!data){const key='xiaolu-ref-data:'+next.project,saved=(await storage.get(key))[key];if(saved?.boundProject===next.project){data=saved.data;source=saved.source||null;mappings=saved.mapping?.mappings||[];boundProject=next.project;renderMappings();}}
       const view=remembered.views[next.chapter]||{},choice=delta.context?view.clip:oldClip;
       $('prompt-clip').replaceChildren(new Option('选择分镜',''));for(const c of next.clips){const o=el('option','#'+c.number+(c.prompt?'':'（暂无提示词）'));o.value=String(c.id);$('prompt-clip').append(o);}
       $('prompt-clip').value=choice||'';
@@ -543,15 +688,21 @@
   }
   async function guard(action){if(running)return;if(refreshing)await refreshFinished;if(running)return;busy(true);try{await action();}catch(e){if(!current?.uncertain&&/版本|已变化|409|刷新预览|冲突/.test(e.message)){try{await refresh({fresh:true});}catch{}status(e.message+'。已尝试读取最新分镜并保留选择，请重新预览；不会自动重试写入。',true);}else status(e.message,true);}finally{busy(false);renderClips();}}
   window.XiaoluOrbDrag.install($('open'),{storage,onError:e=>status('悬浮球位置保存失败：'+e.message,true)});
-  function setPanelOpen(open){const label=host.dataset.extensionName||'表格引用';$('panel').hidden=!open;$('open').setAttribute('aria-expanded',String(open));$('open').setAttribute('aria-label',open?'收起'+label+'悬浮球':'打开'+label);if(open)guard(()=>refresh({fresh:true}));else $('open').focus({preventScroll:true});}
-  $('open').onclick=()=>setPanelOpen($('panel').hidden);$('close').onclick=()=>setPanelOpen(false);
+  const panelMotion=window.XiaoluMotion.panel($('panel'));
+  function setPanelOpen(open){const label=host.dataset.extensionName||'表格引用';panelMotion.set(open);$('open').setAttribute('aria-expanded',String(open));$('open').setAttribute('aria-label',open?'收起'+label+'悬浮球':'打开'+label);if(open)guard(()=>refresh({fresh:true}));else $('open').focus({preventScroll:true});}
+  $('open').onclick=()=>setPanelOpen(!panelMotion.isOpen());$('close').onclick=()=>setPanelOpen(false);
   shadow.addEventListener('keydown',event=>{if(event.key==='Escape'&&!event.isComposing&&event.target.tagName!=='SELECT'&&!$('panel').hidden){event.stopPropagation();setPanelOpen(false);}});
+  $('sync-toolbox').onclick=()=>guard(async()=>{if(!current)await refresh({fresh:true});await saveQueue;await syncLibrary(current,{manual:true});await refresh({fresh:true});});
+  $('restore-toolbox').onclick=()=>guard(async()=>{if(!current)await refresh({fresh:true});if(!confirm('将用工具箱备份恢复当前项目的表格与选择。本页未备份的选择将被替换，是否继续？'))return;await saveQueue;await syncLibrary(current,{manual:true,force:true});await refresh({fresh:true});});
+  $('connect-toolbox').onclick=()=>guard(async()=>{await sendDesktop('reference-connect');$('library-status').textContent='请在工具箱确认连接，然后点击“同步工具箱”';});
+  setInterval(()=>{if(current&&!running&&!refreshing)syncLibrary(current).then(changed=>{if(changed)guard(()=>refresh());}).catch(()=>{});},15000);
   $('import').onclick=()=>$('file').click();
   $('file').onchange=()=>guard(async()=>{
     const file=$('file').files[0];if(!file)return;if(!/\.(xlsx|csv|tsv)$/i.test(file.name))throw Error('请选择 XLSX、CSV 或 TSV 表格');if(!/\.xlsx$/i.test(file.name)&&file.size>32*1024*1024)throw Error('CSV/TSV文字文件超过32MB，请拆分后导入');mappingChanged();status('正在本地读取表格文字，跳过图片……');
     const sheets=/\.xlsx$/i.test(file.name)?await fileApi.readXLSX(file):[{name:file.name,rows:fileApi.parseDelimited((await file.text()).replace(/^\ufeff/,''),/\.tsv$/i.test(file.name)?'\t':',')}];
     source={name:file.name,sheets};mappings=sheets.map(core.detect);boundProject='';
-    const saved=(await storage.get('xiaolu-ref-column-mapping'))['xiaolu-ref-column-mapping'];
+    const projectMapping=current?(await storage.get('xiaolu-ref-mapping:'+current.project))['xiaolu-ref-mapping:'+current.project]:null;
+    const saved=projectMapping||(await storage.get('xiaolu-ref-column-mapping'))['xiaolu-ref-column-mapping'];
     if(saved){const signature=JSON.stringify(sheets.map(s=>({name:s.name,headers:s.rows[saved.mappings.find(m=>m.sheet===s.name)?.header||0]})));if(signature===saved.signature)mappings=JSON.parse(JSON.stringify(saved.mappings));}
     renderMappings();await parse();
   });
@@ -567,5 +718,5 @@
   async function automaticRefresh(){if(running||refreshing||$('panel').hidden||!$('auto-refresh').checked||document.visibilityState==='hidden')return;try{await refresh({automatic:true,fresh:Date.now()-lastFresh>=15000});}catch(e){$('context').textContent='自动刷新暂不可用：'+e.message;}}
   setInterval(automaticRefresh,3000);document.addEventListener('visibilitychange',()=>{if(document.visibilityState!=='hidden')automaticRefresh();});
   $('export').onclick=()=>guard(async()=>{if(!data)throw Error('请先解析表格');const blob=new Blob([JSON.stringify({file:source?.name||'',data},null,2)],{type:'application/json'}),url=URL.createObjectURL(blob),a=el('a');a.href=url;a.download='Helios表格解析规则.json';a.click();setTimeout(()=>URL.revokeObjectURL(url),5000);});
-  if(demo){$('panel').hidden=false;$('open').setAttribute('aria-expanded','true');$('open').setAttribute('aria-label','收起表格引用悬浮球');status('离线演示：可导入真实Excel并预览，确认按钮只模拟保存，不连接Helios。');}
+  if(demo){panelMotion.set(true);$('open').setAttribute('aria-expanded','true');$('open').setAttribute('aria-label','收起表格引用悬浮球');status('离线演示：可导入真实Excel并预览，确认按钮只模拟保存，不连接Helios。');}
 })();

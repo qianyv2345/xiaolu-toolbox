@@ -10,6 +10,8 @@
 
 // Windows 11 activates this class in its COM surrogate, outside Explorer.
 static const CLSID CommandId={0x6bdf3cb2,0xf590,0x4b09,{0x8a,0x3b,0x93,0x20,0xca,0x64,0xc3,0xe9}};
+static const CLSID MusicCommandId={0x6bdf3cb3,0xf590,0x4b09,{0x8a,0x3b,0x93,0x20,0xca,0x64,0xc3,0xe9}};
+static const CLSID SfxCommandId={0x6bdf3cb4,0xf590,0x4b09,{0x8a,0x3b,0x93,0x20,0xca,0x64,0xc3,0xe9}};
 static HMODULE module;
 static LONG objects=0,locks=0;
 static HRESULT CopyString(const std::wstring& value,PWSTR* result){
@@ -36,24 +38,25 @@ static HRESULT SingleFile(IShellItemArray* items,PWSTR* path){
     if(SUCCEEDED(hr)&&!Supported(*path)){CoTaskMemFree(*path);*path=nullptr;return E_INVALIDARG;}return hr;
 }
 class Command final:public IExplorerCommand {
-    LONG refs=1;
+    LONG refs=1;int category;
 public:
-    Command(){InterlockedIncrement(&objects);}~Command(){InterlockedDecrement(&objects);}
+    Command(int kind):category(kind){InterlockedIncrement(&objects);}~Command(){InterlockedDecrement(&objects);}
     HRESULT STDMETHODCALLTYPE QueryInterface(REFIID id,void** result) override{
         if(!result)return E_POINTER;*result=nullptr;if(id==IID_IUnknown||id==IID_IExplorerCommand){*result=static_cast<IExplorerCommand*>(this);AddRef();return S_OK;}return E_NOINTERFACE;
     }
     ULONG STDMETHODCALLTYPE AddRef() override{return InterlockedIncrement(&refs);}
     ULONG STDMETHODCALLTYPE Release() override{LONG count=InterlockedDecrement(&refs);if(!count)delete this;return count;}
-    HRESULT STDMETHODCALLTYPE GetTitle(IShellItemArray*,PWSTR* title) override{return CopyString(L"添加到达芬奇",title);}
+    HRESULT STDMETHODCALLTYPE GetTitle(IShellItemArray*,PWSTR* title) override{return CopyString(category==1?L"添加到达芬奇音乐":category==2?L"添加到达芬奇音效":L"添加到达芬奇",title);}
     HRESULT STDMETHODCALLTYPE GetIcon(IShellItemArray*,PWSTR* icon) override{return CopyString(L"\""+ApplicationPath()+L"\",0",icon);}
     HRESULT STDMETHODCALLTYPE GetToolTip(IShellItemArray*,PWSTR* tip) override{if(tip)*tip=nullptr;return E_NOTIMPL;}
-    HRESULT STDMETHODCALLTYPE GetCanonicalName(GUID* id) override{if(!id)return E_POINTER;*id=CommandId;return S_OK;}
+    HRESULT STDMETHODCALLTYPE GetCanonicalName(GUID* id) override{if(!id)return E_POINTER;*id=category==1?MusicCommandId:category==2?SfxCommandId:CommandId;return S_OK;}
     HRESULT STDMETHODCALLTYPE GetState(IShellItemArray* items,BOOL,EXPCMDSTATE* state) override{
         if(!state)return E_POINTER;PWSTR path=nullptr;*state=SUCCEEDED(SingleFile(items,&path))?ECS_ENABLED:ECS_HIDDEN;CoTaskMemFree(path);return S_OK;
     }
     HRESULT STDMETHODCALLTYPE Invoke(IShellItemArray* items,IBindCtx*) override{
         PWSTR path=nullptr;HRESULT hr=SingleFile(items,&path);if(FAILED(hr))return hr;
-        std::wstring exe=ApplicationPath(),args=L"\""+exe+L"\" --import-media \""+path+L"\"";CoTaskMemFree(path);
+        std::wstring flag=category==1?L"--import-music":category==2?L"--import-sfx":L"--import-media";
+        std::wstring exe=ApplicationPath(),args=L"\""+exe+L"\" "+flag+L" \""+path+L"\"";CoTaskMemFree(path);
         STARTUPINFOW start={sizeof(start)};PROCESS_INFORMATION process={};
         if(!CreateProcessW(exe.c_str(),&args[0],nullptr,nullptr,FALSE,0,nullptr,nullptr,&start,&process))return HRESULT_FROM_WIN32(GetLastError());
         CloseHandle(process.hThread);CloseHandle(process.hProcess);return S_OK;
@@ -62,18 +65,18 @@ public:
     HRESULT STDMETHODCALLTYPE EnumSubCommands(IEnumExplorerCommand** commands) override{if(commands)*commands=nullptr;return E_NOTIMPL;}
 };
 class Factory final:public IClassFactory {
-    LONG refs=1;
+    LONG refs=1;int category;
 public:
-    Factory(){InterlockedIncrement(&objects);}~Factory(){InterlockedDecrement(&objects);}
+    Factory(int kind):category(kind){InterlockedIncrement(&objects);}~Factory(){InterlockedDecrement(&objects);}
     HRESULT STDMETHODCALLTYPE QueryInterface(REFIID id,void** result) override{if(!result)return E_POINTER;*result=nullptr;if(id==IID_IUnknown||id==IID_IClassFactory){*result=static_cast<IClassFactory*>(this);AddRef();return S_OK;}return E_NOINTERFACE;}
     ULONG STDMETHODCALLTYPE AddRef() override{return InterlockedIncrement(&refs);}
     ULONG STDMETHODCALLTYPE Release() override{LONG count=InterlockedDecrement(&refs);if(!count)delete this;return count;}
-    HRESULT STDMETHODCALLTYPE CreateInstance(IUnknown* outer,REFIID id,void** result) override{if(outer)return CLASS_E_NOAGGREGATION;auto command=new(std::nothrow) Command();if(!command)return E_OUTOFMEMORY;HRESULT hr=command->QueryInterface(id,result);command->Release();return hr;}
+    HRESULT STDMETHODCALLTYPE CreateInstance(IUnknown* outer,REFIID id,void** result) override{if(outer)return CLASS_E_NOAGGREGATION;auto command=new(std::nothrow) Command(category);if(!command)return E_OUTOFMEMORY;HRESULT hr=command->QueryInterface(id,result);command->Release();return hr;}
     HRESULT STDMETHODCALLTYPE LockServer(BOOL lock) override{if(lock)InterlockedIncrement(&locks);else InterlockedDecrement(&locks);return S_OK;}
 };
 extern "C" __declspec(dllexport) HRESULT __stdcall DllGetClassObject(REFCLSID clsid,REFIID iid,void** result){
-    if(!result)return E_POINTER;*result=nullptr;if(clsid!=CommandId)return CLASS_E_CLASSNOTAVAILABLE;
-    auto factory=new(std::nothrow) Factory();if(!factory)return E_OUTOFMEMORY;HRESULT hr=factory->QueryInterface(iid,result);factory->Release();return hr;
+    if(!result)return E_POINTER;*result=nullptr;int category=clsid==CommandId?0:clsid==MusicCommandId?1:clsid==SfxCommandId?2:-1;if(category<0)return CLASS_E_CLASSNOTAVAILABLE;
+    auto factory=new(std::nothrow) Factory(category);if(!factory)return E_OUTOFMEMORY;HRESULT hr=factory->QueryInterface(iid,result);factory->Release();return hr;
 }
 extern "C" __declspec(dllexport) HRESULT __stdcall DllCanUnloadNow(){return objects==0&&locks==0?S_OK:S_FALSE;}
 // The hotkey uses the same selection rules, without sending Ctrl+C or changing the clipboard.

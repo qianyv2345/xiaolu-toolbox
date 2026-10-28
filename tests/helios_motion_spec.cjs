@@ -1,0 +1,12 @@
+'use strict';
+const assert=require('node:assert/strict'),fs=require('node:fs'),vm=require('node:vm');
+const code=fs.readFileSync('plugins/helios-extension/modules/reference/motion.js','utf8');
+function fixture({reduced=false,supported=true}={}){const animations=[];const node={hidden:true,inert:false,style:{}};if(supported)node.animate=(frames,options)=>{const a={frames,options,cancelled:false,cancel(){this.cancelled=true;}};animations.push(a);return a;};const window={matchMedia:()=>({matches:reduced}),getComputedStyle:()=>({opacity:'.5',transform:'matrix(1,0,0,1,0,8)'})};vm.runInNewContext(code,{window});return {api:window.XiaoluMotion,node,animations};}
+let f=fixture(),panel=f.api.panel(f.node);panel.set(true);assert(!f.node.hidden);assert(!f.node.inert);assert(panel.isOpen());const opening=f.animations.at(-1);opening.onfinish();assert(!f.node.hidden);assert(opening.cancelled);
+panel.set(false);assert(!panel.isOpen());assert(!f.node.hidden,'closing animation must remain visible until finished');assert(f.node.inert,'closing panel cannot receive accidental input');f.animations.at(-1).onfinish();assert(f.node.hidden);
+panel.set(true);const staleOpen=f.animations.at(-1);panel.set(false);const staleClose=f.animations.at(-1);panel.set(true);assert(staleOpen.cancelled);assert(staleClose.cancelled);staleClose.onfinish();assert(!f.node.hidden,'late close completion must not hide a reopened panel');assert(!f.node.inert);f.animations.at(-1).onfinish();assert(!f.node.hidden);assert(panel.isOpen());
+const count=f.animations.length;panel.set(true);assert.equal(f.animations.length,count,'same-state calls do not restart animation');
+f=fixture({reduced:true});panel=f.api.panel(f.node);panel.set(true);assert(!f.node.hidden);panel.set(false);assert(f.node.hidden);assert.equal(f.animations.length,0);assert.equal(f.api.enter(f.node),null);
+f=fixture({supported:false});panel=f.api.panel(f.node);panel.set(true);assert(!f.node.hidden);panel.set(false);assert(f.node.hidden);assert.equal(f.api.enter(f.node),null);
+f=fixture();f.api.enter(f.node);const first=f.animations.at(-1);f.api.enter(f.node);assert(first.cancelled);f.animations.at(-1).onfinish();assert.equal(f.node.__xiaoluEnter,undefined);
+console.log('PASS motion: open/close completion, rapid reversal, stale completion guard, inert closing, repeated state, reduced-motion preference, unsupported browser fallback, tab/menu animation replacement');

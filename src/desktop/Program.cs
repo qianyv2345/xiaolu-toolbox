@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.IO;
 using System.Text;
 using System.Threading;
@@ -8,13 +8,27 @@ using System.Runtime.InteropServices;
 
 [assembly:AssemblyTitle("小鹿的妙妙工具箱")]
 [assembly:AssemblyProduct("小鹿的妙妙工具箱")]
-[assembly:AssemblyVersion("6.4.12.0")]
+[assembly:AssemblyVersion("6.4.20.0")]
 namespace Xiaolu.Desktop {
     internal static class Program {
         [DllImport("user32.dll")]static extern bool SetProcessDPIAware();
         [STAThread]static int Main(string[] args){
             try{
                 SetProcessDPIAware();Application.EnableVisualStyles();Application.SetCompatibleTextRenderingDefault(false);
+                if(args.Length>1&&(args[0]=="--input-workbench"||args[0]=="--input-self-test")){
+                    string folder=Path.GetFullPath(args[1]);Directory.CreateDirectory(folder);Settings.Folder=Path.Combine(folder,"settings");Settings.FilePath=Path.Combine(Settings.Folder,"设置.json");
+                    if(args[0]=="--input-self-test"){File.Delete(Path.Combine(folder,"result.txt"));File.Delete(Path.Combine(folder,"error.txt"));}
+                    using(var form=new MainForm(null,true)){form.Shown+=(s,e)=>{if(args[0]=="--input-workbench"){form.PrepareInputWorkbench();return;}try{form.CheckThemedInputs(folder);File.WriteAllText(Path.Combine(folder,"result.txt"),"PASS: seven themes, multiline scroll, caret, selection, read-only, resize and short content");}catch(Exception error){File.WriteAllText(Path.Combine(folder,"error.txt"),error.ToString());}finally{form.TestClose();}};Application.Run(form);}return args[0]=="--input-workbench"||File.Exists(Path.Combine(folder,"result.txt"))?0:1;
+                }
+                if(args.Length==2&&args[0]=="--export-result"){
+                    string path=Path.GetFullPath(args[1]);if(new FileInfo(path).Length>1048576)throw new IOException("导出结果文件过大。");
+                    using(var dialog=ExportResultForm.Create(Data.Parse(File.ReadAllText(path,Encoding.UTF8)),Palette.Find(Settings.Load().Theme)))Application.Run(dialog);return 0;
+                }
+                if(args.Length>1&&(args[0]=="--media-self-test"||args[0]=="--media-workbench")){
+                    string folder=Path.GetFullPath(args[1]);Directory.CreateDirectory(folder);Settings.Folder=Path.Combine(folder,"settings");Settings.FilePath=Path.Combine(Settings.Folder,"设置.json");
+                    File.Delete(Path.Combine(folder,"result.txt"));File.Delete(Path.Combine(folder,"error.txt"));
+                    using(var form=new MainForm(null,true)){form.Shown+=(s,e)=>{if(args[0]=="--media-workbench"){form.PrepareMediaFixture();WindowChrome.ShowWindow(form.Handle,5);if(args.Length>2&&args[2]=="--overlay"){var dialog=form.CreateVideoOverlayDialog();dialog.Show(form);}else if(args.Length>2&&args[2]=="--targets"){var dialog=form.CreateImportTargetsDialog();dialog.Show(form);}else if(args.Length>2&&args[2]=="--rates"){var dialog=form.CreateOverlayRateConfirmation(Data.Map("rateMismatch",Data.Map("name","53","path",@"D:\示例\cq-1.mov","sourceFps",30,"timelineFps",24),"completed",0));dialog.Show(form);}else form.PreviewNotification(true);return;}try{form.RunMediaSmoke(folder);}catch(Exception error){File.WriteAllText(Path.Combine(folder,"error.txt"),error.ToString());}finally{form.TestClose();}};Application.Run(form);}return args[0]=="--media-workbench"||File.Exists(Path.Combine(folder,"result.txt"))?0:1;
+                }
 #if RECORDING
                 if(args.Length>1&&(args[0]=="--recording-application-audio-self-test"||args[0]=="--recording-self-test"||args[0]=="--recording-workbench"||args[0]=="--recording-encoding-self-test"||args[0]=="--recording-preview-self-test"||args[0]=="--recording-lifecycle-self-test")){
                     string folder=Path.GetFullPath(args[1]);Directory.CreateDirectory(folder);Settings.Folder=Path.Combine(folder,"settings");Settings.FilePath=Path.Combine(Settings.Folder,"设置.json");
@@ -83,11 +97,11 @@ namespace Xiaolu.Desktop {
                     }
                     return File.Exists(Path.Combine(output,"result.txt"))?0:1;
                 }
-                string importPath=null;
-                if(args.Length>0&&args[0]=="--import-media"){if(args.Length!=2)throw new ArgumentException("每次只能添加一个素材文件。");importPath=ExplorerImport.Validate(args[1]);}
+                string importPath=null,importCategory="";
+                if(args.Length>0&&(args[0]=="--import-media"||args[0]=="--import-music"||args[0]=="--import-sfx")){if(args.Length!=2)throw new ArgumentException("每次只能添加一个素材文件。");importPath=ExplorerImport.Validate(args[1]);importCategory=args[0]=="--import-music"?"music":args[0]=="--import-sfx"?"sfx":"";}
                 bool created;using(var mutex=new Mutex(true,@"Local\XiaoluToolbox_Independent",out created))using(var wake=new EventWaitHandle(false,EventResetMode.AutoReset,@"Local\XiaoluToolbox_Independent_Wake")){
-                    if(!created){if(importPath!=null)ExplorerImport.Forward(importPath);else wake.Set();return 0;}
-                    using(var form=new MainForm(wake)){form.EnableExplorerImport(importPath);Application.Run(form);}
+                    if(!created){if(importPath!=null)ExplorerImport.Forward(importPath,importCategory);else wake.Set();return 0;}
+                    using(var form=new MainForm(wake)){form.EnableExplorerImport(importPath,importCategory);Application.Run(form);}
                 }
                 return 0;
             }catch(Exception error){MessageBox.Show(error.Message,"小鹿的妙妙工具箱",MessageBoxButtons.OK,MessageBoxIcon.Error);return 2;}

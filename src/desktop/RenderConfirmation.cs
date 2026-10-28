@@ -11,7 +11,7 @@ namespace Xiaolu.Desktop {
             dialog.KeyPreview=true;dialog.KeyDown+=(s,e)=>{if(e.KeyCode==Keys.Escape){e.Handled=true;dialog.DialogResult=DialogResult.Cancel;dialog.Close();}};
             var layout=UI.Stack(dialog,36,70,0,48,42,50);
             layout.Controls.Add(UI.Label("项目："+projectName,920),0,0);
-            var names=new TextBox{Multiline=true,ReadOnly=true,BorderStyle=BorderStyle.None,Dock=DockStyle.Fill,ScrollBars=ScrollBars.Vertical,Text="时间线（"+timelines.Length+" 条）："+String.Join("、",timelines)};
+            var names=new RoundedTextArea();names.Editor.ReadOnly=true;names.Editor.Text="时间线（"+timelines.Length+" 条）："+String.Join("、",timelines);
             layout.Controls.Add(names,0,1);
             var grid=UI.Grid();grid.Name="RenderConfirmationGrid";UI.Column(grid,"preset","渲染预设",240);UI.Column(grid,"directory","渲染目录",540);
             foreach(var config in configs)grid.Rows.Add(Data.Text(config,"preset"),Data.Text(config,"target"));layout.Controls.Add(grid,0,2);
@@ -32,7 +32,7 @@ namespace Xiaolu.Desktop {
             var confirm=UI.Button("确认添加",(s,e)=>{dialog.DialogResult=DialogResult.OK;dialog.Close();},180,true);confirm.Name="RenderConfirm";
             var cancel=UI.Button("返回修改",(s,e)=>{dialog.DialogResult=DialogResult.Cancel;dialog.Close();},130);cancel.Name="RenderCancel";
             dialog.AcceptButton=confirm;dialog.CancelButton=cancel;
-            dialog.Shown+=(s,e)=>{names.SelectionLength=0;start.Focus();};
+            dialog.Shown+=(s,e)=>{names.Editor.SelectionLength=0;start.Focus();};
             layout.Controls.Add(UI.Row(confirm,cancel),0,5);StyleDialog(dialog);return dialog;
         }
     }

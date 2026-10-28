@@ -221,16 +221,23 @@ local function snapshot()
     for _,entry in ipairs(M.media_folders(p)) do state.folders[#state.folders+1]={id=entry.folderId or '',path=entry.path} end
     state.presets=M.render_presets(p);return state
 end
+local overlay=assert(loadstring(XIAOLU_READ(dir..'\\video_overlay.lua'),'@video_overlay.lua'))()(M,guard,chosen,progress)
 local function execute(req)
     local a=req.args or {};local action=req.action
     if action=='tick' then return tick() end
     if action=='snapshot' then return snapshot() end
     if action=='exit' then for _,s in pairs(sessions) do s.desired=false;pause(s,'已停止') end;return {message='已退出'} end
+    if action=='video_overlay_cancel' then return overlay.cancel(req) end
     local p=guard(req.projectId)
+    if action=='video_overlay_preview' then return overlay.preview(req) end
+    if action=='video_overlay_apply' then return overlay.apply(req) end
     if action=='import_media' then
         assert(type(a.path)=='string' and a.path~='' and not a.path:find('%z'),'请选择一个素材文件')
         local pool=assert(p:GetMediaPool(),'无法读取素材库')
-        local folder=assert(pool:GetCurrentFolder(),'无法读取素材库当前文件夹')
+        local previousFolder=pool:GetCurrentFolder()
+        assert(a.category==nil or a.category=='' or a.category=='music' or a.category=='sfx','未知素材导入类型')
+        if a.category and a.category~='' then assert(type(a.targetId)=='string' and a.targetId~='','请先选择音乐或音效目录') end
+        local folder=a.targetId and a.targetId~='' and folder_by_id(p,a.targetId).folder or assert(previousFolder,'无法读取素材库当前文件夹')
         local key=M.sync_key(a.path)
         for _,clip in pairs(folder:GetClipList() or {}) do
             local ok,path=pcall(function() return clip:GetClipProperty('File Path') end)
@@ -240,8 +247,17 @@ local function execute(req)
         end
         guard(req.projectId)
         M.sync_trace('single_import_request',{path=a.path,target=folder:GetName()})
-        local clips=pool:ImportMedia({a.path})
-        assert(type(clips)=='table' and next(clips),'格式不支持、文件不可访问或导入失败')
+        local ok,result=pcall(function()
+            if folder~=previousFolder then assert(pool:SetCurrentFolder(folder),'无法选择目标目录') end
+            guard(req.projectId)
+            local clips=pool:ImportMedia({a.path})
+            assert(type(clips)=='table' and next(clips),'格式不支持、文件不可访问或导入失败')
+            local matched=false
+            for _,clip in pairs(folder:GetClipList() or {}) do local read,path=pcall(function() return clip:GetClipProperty('File Path') end);if read and type(path)=='string' and path~='' and M.sync_key(path)==key then matched=true end end
+            assert(matched,'导入结果未在目标目录中确认，请检查素材库后再重试')
+        end)
+        local current=project();if previousFolder and current and current:GetUniqueId()==req.projectId and folder~=previousFolder then pcall(function() pool:SetCurrentFolder(previousFolder) end) end
+        if not ok then error(result,0) end
         return {message='已添加：'..p:GetName()..' / '..folder:GetName()}
     end
     if action=='sync_stop' then local s=sessions[req.projectId];if s then s.desired=false;pause(s,'已停止') end;return tick() end
@@ -302,9 +318,12 @@ local function execute(req)
         end
         assert(ok,err);return {message='已复制 '..#plan..' 条时间线，原时间线保留'}
     elseif action=='track_state' then
-        local results={};for _,entry in ipairs(entries) do local status=M.track_state(entry.timeline,a.kind,M.track_indices(a.indices));results[#results+1]={id=entry.timelineId,message=status} end
+        return M.read_timeline_batch(p,function()
+        local results={};for _,entry in ipairs(entries) do guard(req.projectId);local status=M.track_state(entry.timeline,a.kind,M.track_indices(a.indices),p,function() guard(req.projectId) end);results[#results+1]={id=entry.timelineId,message=status} end
         return {message='轨道状态已刷新',results=results}
+        end,function() guard(req.projectId) end)
     elseif action=='track_set' or action=='track_add' then
+        return M.read_timeline_batch(p,function()
         local results={};for i,entry in ipairs(entries) do
             guard(req.projectId);local batch,totals,warning
             if action=='track_set' then batch,totals,warning=M.track_apply(p,{entry},a.kind,M.track_indices(a.indices),a.enabled)
@@ -312,6 +331,7 @@ local function execute(req)
             local message=batch[1].message..(warning and '；'..warning or '');results[#results+1]={id=entry.timelineId,message=message};progress(req,i,#entries,message,entry)
         end
         return {message='轨道处理完成',results=results}
+        end,function() guard(req.projectId) end)
     elseif action=='render' then
         M.render_validate(p,entries,a.configs);local results={};local total=#entries*#a.configs;local n=0
         for _,config in ipairs(a.configs) do for _,entry in ipairs(entries) do

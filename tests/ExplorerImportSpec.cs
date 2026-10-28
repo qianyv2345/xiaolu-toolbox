@@ -16,9 +16,13 @@ class ExplorerImportSpec {
    using(var key=Registry.CurrentUser.OpenSubKey(verb))Check((string)key.GetValue("MultiSelectModel")=="Single","Explorer single selection only");
   }finally{ExplorerImport.Unregister(verb);}
   using(var received=new AutoResetEvent(false)){
-   string actual=null;using(var receiver=new ExplorerImport(value=>{actual=value;received.Set();})){
+   string actual=null,category=null;using(var receiver=new ExplorerImport((value,kind)=>{actual=value;category=kind;received.Set();})){
     ExplorerImport.Forward(path);Check(received.WaitOne(3000)&&actual==path,"native named pipe sends exact filename and acknowledges");
     ExplorerImport.Forward(path);Check(received.WaitOne(3000)&&actual==path,"second invocation reaches existing instance");
+    ExplorerImport.Forward(path,"music");Check(received.WaitOne(3000)&&actual==path&&category=="music","categorized music request preserves exact path");
+    ExplorerImport.Forward(path,"sfx");Check(received.WaitOne(3000)&&actual==path&&category=="sfx","categorized sound effects request preserves exact path");
+    ExplorerImport.Forward(path);Check(received.WaitOne(3000)&&category=="","legacy current-folder request never inherits a category");
+    bool invalid=false;try{ExplorerImport.Forward(path,"unknown");}catch(ArgumentException){invalid=true;}Check(invalid,"unknown import categories reject before sending");
    }
   }
   Console.WriteLine("PASS Explorer import checks; no Resolve project accessed");return 0;

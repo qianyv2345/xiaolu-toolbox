@@ -10,7 +10,7 @@ namespace Xiaolu.Desktop {
         TextBox heliosRoot;Label heliosState;DataGridView heliosGrid;
         void BuildHelios(){
             var layout=UI.Stack(Page("Helios"),56,50,48,48,0,52);
-            layout.Controls.Add(new Label{Text="Helios · 下载与同步",Dock=DockStyle.Fill,Font=new Font(Font.FontFamily,18,FontStyle.Bold)},0,0);
+            layout.Controls.Add(new Label{Text="Helios · 下载与顺场表",Dock=DockStyle.Fill,Font=new Font(Font.FontFamily,18,FontStyle.Bold)},0,0);
             heliosDownloads=new HeliosDownloads(Settings.Folder);
             heliosRoot=UI.Text(560);heliosRoot.ReadOnly=true;heliosRoot.Text=heliosDownloads.Root;
             layout.Controls.Add(UI.Row(UI.Label("保存目录",90),heliosRoot,UI.Button("选择目录",(s,e)=>{
@@ -25,7 +25,7 @@ namespace Xiaolu.Desktop {
                 string projectFolder=heliosDownloads.Root;
                 SetSyncSources(syncSources.Concat(new[]{projectFolder}).Distinct(StringComparer.OrdinalIgnoreCase).ToArray());
                 Navigate("达芬奇");SelectResolveView("文件夹同步");SetStatus("已添加当前 Helios 项目目录；选择媒体池父文件夹并开始自动同步，后续成片会自动导入。");
-            },170),UI.Button("打开下载目录",(s,e)=>{if(Directory.Exists(heliosRoot.Text))OpenFolder(heliosRoot.Text);},150)),0,3);
+            },170),UI.Button("打开下载目录",(s,e)=>{if(Directory.Exists(heliosRoot.Text))OpenFolder(heliosRoot.Text);},150),UI.Button("顺场表管理",(s,e)=>ShowHeliosReferences(),140)),0,3);
             heliosGrid=UI.Grid();UI.Column(heliosGrid,"episode","集数",55);UI.Column(heliosGrid,"clip","分镜 ID",90);UI.Column(heliosGrid,"name","视频文件名",270);UI.Column(heliosGrid,"status","下载状态",100);UI.Column(heliosGrid,"error","说明",300);layout.Controls.Add(heliosGrid,0,4);
             heliosState=new Label{Dock=DockStyle.Fill,Padding=new Padding(0,10,0,0)};layout.Controls.Add(heliosState,0,5);
             heliosDownloads.Changed+=()=>Dispatch(RefreshHelios);
@@ -38,8 +38,8 @@ namespace Xiaolu.Desktop {
                 using(var dialog=new ThemedForm()){
                     dialog.Text="允许 Helios 插件连接？";dialog.Font=Font;dialog.Size=new Size(650,310);dialog.StartPosition=FormStartPosition.CenterParent;dialog.FormBorderStyle=FormBorderStyle.FixedDialog;dialog.MaximizeBox=false;dialog.MinimizeBox=false;
                     var layout=UI.Stack(dialog,48,92,52);
-                    layout.Controls.Add(new Label{Text="连接后自动下载当前项目的视频",Dock=DockStyle.Fill,Font=new Font(Font.FontFamily,13,FontStyle.Bold)},0,0);
-                    layout.Controls.Add(new Label{Dock=DockStyle.Fill,Text="保存目录："+heliosDownloads.Root+"\n项目："+pair.Project+"\n仅连接此浏览器扩展；允许后自动启用下载接收。",AutoEllipsis=true},0,1);
+                    layout.Controls.Add(new Label{Text=pair.ReferenceOnly?"允许插件读取和备份本机顺场表":"连接后自动下载当前项目的视频",Dock=DockStyle.Fill,Font=new Font(Font.FontFamily,13,FontStyle.Bold)},0,0);
+                    layout.Controls.Add(new Label{Dock=DockStyle.Fill,Text=pair.ReferenceOnly?"项目："+pair.Project+"\n允许此浏览器扩展按网页项目读取和备份本机顺场表、匹配选择。\n此次连接只启用顺场表备份。":"保存目录："+heliosDownloads.Root+"\n项目："+pair.Project+"\n仅连接此浏览器扩展；允许后自动启用下载接收。",AutoEllipsis=true},0,1);
                     var allow=UI.Button("允许连接",(s,e)=>{dialog.DialogResult=DialogResult.OK;dialog.Close();},130,true);
                     var deny=UI.Button("拒绝",(s,e)=>{dialog.DialogResult=DialogResult.Cancel;dialog.Close();},100);
                     layout.Controls.Add(UI.Row(allow,deny),0,2);dialog.AcceptButton=allow;dialog.CancelButton=deny;

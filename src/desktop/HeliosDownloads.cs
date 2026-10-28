@@ -23,22 +23,24 @@ namespace Xiaolu.Desktop {
         readonly Dictionary<string,object[]> numberingNotes=new Dictionary<string,object[]>();
         TcpListener listener;bool working,disposed;HttpWebRequest activeRequest;
         internal event Action Changed;
+        internal readonly HeliosReferenceStore References;
         internal sealed class PairRequest {
             internal string Challenge,Origin,Project,State="pending",Error="";
             internal DateTime Expires;
+            internal bool ReferenceOnly;
         }
         readonly Dictionary<string,PairRequest> pairs=new Dictionary<string,PairRequest>();
         internal event Action<PairRequest> PairRequested;
-        internal object BeginPair(string origin,string project,string challenge){
+        internal object BeginPair(string origin,string project,string challenge,bool referenceOnly=false){
             Guid id;if(!Guid.TryParse(project,out id)||!System.Text.RegularExpressions.Regex.IsMatch(challenge??"",@"^[a-f0-9]{64}$"))throw new InvalidOperationException("连接请求无效。");
             PairRequest pair;
             lock(gate){
                 foreach(string key in pairs.Where(p=>p.Value.Expires<=DateTime.UtcNow).Select(p=>p.Key).ToArray())pairs.Remove(key);
-                if(pairs.TryGetValue(challenge,out pair)){if(pair.Origin!=origin||pair.Project!=project)throw new InvalidOperationException("请求来源不一致。");return Data.Map("ok",true,"state",pair.State);}
-                if(!Directory.Exists(Root))throw new InvalidOperationException("请先在工具箱 Helios 页面选择保存目录。");
-                if(Project!=""&&Project!=project)throw new InvalidOperationException("请先在工具箱解除原项目绑定，再连接新项目。");
+                if(pairs.TryGetValue(challenge,out pair)){if(pair.Origin!=origin||pair.Project!=project||pair.ReferenceOnly!=referenceOnly)throw new InvalidOperationException("请求来源不一致。");return Data.Map("ok",true,"state",pair.State);}
+                if(!referenceOnly&&!Directory.Exists(Root))throw new InvalidOperationException("请先在工具箱 Helios 页面选择保存目录。");
+                if(!referenceOnly&&Project!=""&&Project!=project)throw new InvalidOperationException("请先在工具箱解除原项目绑定，再连接新项目。");
                 if(pairs.Values.Any(p=>p.State=="pending"))throw new InvalidOperationException("工具箱已有待确认连接，请先处理该窗口。");
-                pair=new PairRequest{Challenge=challenge,Origin=origin,Project=project,Expires=DateTime.UtcNow.AddMinutes(2)};pairs[challenge]=pair;
+                pair=new PairRequest{Challenge=challenge,Origin=origin,Project=project,ReferenceOnly=referenceOnly,Expires=DateTime.UtcNow.AddMinutes(2)};pairs[challenge]=pair;
             }
             var handler=PairRequested;if(handler==null){CompletePair(pair,false);throw new InvalidOperationException("工具箱确认窗口尚未准备，请重试。");}
             handler(pair);return Data.Map("ok",true,"state","pending");
@@ -48,7 +50,7 @@ namespace Xiaolu.Desktop {
                 if(!pairs.ContainsKey(pair.Challenge)||pair.State!="pending")return;
                 if(pair.Expires<=DateTime.UtcNow){pair.State="expired";return;}
                 if(!allow){pair.State="denied";return;}
-                try{Bind(pair.Project);Configure(Root,true);settings["extensionOrigin"]=pair.Origin;SaveSettings();pair.State="approved";}
+                try{if(!pair.ReferenceOnly){Bind(pair.Project);Configure(Root,true);}settings["extensionOrigin"]=pair.Origin;SaveSettings();pair.State="approved";}
                 catch(Exception e){pair.State="denied";pair.Error=e.Message;throw;}
             }Notify();
         }
@@ -56,7 +58,7 @@ namespace Xiaolu.Desktop {
             lock(gate){
                 PairRequest pair;if(!pairs.TryGetValue(challenge??"",out pair)||pair.Origin!=origin)throw new InvalidOperationException("连接请求不存在，请重新连接。");
                 if(pair.Expires<=DateTime.UtcNow){pairs.Remove(challenge);throw new InvalidOperationException("确认已超时，请重新连接。");}
-                return Data.Map("ok",true,"state",pair.State,"error",pair.Error,"token",pair.State=="approved"?Token:"","project",pair.Project);
+                return Data.Map("ok",true,"state",pair.State,"error",pair.Error,"token",pair.State=="approved"?Token:"","project",pair.Project,"referenceOnly",pair.ReferenceOnly);
             }
         }
         internal string Root {get{lock(gate)return Data.Text(settings,"root");}}
@@ -65,6 +67,7 @@ namespace Xiaolu.Desktop {
         internal bool Enabled {get{lock(gate)return Data.Bool(settings,"enabled");}}
         internal string ListenerError="";
         internal HeliosDownloads(string folder,Action<string,string> testTransfer=null){
+            References=new HeliosReferenceStore(folder);
             settingsPath=Path.Combine(folder,"Helios下载设置.json");statePath=Path.Combine(folder,"Helios下载记录.json");transfer=testTransfer??Download;
             settings=Load(settingsPath);state=Load(statePath);
             if(Data.Text(settings,"token")==""){byte[] bytes=new byte[32];using(var rng=RandomNumberGenerator.Create())rng.GetBytes(bytes);settings["token"]=Convert.ToBase64String(bytes);SaveSettings();}
@@ -218,14 +221,18 @@ namespace Xiaolu.Desktop {
                     bool extension=System.Text.RegularExpressions.Regex.IsMatch(origin,@"^chrome-extension://[a-p]{32}$");
                     if(!extension){Reply(stream,403,"",Data.Map("ok",false,"error","仅接受浏览器扩展连接"));return;}
                     if(first[0]=="OPTIONS"){Reply(stream,200,origin,Data.Map("ok",true));return;}
-                    int length=0;if(headers.ContainsKey("Content-Length")&&!Int32.TryParse(headers["Content-Length"],out length)||length<0||length>2*1024*1024||headers.ContainsKey("Transfer-Encoding")){Reply(stream,400,origin,Data.Map("ok",false,"error","请求大小无效"));return;}
+                    int length=0;if(headers.ContainsKey("Content-Length")&&!Int32.TryParse(headers["Content-Length"],out length)||length<0||length>(first[1]=="/reference/save"?24:2)*1024*1024||headers.ContainsKey("Transfer-Encoding")){Reply(stream,400,origin,Data.Map("ok",false,"error","请求大小无效"));return;}
                     byte[] body=new byte[length];for(int offset=0;offset<length;){int count=stream.Read(body,offset,length-offset);if(count==0)throw new IOException();offset+=count;}
                     object result;
                     try{var data=length==0?Data.Map():Data.Parse(Encoding.UTF8.GetString(body));
-                        if(first[0]=="POST"&&first[1]=="/pair/start")result=BeginPair(origin,Data.Text(data,"project"),Data.Text(data,"challenge"));
+                        if(first[0]=="POST"&&first[1]=="/reference/pair/start")result=BeginPair(origin,Data.Text(data,"project"),Data.Text(data,"challenge"),true);
+                        else if(first[0]=="POST"&&first[1]=="/pair/start")result=BeginPair(origin,Data.Text(data,"project"),Data.Text(data,"challenge"));
                         else if(first[0]=="POST"&&first[1]=="/pair/poll")result=PollPair(origin,Data.Text(data,"challenge"));
                         else if(!headers.ContainsKey("X-Xiaolu-Token")||headers["X-Xiaolu-Token"]!=Token||(Data.Text(settings,"extensionOrigin")!=""&&Data.Text(settings,"extensionOrigin")!=origin)){Reply(stream,403,origin,Data.Map("ok",false,"error","请在插件点击连接，并在工具箱允许连接。"));return;}
                         else if(first[0]=="GET"&&first[1]=="/status")result=Status();
+                        else if(first[0]=="POST"&&first[1]=="/reference/load")result=References.Load(Data.Text(data,"project"));
+                        else if(first[0]=="POST"&&first[1]=="/reference/chunk")result=References.Chunk(data);
+                        else if(first[0]=="POST"&&first[1]=="/reference/save"){result=References.Save(data);Notify();}
                         else if(first[0]=="POST"&&first[1]=="/bind")result=Bind(Data.Text(data,"project"));
                         else if(first[0]=="POST"&&first[1]=="/scan")result=Scan(data);
                         else throw new InvalidOperationException("接口不存在");

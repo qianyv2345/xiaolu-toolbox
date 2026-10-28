@@ -33,6 +33,14 @@ int wmain(int argc,wchar_t** argv){
  Check(FAILED(command->Invoke(multiple,nullptr)),"multiple selection cannot invoke");
  Check(SUCCEEDED(command->Invoke(audio,nullptr)),"invoke isolated receiver, no Resolve access");
  audio->Release();text->Release();folder->Release();multiple->Release();command->Release();factory->Release();Check(unload()==S_OK,"COM object references released");
- FreeLibrary(dll);CoUninitialize();printf("PASS %d native shell checks\n",checks);return 0;
+ for(int kind=1;kind<=2;kind++){
+  CLSID categoryId=id;categoryId.Data1+=kind;IClassFactory* categorizedFactory=nullptr;IExplorerCommand* categorized=nullptr;
+  Check(SUCCEEDED(get(categoryId,IID_PPV_ARGS(&categorizedFactory))),"categorized native class factory");
+  Check(SUCCEEDED(categorizedFactory->CreateInstance(nullptr,IID_PPV_ARGS(&categorized))),"categorized command interface");
+  PWSTR categoryTitle=nullptr;categorized->GetTitle(nullptr,&categoryTitle);Check(!wcscmp(categoryTitle,kind==1?L"添加到达芬奇音乐":L"添加到达芬奇音效"),"categorized menu title");CoTaskMemFree(categoryTitle);
+  auto categoryAudio=Items(argv[2]);categorized->GetState(categoryAudio,FALSE,&state);Check(state==ECS_ENABLED,"categorized single audio enabled");
+  Check(SUCCEEDED(categorized->Invoke(categoryAudio,nullptr)),"invoke categorized isolated receiver");categoryAudio->Release();categorized->Release();categorizedFactory->Release();
+ }
+ Check(unload()==S_OK,"categorized references released");FreeLibrary(dll);CoUninitialize();printf("PASS %d native shell checks\n",checks);return 0;
 }
 

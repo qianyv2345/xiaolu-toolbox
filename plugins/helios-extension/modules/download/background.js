@@ -17,6 +17,7 @@ function monitorPair(){
         if(Date.now()>pendingPair.expires)throw Error('连接确认超时，请重新点击连接工具箱');
         const result=await desktop('/pair/poll',{challenge:pendingPair.challenge},true);
         if(result.state==='approved'){
+          if(result.referenceOnly){await chrome.storage.local.set({token:result.token,pendingPair:null,last:'顺场表备份已连接工具箱',lastError:''});return;}
           const prior=await chrome.storage.local.get('project');
           await chrome.storage.local.set({token:result.token,project:result.project,enabled:true,pendingPair:null,...prior.project!==result.project?{watched:{}}:{},last:'已连接工具箱，自动下载接收已启用',lastError:''});return;
         }
@@ -31,6 +32,12 @@ async function handle(message,sender){
   if(sender.id!==chrome.runtime.id)throw Error('来源无效');
   if(sender.tab){
     const project=projectOf(sender.tab.url);if(!project)throw Error('请打开项目工作台');
+    if(message.type==='reference-load'||message.type==='reference-chunk'||message.type==='reference-save'){
+      if(message.payload?.project&&message.payload.project!==project)throw Error('顺场表项目与当前网页不一致');
+      const routes={'reference-load':'/reference/load','reference-chunk':'/reference/chunk','reference-save':'/reference/save'};
+      const payload=message.payload||{};
+      return desktop(routes[message.type],{project,...message.type==='reference-chunk'?{revision:payload.revision,offset:payload.offset}:message.type==='reference-save'?{version:payload.version,state:payload.state,name:String(payload.name||'').slice(0,200)}:{}});
+    }
     const config=await chrome.storage.local.get(['enabled','project','watched']);
     if(message.type==='config')return {ok:true,enabled:!!config.enabled&&config.project===project,project:config.project,watched:config.watched||{}};
     if(message.type==='error'){await chrome.storage.local.set({lastError:String(message.error||'网页监测失败').slice(0,300)});return {ok:true};}
@@ -46,7 +53,7 @@ async function handle(message,sender){
       const watched={...config.watched,[source.chapter]:source.episode};
       await chrome.storage.local.set({watched,last:`第${source.episode}集：新增下载 ${result.accepted} 个，编号问题跳过 ${result.skipped||0} 个`,lastScan:Date.now(),lastError:''});return result;
     }
-    if(!['status','connect','toggle','existing','open-panel'].includes(message.type))throw Error('不支持的页面消息');
+    if(!['status','connect','reference-connect','toggle','existing','open-panel'].includes(message.type))throw Error('不支持的页面消息');
   }
   if(sender.id!==chrome.runtime.id)throw Error('来源无效');
   if(message.type==='status'){
@@ -56,12 +63,12 @@ async function handle(message,sender){
     const tab=sender.tab||(await chrome.tabs.query({active:true,currentWindow:true}))[0];
     return {ok:true,...config,activeProject:projectOf(tab?.url)||'',desktop:status};
   }
-  if(message.type==='connect'){
+  if(message.type==='connect'||message.type==='reference-connect'){
     const tab=sender.tab||(await chrome.tabs.query({active:true,currentWindow:true}))[0];const project=projectOf(tab?.url);if(!project)throw Error('请先打开 Helios 项目网页');
     const previous=await chrome.storage.local.get('pendingPair');
     if(previous.pendingPair&&previous.pendingPair.expires>Date.now()){monitorPair();return {ok:true,pending:true};}
     const challenge=Array.from(crypto.getRandomValues(new Uint8Array(32)),b=>b.toString(16).padStart(2,'0')).join('');
-    await desktop('/pair/start',{project,challenge},true);
+    await desktop(message.type==='reference-connect'?'/reference/pair/start':'/pair/start',{project,challenge},true);
     await chrome.storage.local.set({pendingPair:{challenge,project,expires:Date.now()+120000},last:'请在工具箱弹出的窗口点击“允许连接”',lastError:''});
     monitorPair();return {ok:true,pending:true};
   }

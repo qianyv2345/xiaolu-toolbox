@@ -37,6 +37,12 @@ const {once}=require('node:events');
     assert.equal((await call({type:'scan',payload:snapshot},{...sender,tab:{url:'https://example.com'}})).ok,false);
     await call({type:'toggle',enabled:false});assert.equal((await call({type:'scan',payload:snapshot},sender)).ok,false);
     assert.equal((await call({type:'existing'})).ok,false);await call({type:'toggle',enabled:true});await call({type:'existing'});assert.equal(events.length,1);
+    const loaded=await call({type:'reference-load',payload:{project}},sender);assert(loaded.ok);assert.equal(loaded.record.project,project);
+    const saved=await call({type:'reference-save',payload:{project,version:loaded.record.version,state:{table:{file:'表.csv',boundProject:project,data:{rules:[{name:'杯子'}]}}}}},sender);assert(saved.ok);assert(saved.record.version);
+    const restored=await call({type:'reference-load',payload:{project}},sender);assert.equal(restored.record.state.table.file,'表.csv');
+    const stale=await call({type:'reference-save',payload:{project,version:'',state:{names:{bad:true}}}},sender);assert(stale.conflict);
+    assert.equal((await call({type:'reference-load',payload:{project:'d0a24d83-1de0-49da-8745-327693e6a61f'}},sender)).ok,false);
+    assert.equal((await call({type:'reference-load',payload:{project}},{id:'b'.repeat(32),tab:sender.tab})).ok,false);
     assert.equal(store.token,token);assert(!JSON.stringify(store).includes('secret=not-persisted'));
     console.log('PASS actual loopback HTTP + extension worker: pairing, origin/token rejection, preflight, baseline, backfill, numeric folder, completed dedup, wrong-site/pause rejection, rescan signal, no signed URL persistence');
   }finally{process.stdin.end('\n');await once(process,'exit');}

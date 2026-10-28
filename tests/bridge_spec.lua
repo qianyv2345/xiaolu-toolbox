@@ -19,7 +19,7 @@ local function makeProject(name,id)
     end
     p.GetUniqueId=function() return p.id end;p.GetName=function() return p.name end;p.GetMediaPool=function() return pool end
     p.GetTimelineCount=function() return #p.timelines end;p.GetTimelineByIndex=function(_,i) return p.timelines[i] end
-    p.GetCurrentTimeline=function() return p.current end;p.SetCurrentTimeline=function(_,t) assert(active==p);p.current=t;return true end
+    p.switchLog={};p.GetCurrentTimeline=function() return p.current end;p.SetCurrentTimeline=function(_,t) assert(active==p);p.switchLog[#p.switchLog+1]=t;p.current=t;return true end
     p.IsRenderingInProgress=function() return false end;p.GetRenderPresetList=function() return {'成片','无字幕'} end
     p.LoadRenderPreset=function() assert(active==p);return true end;p.SetRenderSettings=function(_,settings) assert(active==p);assert(settings.CustomName and not settings.CustomName:find('Master',1,true));return true end
     p.addCalls=0;p.startCalls=0
@@ -31,7 +31,7 @@ local function makeProject(name,id)
         local media={id=uid(),GetUniqueId=function(self) return self.id end};(target or p.root).clips[#(target or p.root).clips+1]=media
         t.GetMediaPoolItem=function() return media end;t.GetName=function() return t.name end;t.GetUniqueId=function() return t.id end
         t.SetName=function(_,name) assert(active==p);t.name=name;return true end;t.GetTrackCount=function(_,kind) return t.counts[kind] end
-        t.GetIsTrackEnabled=function(_,kind,index) return t.states[kind..index]~=false end;t.SetTrackEnable=function(_,kind,index,on) assert(active==p and p.current==t);t.states[kind..index]=on;return true end
+        t.GetIsTrackEnabled=function(_,kind,index) return p.current==t and t.states[kind..index]~=false end;t.SetTrackEnable=function(_,kind,index,on) assert(active==p and p.current==t);t.states[kind..index]=on;return true end
         t.AddTrack=function(_,kind,options) assert(active==p and p.current==t);t.counts[kind]=t.counts[kind]+1;return true end
         t.DuplicateTimeline=function(_,name) assert(active==p);return p.timeline(name,pool.current) end
         t.GetSetting=function() return '25' end;t.GetStartFrame=function() return 0 end;t.GetItemListInTrack=function() return {{GetName=function() return '原文对白' end,GetStart=function() return 0 end,GetEnd=function() return 50 end}} end
@@ -80,6 +80,12 @@ end)
 request('snapshot',{},function(r) check(r.ok and imports==0 and #a.jobs==0 and t1.name=='0000','reconnection reads never mutate project') end)
 request('rename',{ids=ids,oldNames={'0000','10'},newNames={'293','294'},options={mode=3,sort=3,start=293,digits=0,prefix='',suffix=''}},function(r) check(r.ok and t1.name=='293' and t2.name=='294','rename') end)
 request('copy',{ids={ids[1]},targetId='unique:'..a.root.id,options={count=2,start=300,digits=0,prefix='',suffix=''}},function(r) check(r.ok and #a.timelines==4 and t1.name=='293','duplicate keeps original') end)
+request('snapshot',{},function(r) a.switchLog={} end)
+for _,kind in ipairs({'video','audio','subtitle'}) do local trackKind=kind;request('track_state',{ids=ids,kind=trackKind,indices='1'},function(r)
+    check(r.ok and #r.data.results==2 and r.data.results[1].message:find('开启',1,true) and r.data.results[2].message:find('开启',1,true),'batch track state reads active context for '..trackKind)
+    check(a.current==t1,'track state query restores original timeline for '..trackKind)
+    check(#a.switchLog==2 and a.switchLog[1]==t2 and a.switchLog[2]==t1,'track state restores once at batch end for '..trackKind);a.switchLog={}
+end) end
 request('track_set',{ids=ids,kind='video',indices='1-2',enabled=false},function(r) check(r.ok and t1.states.video1==false and t2.states.video2==false,'track toggle') end)
 request('track_add',{ids=ids,kind='video',count=2,audioType='stereo',placement=1,anchor=1},function(r) check(r.ok and t1.counts.video==4 and t2.counts.video==4,'track insertion') end)
 request('render',{ids=ids,configs={{preset='成片',target=root},{preset='无字幕',target=root}}},function(r) check(r.ok and #a.jobs==4 and r.data.failed==0 and a.startCalls==0,'render configs do not start without explicit option') end)
@@ -217,6 +223,19 @@ request('import_media',{path=singlePath},function(r) check(not r.ok and imports=
 local realImport
 request('snapshot',{},function(r) realImport=a:GetMediaPool().ImportMedia;a:GetMediaPool().ImportMedia=function() return {} end end)
 request('import_media',{path='D:\\unsupported.xyz'},function(r) check(not r.ok,'unsupported import reports failure');a:GetMediaPool().ImportMedia=realImport end)
+local musicTarget=folder('音乐');local sfxTarget=folder('音效');a.root.children[#a.root.children+1]=musicTarget;a.root.children[#a.root.children+1]=sfxTarget
+local categorizedImports
+request('snapshot',{},function(r) categorizedImports=imports end)
+request('import_media',{path=singlePath,targetId='unique:'..musicTarget.id,category='music'},function(r)
+    check(r.ok and #musicTarget.clips==1 and imports==categorizedImports+1,'music imports into explicit target')
+    check(a:GetMediaPool():GetCurrentFolder()==a.root,'categorized import restores original bin')
+end)
+request('import_media',{path=singlePath:lower(),targetId='unique:'..musicTarget.id,category='music'},function(r) check(r.ok and imports==categorizedImports+1,'categorized duplicate does not import twice') end)
+request('import_media',{path=singlePath,targetId='unique:'..sfxTarget.id,category='sfx'},function(r) check(r.ok and #sfxTarget.clips==1 and imports==categorizedImports+2,'sound effects use independent target') end)
+request('import_media',{path=singlePath,category='music'},function(r) check(not r.ok and imports==categorizedImports+2,'categorized import never falls back to current folder') end)
+request('import_media',{path=singlePath,targetId='missing',category='sfx'},function(r) check(not r.ok and imports==categorizedImports+2,'missing target rejects without import') end)
+request('import_media',{path=singlePath,targetId='unique:'..musicTarget.id,category='unknown'},function(r) check(not r.ok and imports==categorizedImports+2,'unknown import category rejects') end)
+request('video_overlay_cancel',{token='missing-token'},function(r) check(r.ok and r.data.completed==0,'cancel expired preview is a data-only operation across project switches') end,'previous-project')
 request('exit',{},function(r) check(r.ok,'graceful exit') end)
 local index=0;local oldLines=io.lines
 io.lines=function()

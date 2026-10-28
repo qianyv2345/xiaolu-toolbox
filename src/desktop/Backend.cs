@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.IO;
 using System.Text;
 using System.Linq;
@@ -57,7 +57,7 @@ namespace Xiaolu.Desktop {
         internal ResolveBackend(Settings preferences){settings=preferences;recovery=new SyncRecovery(Send,()=>generation,WriteLog);}
         internal static void Extract(){
             Directory.CreateDirectory(Payload);Directory.CreateDirectory(Logs);
-            foreach(string name in new[]{"bootstrap.lua","bridge.lua","core.lua","json.lua","BatchMediaCopy.ps1","toolbox-icon.ico"}){
+            foreach(string name in new[]{"bootstrap.lua","bridge.lua","core.lua","json.lua","video_overlay.lua","BatchMediaCopy.ps1","toolbox-icon.ico"}){
                 using(var input=Assembly.GetExecutingAssembly().GetManifestResourceStream("Payload."+name)){
                     if(input==null)throw new IOException("缺少程序组件："+name);
                     byte[] bytes;using(var ms=new MemoryStream()){input.CopyTo(ms);bytes=ms.ToArray();}
@@ -97,6 +97,7 @@ namespace Xiaolu.Desktop {
                 if(Disconnected!=null)Disconnected("达芬奇连接已断开");
             };
             info.EnvironmentVariables["XIAOLU_SESSION_ID"]=logStem;
+            info.EnvironmentVariables["XIAOLU_APP_EXE_UTF8"]=BitConverter.ToString(Encoding.UTF8.GetBytes(Application.ExecutablePath)).Replace("-","");
             info.EnvironmentVariables["XIAOLU_APP_VERSION"]=typeof(ResolveBackend).Assembly.GetName().Version.ToString();
             WriteLog("APP "+Data.Serialize(Data.Map("exe",Application.ExecutablePath,"mode",Environment.GetCommandLineArgs().Length>1?Environment.GetCommandLineArgs()[1]:"desktop","version",typeof(ResolveBackend).Assembly.GetName().Version.ToString(),"pid",Process.GetCurrentProcess().Id,"payload",Payload,"runtime",runtime,"build",typeof(ResolveBackend).Assembly.ManifestModule.ModuleVersionId.ToString())));
             child.Start();generation++;WriteLog("WORKER started pid="+child.Id+" generation="+generation);input=new StreamWriter(child.StandardInput.BaseStream,new UTF8Encoding(false)){AutoFlush=true};child.BeginOutputReadLine();child.BeginErrorReadLine();

@@ -1,4 +1,4 @@
--- Windows / DaVinci Resolve Studio. Run from Workspace > Scripts > Utility.
+﻿-- Windows / DaVinci Resolve Studio. Run from Workspace > Scripts > Utility.
 -- Shared Resolve operations; mutations are invoked by explicit bridge commands.
 local M = {}
 local ffi = require('ffi')
@@ -362,7 +362,9 @@ function M.start_worker(plans,options,job)
     local helper=join(scriptdir,'BatchMediaCopy.ps1')
     assert(M.exists(helper),'缺少 BatchMediaCopy.ps1，请完整安装新版')
     local manifest=join(job,'任务.json')
-    local data={schema=3,output=options.media and options.mediaDir or '',copyMedia=options.media,timelines=plans}
+    local encoded=os.getenv('XIAOLU_APP_EXE_UTF8') or ''
+    local notifyExecutable=encoded~='' and not encoded:find('[^%x]') and #encoded%2==0 and encoded:gsub('%x%x',function(byte) return string.char(tonumber(byte,16)) end) or nil
+    local data={schema=3,notifyExecutable=notifyExecutable,output=options.media and options.mediaDir or '',copyMedia=options.media,timelines=plans}
     assert(M.write_new(manifest,M.json(data)))
     assert(M.write_new(join(job,'进度.txt'),'时间线和字幕处理完毕，正在启动素材复制及结果汇总…'))
     local args='-NoProfile -ExecutionPolicy Bypass -File "'..helper..'" -Manifest "'..manifest..'"'
@@ -634,7 +636,41 @@ function M.track_indices(text)
     table.sort(indices); return indices
 end
 local trackPrefix={video='V',audio='A',subtitle='S'}
-function M.track_state(timeline,kind,indices)
+local timelineReadScopes={}
+function M.read_timeline_batch(project,read,check)
+    local key=assert(identity(project),'无法确认项目身份')
+    if timelineReadScopes[key] then if check then check() end;return read() end
+    if check then check() end
+    local original=assert(project:GetCurrentTimeline(),'请先在达芬奇中打开一条时间线')
+    local originalId=assert(identity(original),'无法确认原时间线身份')
+    timelineReadScopes[key]=true
+    local ok,result=pcall(read)
+    timelineReadScopes[key]=nil
+    local restored,err=pcall(function()
+        if check then check() end
+        if identity(project:GetCurrentTimeline())~=originalId then
+            assert(project:SetCurrentTimeline(original)==true,'无法恢复原时间线')
+            assert(identity(project:GetCurrentTimeline())==originalId,'原时间线选择未恢复')
+        end
+    end)
+    assert(restored,'原时间线选择未恢复，请检查当前项目并重试：'..tostring(err or ''))
+    if not ok then error(result,0) end
+    return result
+end
+function M.read_timeline_context(project,timeline,read,check)
+    return M.read_timeline_batch(project,function()
+        if check then check() end
+        local targetId=assert(identity(timeline),'无法确认目标时间线身份')
+        if identity(project:GetCurrentTimeline())~=targetId then assert(project:SetCurrentTimeline(timeline)==true,'无法激活目标时间线以读取轨道状态') end
+        assert(identity(project:GetCurrentTimeline())==targetId,'目标时间线尚未激活，请重试')
+        local result=read()
+        if check then check() end
+        assert(identity(project:GetCurrentTimeline())==targetId,'读取时当前时间线发生变化，请重试')
+        return result
+    end,check)
+end
+function M.track_state(timeline,kind,indices,project,check)
+    if project then return M.read_timeline_context(project,timeline,function() return M.track_state(timeline,kind,indices) end,check) end
     local count=assert(tonumber(timeline:GetTrackCount(kind)),'无法读取轨道数量')
     local states={}
     for _,index in ipairs(indices) do
@@ -688,7 +724,7 @@ function M.track_apply(project,entries,kind,indices,enabled)
         end
     end)
     local restoreWarning=nil
-    if originalTimeline then
+    if originalTimeline and not timelineReadScopes[identity(project)] then
         local restored=pcall(function()
             project:SetCurrentTimeline(originalTimeline)
             assert(identity(project:GetCurrentTimeline())==identity(originalTimeline))
@@ -756,7 +792,7 @@ function M.track_add(project,entries,kind,count,audioType,placement,anchor)
         end
     end)
     local restoreWarning=nil
-    if originalTimeline then
+    if originalTimeline and not timelineReadScopes[identity(project)] then
         local restored=pcall(function()
             project:SetCurrentTimeline(originalTimeline)
             assert(identity(project:GetCurrentTimeline())==identity(originalTimeline))

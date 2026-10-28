@@ -214,8 +214,23 @@ try {
     if (-not [IO.File]::Exists($finished)) { Save-Text $finished $summary }
 } catch { $summary += '；报告写入失败：' + $_.Exception.Message; $fatal=$_.Exception.Message }
 if ($fatal) { $summary += "`r`n原因：" + $fatal }
+$noticePath = Join-Path $jobDir ('导出结果窗口_' + $runToken + '.json')
+try {
+    $total = if ($plan -and $plan.timelines) { @($plan.timelines).Count } else { $reports.Count }
+    $complete = @($reports | Where-Object { $_.complete }).Count
+    Save-Text $noticePath (ConvertTo-Json -InputObject @{total=$total;complete=$complete;incomplete=($total-$complete);reportPath=$reportPath;error=$fatal;summary=$summary} -Depth 4)
+} catch { $noticePath = $null }
 if (-not $NoNotify) {
-    Add-Type -AssemblyName System.Windows.Forms
-    [void][Windows.Forms.MessageBox]::Show(($summary + "`r`n`r`n报告：" + $reportPath),'小鹿的妙妙工具箱')
+    $shown = $false
+    if ($noticePath -and $plan.notifyExecutable -and [IO.File]::Exists($plan.notifyExecutable) -and [IO.Path]::GetExtension($plan.notifyExecutable) -eq '.exe') {
+        try {
+            Start-Process -FilePath $plan.notifyExecutable -ArgumentList @('--export-result',('"' + $noticePath + '"')) -WindowStyle Hidden
+            $shown = $true
+        } catch { }
+    }
+    if (-not $shown) {
+        Add-Type -AssemblyName System.Windows.Forms
+        [void][Windows.Forms.MessageBox]::Show(($summary + "`r`n`r`n报告：" + $reportPath),'小鹿的妙妙工具箱')
+    }
 }
 if ($fatal -or $incomplete) { exit 1 }

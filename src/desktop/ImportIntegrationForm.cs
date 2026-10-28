@@ -17,8 +17,8 @@ namespace Xiaolu.Desktop {
         void UpdateImportKeyLabel(){if(importKeyLabel!=null)importKeyLabel.Text=ImportHotkey.Describe((Keys)Preferences.ImportShortcut)+(importHotkey!=null&&Preferences.ImportShortcut!=0&&!importHotkey.Registered?"（占用，未启用）":"");}
         void ImportSelectedFile(){
             if(editingImportKey||exiting)return;
-            try{string path=ImportHotkey.Selection();lock(explorerFiles)explorerFiles.Enqueue(path);SetStatus("已接收素材："+Path.GetFileName(path));}
-            catch(Exception error){SetStatus(error.Message);tray.ShowBalloonTip(4500,"添加到达芬奇",error.Message,ToolTipIcon.Warning);}
+            try{string path=ImportHotkey.Selection();QueueImport(path);SetStatus("已接收素材："+Path.GetFileName(path));}
+            catch(Exception error){SetStatus(error.Message);Notify("添加到达芬奇",error.Message);}
         }
         internal string ApplyImportShortcut(Keys keys){
             if(!ImportHotkey.Valid(keys))return "普通按键需要搭配 Ctrl 或 Alt；也可使用功能键。";

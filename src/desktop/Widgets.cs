@@ -27,6 +27,7 @@ namespace Xiaolu.Desktop {
             var card=root as RoundCardPanel;if(card!=null){card.Palette=this;card.Invalidate();}
             var badge=root as StatusBadge;if(badge!=null){badge.Palette=this;badge.Invalidate();}
             var frame=root as RoundedInputFrame;if(frame!=null){frame.Palette=this;frame.Invalidate();}
+            var textArea=root as RoundedTextArea;if(textArea!=null)textArea.ApplyPalette(this);
             var combo=root as ComboBox;if(combo!=null){combo.Tag=this;var rounded=combo as SoftComboBox;if(rounded!=null)rounded.Palette=this;combo.Invalidate();}
             var grid=root as DataGridView;if(grid!=null){grid.Tag=this;grid.CellBorderStyle=DataGridViewCellBorderStyle.None;grid.AdvancedCellBorderStyle.All=DataGridViewAdvancedCellBorderStyle.None;grid.AdvancedColumnHeadersBorderStyle.All=DataGridViewAdvancedCellBorderStyle.None;grid.BackgroundColor=Surface;grid.GridColor=Surface;grid.DefaultCellStyle.BackColor=Surface;grid.DefaultCellStyle.ForeColor=Text;grid.DefaultCellStyle.SelectionBackColor=Selection;grid.DefaultCellStyle.SelectionForeColor=Text;grid.AlternatingRowsDefaultCellStyle.BackColor=Background;grid.ColumnHeadersDefaultCellStyle.BackColor=Background;grid.ColumnHeadersDefaultCellStyle.ForeColor=Muted;grid.EnableHeadersVisualStyles=false;}
             foreach(Control child in root.Controls)Apply(child);
@@ -57,6 +58,9 @@ namespace Xiaolu.Desktop {
         protected override void OnMouseLeave(EventArgs e){base.OnMouseLeave(e);pressed=false;UpdateHover(false);}
         protected override void OnMouseDown(MouseEventArgs e){base.OnMouseDown(e);pressed=true;Invalidate();}
         protected override void OnMouseUp(MouseEventArgs e){base.OnMouseUp(e);pressed=false;Invalidate();}
+        protected override void OnGotFocus(EventArgs e){base.OnGotFocus(e);Invalidate();}
+        protected override void OnLostFocus(EventArgs e){base.OnLostFocus(e);Invalidate();}
+        protected override void OnChangeUICues(UICuesEventArgs e){base.OnChangeUICues(e);Invalidate();}
         protected override void Dispose(bool disposing){if(disposing){if(hoverTimer!=null)hoverTimer.Dispose();iconFont.Dispose();}base.Dispose(disposing);}
         protected override void OnVisibleChanged(EventArgs e){base.OnVisibleChanged(e);if(!Visible){if(hoverTimer!=null)hoverTimer.Stop();hoverRatio=targetHover=0;pressed=false;}}
         protected override void OnPaint(PaintEventArgs e){
@@ -103,7 +107,7 @@ namespace Xiaolu.Desktop {
                 }
             }
             TextRenderer.DrawText(e.Graphics,Text,Font,new Rectangle(textLeft,0,Math.Max(1,Width-(textLeft+4)),Height),fg,TextFormatFlags.VerticalCenter|TextFormatFlags.SingleLine|(Navigation?TextFormatFlags.Left:TextFormatFlags.HorizontalCenter));
-            if(Focused&&ShowFocusCues)ControlPaint.DrawFocusRectangle(e.Graphics,Rectangle.Inflate(ClientRectangle,-5,-5),fg,BackColor);
+            if(Focused&&ShowFocusCues)ModernUI.DrawKeyboardFocus(e.Graphics,ClientRectangle,Primary?Color.White:p.Accent,3);
         }
     }
     internal static class UI {

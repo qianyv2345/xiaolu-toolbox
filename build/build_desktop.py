@@ -1,4 +1,4 @@
-from pathlib import Path
+﻿from pathlib import Path
 import argparse,filecmp,hashlib,json,shutil,subprocess,zipfile
 parser=argparse.ArgumentParser()
 parser.add_argument('--recording',action='store_true',help='Build with the private portable OBS recording backend')
@@ -11,8 +11,8 @@ parser.add_argument('--jianying-runtime',type=Path,help='Use an existing prepare
 parser.set_defaults(recording=True,jianying=True)
 options=parser.parse_args()
 root=Path(__file__).resolve().parents[1];build=root/'work/independent-build';build.mkdir(parents=True,exist_ok=True)
-name='小鹿的妙妙工具箱_独立EXE_v6.4.12_整合版' if options.jianying else '小鹿的妙妙工具箱_独立EXE_v6.4.12_OBS试用版'
-if not options.recording:name='小鹿的妙妙工具箱_独立EXE_v6.4.12_剪映版' if options.jianying else '小鹿的妙妙工具箱_独立EXE_v6.4.12_精简检查版'
+name='小鹿的妙妙工具箱_独立EXE_v6.4.20_整合版' if options.jianying else '小鹿的妙妙工具箱_独立EXE_v6.4.20_OBS试用版'
+if not options.recording:name='小鹿的妙妙工具箱_独立EXE_v6.4.20_剪映版' if options.jianying else '小鹿的妙妙工具箱_独立EXE_v6.4.20_精简检查版'
 out=(options.output or root/'outputs/current'/name).resolve()
 runtime=(options.jianying_runtime or root/'outputs/jianying-runtime').resolve()
 if options.jianying:
@@ -44,7 +44,7 @@ if options.jianying:
 if options.recording:
  from prepare_obs_runtime import prepare
  obs_payload=prepare(root)
-assets={name:root/'src/connectors/resolve'/name for name in ['bootstrap.lua','bridge.lua','core.lua','json.lua']}
+assets={name:root/'src/connectors/resolve'/name for name in ['bootstrap.lua','bridge.lua','core.lua','json.lua','video_overlay.lua']}
 assets['toolbox-logo.png']=root/'assets/toolbox-logo.png'
 assets['BatchMediaCopy.ps1']=root/'src/connectors/resolve/BatchMediaCopy.ps1';assets['toolbox-icon.ico']=root/'assets/toolbox-desktop.ico'
 compiler=r'C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe'
@@ -63,9 +63,28 @@ if options.recording:
 subprocess.run(cmd,check=True)
 import runpy
 runpy.run_path(str(root/'build/build_helios_extension.py'))
-shutil.copytree(root/'outputs/current/helios-extension-1.0.2',out/'Helios功能扩展',dirs_exist_ok=True)
+shutil.copytree(root/'outputs/current'/('helios-extension-'+json.loads((root/'plugins/helios-extension/manifest.json').read_text(encoding='utf-8'))['version']),out/'Helios功能扩展',dirs_exist_ok=True)
 (out/'提示词编号示例.txt').write_text('提示词编号：61-01\n整段视频默认无文字无字幕；剧本明确要求的剧情内文字除外。\n\n【场景】\n在这里继续写原有提示词正文。\n\n说明：编号单独放第一行；独立补镜可用61-01A、61-01B。\n正文里的时间轴镜头编号不参与文件命名。\n',encoding='utf-8-sig')
-(out/'使用说明.txt').write_text('''小鹿的妙妙工具箱 · 独立版 6.4.12
+(out/'使用说明.txt').write_text('''小鹿的妙妙工具箱 · 独立版 6.4.20
+
+界面统一：按钮、首页卡片和复选框的键盘焦点使用主题色圆角线，保留 Tab、回车和空格操作。文件工具多行输入、渲染确认时间线列表和导出结果详情共用无箭头细圆角滚动条；短内容自动隐藏，支持滚轮和拖动。修正文件工具输入框下沿裁切和最小窗口预览区过矮。
+
+帧率确认与执行提速：源视频和时间线帧率不同，工具箱先显示源／目标帧率并询问。确认后本批次剩余不同帧率视频按正常播放时长换算上轨，不变速、不改源文件或时间线帧率；取消则停止剩余处理，已完成条目保留。预览仍不导入；执行复用预览的目标和映射，不再完整扫描一遍批次、所有轨道或媒体目录。仅对当前目标做空轨、锁定／启用、起止帧等快速防冲突检查，并核对实际放入结果。确认后从待处理条目继续，不重复已完成的条目。
+
+素材上轨：视频和图片可同时勾选，分别匹配和选择轨道；图片默认放在视频上方并铺满。执行时在素材库主目录下新建“所选目录名_8位随机码”，两类素材共用，确认暂停后继续沿用该目录。原磁盘文件不移动。
+底部进度区保留三行并支持悬停看全文；导出完成窗口提供完整／未完整数量，以及打开报告、打开文件夹和复制报告路径。
+
+素材上轨／轨道管理修正：轨道状态需在对应时间线激活后读取，避免未激活时间线被误报关闭／禁用。批次中依次切换读取或处理，整批完成／中止后只恢复一次原时间线，不逐条往返。状态检查不自动启用或解锁轨道，真实禁用／锁定会显示具体时间线及轨道。入口统一为“素材上轨”。
+
+图片铺满：达芬奇 → 时间线工具 → 素材上轨，勾选“图片（铺满）”，也可同时勾选视频。支持 PNG、JPG、JPEG、BMP、TIF、TIFF、EXR；可同名／顺序／手动匹配，也可点“同一张图用于全部”。每张从对应时间线起点自动铺到原结尾，保留原音轨和已有剪辑。预览后再执行，完成时核对实际起止帧并恢复图片素材原入出点标记。不支持把图片序列当作单张图片铺满。
+
+通知改用工具箱圆角通知窗，直接显示原始 PNG 头像，跟随七套主题，自动消失，不抢焦点。
+
+音乐／音效：达芬奇 → 音乐／音效目录，选择当前项目素材库目录或自动判断。设置 → 重新启用第一层右键菜单后，右键单个文件可选“添加到达芬奇音乐”或“添加到达芬奇音效”。自动判断仅接受唯一名称匹配的目录，多个候选时需要手动选择。普通“添加到达芬奇”和快捷键仍导入当前目录；三个右键入口都只导入素材库。
+
+超清视频：在时间线列表勾选时间线 → 素材上轨 → 选择目录。同名／集数匹配、按数字顺序匹配或逐行手动指定均可；顺序匹配要求数量一致，时间线名称和文件名分别按数字升序排列。检查并预览后核对对应关系、位置和轨道，再点击“执行素材上轨”。默认使用最上方空视频轨，否则新建；可始终新建或指定轨道，例如 V5。每条从时间线起点放入一个视频，只取视频、不带入源音频，原剪辑和原音轨保留。长于时间线则截至原结尾；视频实际时长不足或目标轨道被占用／锁定／禁用时停止；帧率不同会先询问，确认后按正常播放时长上轨。失败可能已导入素材或创建轨道，请查看结果后重新预览，勿直接重复操作。处理期间不要切换项目或编辑时间线。
+
+顺场表：Helios → 顺场表管理，按项目 ID 导入 XLSX/CSV/TSV。插件素材引用页连接工具箱后点击同步，已有表格、列对应和场次/分镜选择独立备份。首次覆盖原扩展目录更新，确认备份成功后再换目录；不要先卸载旧扩展。更新插件固定目录后，在浏览器重新加载并刷新网页。
 
 Helios 命名：提示词第一行写 提示词编号：59-03，补镜写 提示词编号：59-03A。按该编号保存为 59/59-03-01-随机码.mp4，同编号版本递增；无编号、格式错误或集数不符时跳过并显示原因。配套安装“Helios功能扩展”，停用旧复制/下载扩展并刷新网页。首次扫描只建基线，旧视频需点击补下载。已有文件不改名。
 

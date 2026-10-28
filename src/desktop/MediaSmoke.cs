@@ -1,0 +1,53 @@
+using System;
+using System.IO;
+using System.Linq;
+using System.Drawing;
+using System.Windows.Forms;
+
+namespace Xiaolu.Desktop {
+    internal sealed partial class MainForm {
+        internal void PrepareMediaFixture(){
+            ApplySnapshot(Data.Map("connected",true,"projectId","media-fixture","projectName","模拟项目（未连接达芬奇）","timelines",new[]{Data.Map("id","timeline-61","index",1,"name","61","folder","Master","outputName","61","tracks",1),Data.Map("id","timeline-62","index",2,"name","62","folder","Master","outputName","62","tracks",1)},"folders",new[]{Data.Map("id","root","path","Master"),Data.Map("id","music","path","Master / 音乐"),Data.Map("id","sfx","path","Master / 音效")},"presets",new object[0],"sync",Data.Map("state","stopped","rows",new object[0])));
+            foreach(var t in Timelines)t.Checked=true;BuildTimelineRows();Navigate("达芬奇");SelectResolveView("时间线");
+        }
+        internal void RunMediaSmoke(string folder){
+            PrepareMediaFixture();
+            var rateFixture=Data.Map("rateMismatch",Data.Map("name","53","path",@"D:\测试\cq-1.mov","sourceFps",30,"timelineFps",24),"completed",2);
+            string rateText=OverlayRateMessage(rateFixture);Check(rateText.Contains("30 fps")&&rateText.Contains("24 fps")&&rateText.Contains("本批次剩余")&&rateText.Contains("已完成 2 条"),"rate confirmation names source, target and batch scope");
+            Check(OverlayMatching.Candidates("61",new[]{@"D:\超清\061.mp4",@"D:\超清\61.png"}).Length==1,"episode matching and video-only filter");
+            Check(OverlayMatching.Candidates("61",new[]{@"D:\超清\61.mp4",@"D:\超清\061.mov"})[0].EndsWith("61.mp4"),"exact filename wins before normalized episode");
+            Check(OverlayMatching.Candidates("第61集",new[]{@"D:\超清\61.mp4",@"D:\超清\061.mov"}).Length==2,"ambiguous episodes remain ambiguous");
+            Check(OverlayMatching.Candidates("61",new[]{@"D:\超清\文字003.mov",@"D:\超清\61.1.mp4"}).Length==0,"unrelated numbers do not match");
+            Check(OverlayMatching.Candidates("61",new[]{@"D:\图片\61.png",@"D:\图片\61.mp4"},true).Single().EndsWith("61.png"),"image mode excludes matching videos");
+            Check(AutoImportTarget("music",Folders)=="music"&&AutoImportTarget("sfx",Folders)=="sfx","unique automatic audio folders");
+            bool rejected=false;try{AutoImportTarget("music",Folders.Concat(new[]{new MediaFolder{Id="other",Path="Master / 其他 / 音乐"}}));}catch(InvalidOperationException){rejected=true;}Check(rejected,"ambiguous folders refuse automatic import");
+            string inputs=Path.Combine(folder,"sequence-inputs-"+Guid.NewGuid().ToString("N"));Directory.CreateDirectory(inputs);File.WriteAllText(Path.Combine(inputs,"文字10.mov"),"fixture only");File.WriteAllText(Path.Combine(inputs,"文字2.mov"),"fixture only");
+            using(var dialog=CreateVideoOverlayDialog()){
+                var directory=(TextBox)dialog.Controls.Find("OverlayDirectory",true)[0];var matching=(ComboBox)dialog.Controls.Find("OverlayMatching",true)[0];var grid=(DataGridView)dialog.Controls.Find("OverlayGrid",true)[0];
+                directory.Text=inputs;matching.SelectedIndex=1;
+                Check(Convert.ToString(grid.Rows[0].Cells[1].Value).EndsWith("文字2.mov")&&Convert.ToString(grid.Rows[1].Cells[1].Value).EndsWith("文字10.mov"),"sequence matching uses numeric filename order");
+                directory.Text=Path.Combine(folder,"another-directory");Check(grid.Rows.Cast<DataGridViewRow>().All(r=>Convert.ToString(r.Cells[1].Value)=="未选择"),"directory edits clear stale mappings");
+                File.WriteAllText(Path.Combine(inputs,"文字3.mov"),"fixture only");directory.Text=inputs;matching.SelectedIndex=0;matching.SelectedIndex=1;
+                Check(grid.Rows.Cast<DataGridViewRow>().All(r=>Convert.ToString(r.Cells[1].Value)=="未选择"),"sequence count mismatch refuses assignment");
+            }
+            string pictures=Path.Combine(folder,"image-inputs-"+Guid.NewGuid().ToString("N"));Directory.CreateDirectory(pictures);File.WriteAllText(Path.Combine(pictures,"61.png"),"matching fixture only");File.WriteAllText(Path.Combine(pictures,"62.jpg"),"matching fixture only");File.WriteAllText(Path.Combine(pictures,"61.mp4"),"matching fixture only");
+            using(var dialog=CreateVideoOverlayDialog()){
+                var video=(SoftCheckBox)dialog.Controls.Find("OverlayVideo",true)[0];var image=(SoftCheckBox)dialog.Controls.Find("OverlayImage",true)[0];var directory=(TextBox)dialog.Controls.Find("OverlayDirectory",true)[0];var matching=(ComboBox)dialog.Controls.Find("OverlayMatching",true)[0];var grid=(DataGridView)dialog.Controls.Find("OverlayGrid",true)[0];
+                File.WriteAllText(Path.Combine(pictures,"62.mp4"),"matching fixture only");image.Checked=true;directory.Text=pictures;matching.SelectedIndex=1;
+                Check(Convert.ToString(grid.Rows[0].Cells[2].Value).EndsWith("61.png")&&Convert.ToString(grid.Rows[1].Cells[2].Value).EndsWith("62.jpg"),"image sequence mode filters supported pictures");
+                Check(video.Checked&&image.Checked&&Convert.ToString(grid.Rows[1].Cells[1].Value).EndsWith("62.mp4"),"videos and images match simultaneously and separately");
+                video.Checked=false;Check(Convert.ToString(grid.Rows[0].Cells[1].Value)=="未启用"&&Convert.ToString(grid.Rows[0].Cells[2].Value).EndsWith("61.png"),"image-only mode retains picture mapping");
+            }
+            foreach(var palette in Palette.All){CurrentPalette=palette;ApplyTheme();
+                using(var notification=new ToolboxNotification(palette,"添加到达芬奇音乐","浪漫15（柔和）.MP3\n已添加：模拟项目 / 音乐",5000)){
+                    notification.Show();Application.DoEvents();Check(!notification.ShowInTaskbar&&notification.TopMost,"notification lifetime and taskbar behavior");CaptureWindow(notification,Path.Combine(folder,"notification-"+palette.Name+".png"));notification.Close();}
+                using(var dialog=CreateImportTargetsDialog()){dialog.Show(this);CaptureWindow(dialog,Path.Combine(folder,"targets-"+palette.Name+".png"));dialog.Close();}
+                using(var dialog=CreateVideoOverlayDialog()){dialog.Show(this);CaptureWindow(dialog,Path.Combine(folder,"overlay-"+palette.Name+".png"));((SoftCheckBox)dialog.Controls.Find("OverlayImage",true)[0]).Checked=true;CaptureWindow(dialog,Path.Combine(folder,"mixed-overlay-"+palette.Name+".png"));dialog.Close();}
+                using(var dialog=CreateOverlayRateConfirmation(rateFixture)){dialog.Show(this);CaptureWindow(dialog,Path.Combine(folder,"rate-confirmation-"+palette.Name+".png"));Check(dialog.CancelButton!=null,"rate dialog has explicit cancellation");dialog.Close();}
+                using(var dialog=ExportResultForm.Create(Data.Map("total",9,"complete",0,"incomplete",9,"reportPath",@"D:\导出结果\导出报告_长路径测试.txt"),palette)){dialog.Show(this);CaptureWindow(dialog,Path.Combine(folder,"export-result-"+palette.Name+".png"));dialog.Close();}
+            }
+            Size=MinimumSize;SetStatus("正在复制时间线 5 / 9：57\n素材路径：D:\\长目录\\超清素材\\视频.mov\n详细结果：D:\\导出结果\\导出报告.txt");Application.DoEvents();Check(statusLabel.Height>=Font.Height*3,"footer reserves three complete lines at minimum window size");CaptureWindow(this,Path.Combine(folder,"main-footer.png"));
+            File.WriteAllText(Path.Combine(folder,"result.txt"),"PASS: matching, ambiguity, unique audio folders, seven-theme notification/target/overlay drawing; simulated data, no Resolve calls");
+        }
+    }
+}
