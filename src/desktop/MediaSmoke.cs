@@ -23,6 +23,10 @@ namespace Xiaolu.Desktop {
             bool rejected=false;try{AutoImportTarget("music",Folders.Concat(new[]{new MediaFolder{Id="other",Path="Master / 其他 / 音乐"}}));}catch(InvalidOperationException){rejected=true;}Check(rejected,"ambiguous folders refuse automatic import");
             string inputs=Path.Combine(folder,"sequence-inputs-"+Guid.NewGuid().ToString("N"));Directory.CreateDirectory(inputs);File.WriteAllText(Path.Combine(inputs,"文字10.mov"),"fixture only");File.WriteAllText(Path.Combine(inputs,"文字2.mov"),"fixture only");
             using(var dialog=CreateVideoOverlayDialog()){
+                var videoMode=(ComboBox)dialog.Controls.Find("OverlayVideoMode",true)[0];var imageMode=(ComboBox)dialog.Controls.Find("OverlayImageMode",true)[0];var target=(NumericUpDown)dialog.Controls.Find("OverlayVideoTrack",true)[0];
+                Check(videoMode.SelectedIndex==0&&imageMode.SelectedIndex==0&&OverlayMatching.TrackMode(0,false,true)=="first"&&OverlayMatching.TrackMode(0,true,false)=="first","video and image default to first empty above content");
+                Check(!target.Enabled,"automatic placement disables explicit track input");videoMode.SelectedIndex=3;Check(target.Enabled&&OverlayMatching.TrackMode(3,false,true)=="track","explicit track remains selectable after adding new option");videoMode.SelectedIndex=2;Check(!target.Enabled&&OverlayMatching.TrackMode(2,false,true)=="new","always new track keeps original behavior");
+                Check(OverlayMatching.TrackMode(1,false,true)=="top"&&OverlayMatching.TrackMode(1,true,true)=="above"&&OverlayMatching.TrackMode(1,true,false)=="top","previous automatic modes keep their mappings");
                 var directory=(TextBox)dialog.Controls.Find("OverlayDirectory",true)[0];var matching=(ComboBox)dialog.Controls.Find("OverlayMatching",true)[0];var grid=(DataGridView)dialog.Controls.Find("OverlayGrid",true)[0];
                 directory.Text=inputs;matching.SelectedIndex=1;
                 Check(Convert.ToString(grid.Rows[0].Cells[1].Value).EndsWith("文字2.mov")&&Convert.ToString(grid.Rows[1].Cells[1].Value).EndsWith("文字10.mov"),"sequence matching uses numeric filename order");

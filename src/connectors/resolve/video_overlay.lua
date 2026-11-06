@@ -46,7 +46,9 @@ return function(M,guard,chosen,progress)
         local count=assert(t:GetTrackCount('video'));local start=assert(t:GetStartFrame());local finish=assert(t:GetEndFrame())
         local fps=number(t:GetSetting('timelineFrameRate'));assert(fps and fps>0,'无法读取时间线帧率')
         assert(finish>start,'空时间线不能用于铺满上轨')
+        local highestContent=0
         for track=1,count do for _,item in pairs(items(t,'video',track)) do
+            highestContent=track
             local source=item:GetMediaPoolItem();local path=source and source:GetClipProperty('File Path')
             assert(not (type(path)=='string' and path~='' and M.sync_key(path)==M.sync_key(mapping.path) and item:GetStart()==start and item:GetEnd()>=finish),'该素材已从起点覆盖这条时间线，请勿重复上轨')
         end end
@@ -58,7 +60,10 @@ return function(M,guard,chosen,progress)
             local flags=track_state(p,t,track);return flags.enabled and not flags.locked
         end
         local target,state
-        if mode=='top' then
+        if mode=='first' then
+            target=math.max(highestContent+1,kind=='image' and virtual.video and virtual.video+1 or 1)
+            while target<=count and not available(target) do target=target+1 end
+        elseif mode=='top' then
             target=count>0 and available(count) and count or count+1
         elseif mode=='above' then
             target=virtual.video and virtual.video+1 or count
@@ -75,13 +80,18 @@ return function(M,guard,chosen,progress)
             assert(next(items(t,'video',target))==nil,'时间线“'..entry.name..'”：目标 V'..target..' 已有内容，请选择空轨道或新建最上方轨道')
         end
         virtual.reserved[target]=true;virtual.count=math.max(count,target);if kind=='video' then virtual.video=target end
-        return {id=entry.timelineId,key=entry.timelineId..'|'..kind,timelineUid=t:GetUniqueId(),name=entry.name,path=mapping.path,kind=kind,track=target,trackCount=count,start=start,finish=finish,duration=finish-start,fps=fps,newTrack=target>count}
+        return {id=entry.timelineId,key=entry.timelineId..'|'..kind,timelineUid=t:GetUniqueId(),name=entry.name,path=mapping.path,kind=kind,track=target,trackCount=count,start=start,finish=finish,duration=finish-start,fps=fps,newTrack=target>count,aboveContent=mode=='first'}
     end
     local function quick_target(p,t,row)
         assert(t and t:GetUniqueId()==row.timelineUid,'时间线已变更，请重新预览')
         if not p:GetCurrentTimeline() or p:GetCurrentTimeline():GetUniqueId()~=t:GetUniqueId() then assert(p:SetCurrentTimeline(t),'无法切换目标时间线') end
         assert(t:GetName()==row.name and t:GetStartFrame()==row.start and t:GetEndFrame()==row.finish and number(t:GetSetting('timelineFrameRate'))==row.fps,'时间线起止位置、名称或帧率已变化，请重新预览')
         assert(t:GetTrackCount('video')==row.trackCount,'视频轨道数量已变化，请重新预览')
+        if row.aboveContent then
+            for track=row.track+1,row.trackCount do
+                assert(next(items(t,'video',track))==nil,'时间线“'..row.name..'”：上方 V'..track..' 已有内容，请重新预览')
+            end
+        end
         if not row.newTrack then
             assert(not t:GetIsTrackLocked('video',row.track),'时间线“'..row.name..'”：目标 V'..row.track..' 已锁定')
             assert(t:GetIsTrackEnabled('video',row.track),'时间线“'..row.name..'”：目标 V'..row.track..' 已禁用')

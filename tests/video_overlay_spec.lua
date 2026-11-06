@@ -163,4 +163,46 @@ end
 do local s,t,p,pool,folder,api,preview,apply=setup();local plan=preview();local name=plan.folder:match(' / (.+)$');pool.children[1]={GetName=function() return name end};local done=apply(plan)
     check(done.failed==0 and #pool.children==2 and pool.children[2]:GetName()~=name,'root folder name collision creates a fresh bin rather than reusing existing content')
 end
+-- Highest occupied track, not the highest existing track or a gap below content.
+local function occupied(t,highest,count,item)
+    t.tracks={};for i=1,count do t.tracks[i]={} end
+    t.tracks[highest][1]=item(nil,100,100)
+end
+for _,highest in ipairs({3,6}) do
+    local s,t,p,pool,folder,api,preview,apply,original,item=setup();occupied(t,highest,9,item)
+    local plan=preview('first')
+    check(plan.rows[1].track==highest+1 and not plan.rows[1].newTrack,'first empty above content chooses V'..(highest+1)..' despite empty V9 and lower gaps')
+    check(s.imports==0 and #t.tracks==9 and p.current==original,'first-empty preview leaves tracks, media and selection unchanged')
+    check(apply(plan).failed==0 and #t.tracks[highest+1]==1 and #t.audio[1]==1,'first-empty video applies at its planned episode-specific track')
+end
+do local s,t,p,pool,folder,api,preview,apply,original,item=setup();occupied(t,3,9,item)
+    local _,other=setup();occupied(other,6,9,item);other.GetUniqueId=function() return 'timeline2' end;s.targets.timeline2=other
+    local plan=api.preview({id='first-batch',projectId='project',args={mode='first',mappings={{id='timeline',path='D:\\25.mp4'},{id='timeline2',path='D:\\26.mp4'}}}})
+    check(plan.rows[1].track==4 and plan.rows[2].track==7,'same batch calculates V4 and V7 independently')
+    check(apply(plan).failed==0 and #t.tracks[4]==1 and #other.tracks[7]==1,'batch applies each computed destination')
+end
+do local s,t,p,pool,folder,api,preview,apply,original,item=setup();occupied(t,3,8,item);s.type='Still'
+    local plan=preview('first',nil,'D:\\25.png','image')
+    check(plan.rows[1].track==4 and apply(plan).failed==0 and #t.tracks[4]==1,'image-only uses the same first-empty rule')
+end
+for _,count in ipairs({3,4,9}) do
+    local s,t,p,pool,folder,api,preview,apply,original,item=setup();occupied(t,3,count,item);s.typeByPath={['D:\\25.png']='Still'}
+    local plan=api.preview({id='first-mixed-'..count,projectId='project',args={mode='first',mappings={{id='timeline',path='D:\\25.png',kind='image'},{id='timeline',path='D:\\25.mp4',kind='video'}}}})
+    check(plan.rows[1].track==4 and plan.rows[2].track==5,'mixed first-empty places video V4 and image V5 with '..count..' existing tracks')
+    local result=apply(plan)
+    check(result.failed==0 and #t.tracks==math.max(count,5) and #t.tracks[4]==1 and #t.tracks[5]==1,'mixed first-empty creates only missing tracks and applies both items')
+end
+do local s,t,p,pool,folder,api,preview,apply,original,item=setup();occupied(t,3,7,item);t.locked[4]=true;t.disabled[5]=true
+    local plan=preview('first');check(plan.rows[1].track==6 and apply(plan).failed==0 and t.locked[4] and t.disabled[5],'skip unusable empty tracks without changing lock or enable state')
+end
+do local s,t,p,pool,folder,api,preview,apply,original,item=setup();occupied(t,3,4,item);t.locked[4]=true
+    local plan=preview('first');check(plan.rows[1].track==5 and plan.rows[1].newTrack and apply(plan).failed==0,'create top track when all available upper tracks are unusable')
+end
+do local s,t,p,pool,folder,api,preview,apply=setup();local plan=preview('first')
+    check(plan.rows[1].track==1,'audio-only timeline uses V1, ignoring metadata entries')
+end
+for _,changed in ipairs({4,7}) do
+    local s,t,p,pool,folder,api,preview,apply,original,item=setup();occupied(t,3,9,item);local plan=preview('first');t.tracks[changed][1]=item(nil,100,100)
+    check(apply(plan).failed==1 and s.appends==0 and s.imports==0,'content added after preview on V'..changed..' stops before importing or appending')
+end
 print('PASS '..checks..' video/image overlay checks; simulated Resolve only')
