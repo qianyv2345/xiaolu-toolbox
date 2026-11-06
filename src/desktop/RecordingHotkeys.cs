@@ -18,13 +18,14 @@ namespace Xiaolu.Desktop {
         static uint CaptureKeyModifiers(Keys keys){return 0x4000u|((keys&Keys.Control)!=0?2u:0u)|((keys&Keys.Shift)!=0?4u:0u)|((keys&Keys.Alt)!=0?1u:0u);}
         void UpdateCaptureKeyText(){captureKeys.Text=CaptureKeyText(captureStartKey)+" 开始 / 停止"+(captureStartKey!=Keys.None&&!hotkeyStart&&(!testMode||captureWorkbench)?"（占用）":"")+"　"+CaptureKeyText(capturePauseKey)+" 暂停 / 继续"+(capturePauseKey!=Keys.None&&!hotkeyPause&&(!testMode||captureWorkbench)?"（占用）":"");}
         void ConfigureCaptureKeys(){
-            captureEditingHotkeys=true;UnregisterCaptureKeys();
+            captureEditingHotkeys=true;UnregisterCaptureKeys();if(freezeHotkey!=null)freezeHotkey.Clear();
             try{using(var dialog=new CaptureHotkeyDialog(this,CurrentPalette,captureStartKey,capturePauseKey,TryApplyCaptureKeys))dialog.ShowDialog(this);}
-            finally{captureEditingHotkeys=false;UnregisterCaptureKeys();if(!IsDisposed&&IsHandleCreated)RegisterCaptureKeys();}
+            finally{captureEditingHotkeys=false;UnregisterCaptureKeys();if(!IsDisposed&&IsHandleCreated){RegisterCaptureKeys();if(freezeHotkey!=null)freezeHotkey.Set((Keys)Preferences.FreezeShortcut);}}
         }
         string TryApplyCaptureKeys(Keys start,Keys pause){
             if(!ValidCaptureKey(start)||!ValidCaptureKey(pause))return "普通按键需要搭配 Ctrl 或 Alt；也可使用功能键。";
             if(start!=Keys.None&&start==pause)return "两项功能不能使用同一个快捷键。";
+            if((start!=Keys.None&&start==(Keys)Preferences.FreezeShortcut)||(pause!=Keys.None&&pause==(Keys)Preferences.FreezeShortcut))return "此快捷键已用于片尾定格，请换一个组合。";
             Keys oldStart=captureStartKey,oldPause=capturePauseKey;UnregisterCaptureKeys();captureStartKey=start;capturePauseKey=pause;RegisterCaptureKeys();
             bool real=!testMode||captureWorkbench;
             if(real&&((start!=Keys.None&&!hotkeyStart)||(pause!=Keys.None&&!hotkeyPause))){UnregisterCaptureKeys();captureStartKey=oldStart;capturePauseKey=oldPause;if(!captureEditingHotkeys)RegisterCaptureKeys();else UpdateCaptureKeyText();return "快捷键被其他程序占用或系统保留，已保留原设置，请换一个组合。";}

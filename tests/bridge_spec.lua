@@ -15,17 +15,21 @@ local function makeProject(name,id)
     pool.AddSubFolder=function(_,parent,name) assert(active==p);local f=folder(name);parent.children[#parent.children+1]=f;return f end
     pool.ImportMedia=function(self,paths)
         if active~=p then wrongImports=wrongImports+1;error('wrong project') end
-        imports=imports+1;local c={id=uid(),GetUniqueId=function(self) return self.id end,GetClipProperty=function() return paths[1] end};self.current.clips[#self.current.clips+1]=c;return {c}
+        local result={__flags=0}
+        for _,path in ipairs(paths) do
+            imports=imports+1;local c={id=uid(),GetUniqueId=function(self) return self.id end,GetClipProperty=function() return path end};self.current.clips[#self.current.clips+1]=c;result[#result+1]=c
+        end
+        return result
     end
     p.GetUniqueId=function() return p.id end;p.GetName=function() return p.name end;p.GetMediaPool=function() return pool end
     p.GetTimelineCount=function() return #p.timelines end;p.GetTimelineByIndex=function(_,i) return p.timelines[i] end
-    p.switchLog={};p.GetCurrentTimeline=function() return p.current end;p.SetCurrentTimeline=function(_,t) assert(active==p);p.switchLog[#p.switchLog+1]=t;p.current=t;return true end
+    p.switchLog={};p.GetCurrentTimeline=function() return p.current end;p.SetCurrentTimeline=function(_,t) assert(active==p);p.switchLog[#p.switchLog+1]=t;if p.failRestoreTo==t then return false end;p.current=t;return true end
     p.IsRenderingInProgress=function() return false end;p.GetRenderPresetList=function() return {'成片','无字幕'} end
     p.LoadRenderPreset=function() assert(active==p);return true end;p.SetRenderSettings=function(_,settings) assert(active==p);assert(settings.CustomName and not settings.CustomName:find('Master',1,true));return true end
     p.addCalls=0;p.startCalls=0
     p.AddRenderJob=function() p.addCalls=p.addCalls+1;if p.failAddAt==p.addCalls then return nil end;local id=uid();p.jobs[#p.jobs+1]={JobId=id};return id end
     p.GetRenderJobList=function() if p.hideJobs then return {} end;return p.jobs end
-    p.StartRendering=function(_,jobIds) p.startCalls=p.startCalls+1;assert(type(jobIds)=='table' and #jobIds>0,'must specify batch IDs');p.started=jobIds;return not p.failStart end
+    p.StartRendering=function(_,jobIds) p.startCalls=p.startCalls+1;assert(type(jobIds)=='table' and #jobIds>0,'must specify batch IDs');assert(p.current==p.timelines[1],'restore timeline before starting render');p.started=jobIds;return not p.failStart end
     p.timeline=function(name,target)
         local t={name=name,id=uid(),counts={video=2,audio=2,subtitle=1},states={}}
         local media={id=uid(),GetUniqueId=function(self) return self.id end};(target or p.root).clips[#(target or p.root).clips+1]=media
@@ -59,6 +63,14 @@ local function request(action,args,after,id)
     local value={id=tostring(#requests+1),action=action,projectId=id or a.id,args=args or {}};requests[#requests+1]={request=value,after=after}
 end
 local ids={'unique:'..t1.id,'unique:'..t2.id}
+local originalPool=a.GetMediaPool
+a.GetMediaPool=function() error('freeze_context must not scan media folders') end
+request('freeze_context',{},function(r)
+    check(r.ok and r.data.projectId==a.id and r.data.projectName==a.name and r.data.timelines==nil,'freeze context reads identity without catalog traversal')
+    check(imports==0 and #a.jobs==0 and #a.switchLog==0,'freeze context performs no editing or sync imports');active=nil
+end)
+request('freeze_context',{},function(r) check(r.ok and r.data.projectId=='','freeze context handles closed project');active=b end)
+request('freeze_context',{},function(r) check(r.ok and r.data.projectId==b.id,'freeze context uses actual current project');active=a;a.GetMediaPool=originalPool end)
 request('snapshot',{},function(r) check(r.ok and #r.data.timelines==2,'snapshot') end)
 request('tick',{},function(r) check(r.ok,'cached connection works');resolve.GetProjectManager=nil;nextResolve={GetProjectManager=validManager} end)
 request('snapshot',{},function(r)
@@ -88,7 +100,11 @@ for _,kind in ipairs({'video','audio','subtitle'}) do local trackKind=kind;reque
 end) end
 request('track_set',{ids=ids,kind='video',indices='1-2',enabled=false},function(r) check(r.ok and t1.states.video1==false and t2.states.video2==false,'track toggle') end)
 request('track_add',{ids=ids,kind='video',count=2,audioType='stereo',placement=1,anchor=1},function(r) check(r.ok and t1.counts.video==4 and t2.counts.video==4,'track insertion') end)
-request('render',{ids=ids,configs={{preset='成片',target=root},{preset='无字幕',target=root}}},function(r) check(r.ok and #a.jobs==4 and r.data.failed==0 and a.startCalls==0,'render configs do not start without explicit option') end)
+request('snapshot',{},function(r) a.switchLog={} end)
+request('render',{ids=ids,configs={{preset='成片',target=root},{preset='无字幕',target=root}}},function(r)
+    check(r.ok and #a.jobs==4 and r.data.failed==0 and a.startCalls==0,'render configs do not start without explicit option')
+    check(#a.switchLog==4 and a.switchLog[1]==t2 and a.switchLog[2]==t1 and a.switchLog[3]==t2 and a.switchLog[4]==t1,'render bridge restores once across all presets, skipping already active timeline')
+end)
 request('render',{ids=ids,configs={{preset='成片',target=root}},autoStart=true},function(r)
     check(r.ok and r.data.renderStarted and r.data.added==2 and a.startCalls==1,'auto start confirmed new batch')
     check(#a.started==2 and a.started[1]==a.jobs[5].JobId and a.started[2]==a.jobs[6].JobId,'old queue IDs excluded from automatic render')
@@ -104,18 +120,22 @@ request('render',{ids=ids,configs={{preset='成片',target=root}},autoStart=true
 end)
 request('render',{ids=ids,configs={{preset='成片',target=root}},autoStart=true},function(r)
     check(r.ok and not r.data.renderStarted and r.data.failed==2 and r.data.added==2 and a.startCalls==2,'unverified jobs never start rendering')
-    a.hideJobs=false
+    a.hideJobs=false;a.failRestoreTo=t1
+end)
+request('render',{ids={ids[2]},configs={{preset='成片',target=root}},autoStart=true},function(r)
+    check(r.ok and r.data.added==1 and r.data.failed==0 and not r.data.renderStarted and r.data.restoreWarning~='' and a.startCalls==2,'restore warning preserves job IDs and prevents automatic rendering')
+    a.failRestoreTo=nil;a.current=t1
 end)
 local realWorker=M.start_worker
 M.start_worker=function(plans,options,job) check(#plans==2 and plans[1].outputName=='293','export plans');assert(M.write_new(job..'\\finished.txt','done')) end
 request('export',{ids=ids,options={drt=false,srt=true,media=false,srtDir=root,track=1,keepBlank=false}},function(r) check(r.ok and M.exists(root..'\\293.srt'),'real SRT export') end)
 request('sync_start',{source=source,targetId='unique:'..a.root.id,interval=2},function(r)
     check(r.ok,'sync starts')
-    local count=0;for _,row in ipairs(r.data.sync.rows) do if row.kind=='素材' then count=count+1;check(row.status=='已同步','newly imported media displays synced') elseif row.kind=='文件夹' then check(row.status=='已新建','new folder displays created') end end
-    check(count==3,'newly imported statuses verified')
 end)
 for i=1,4 do request('tick',{},function(r) check(r.ok,'sync tick') end) end
 request('tick',{},function(r)
+    local count=0;for _,row in ipairs(r.data.sync.rows) do if row.kind=='素材' then count=count+1;check(row.status=='已同步','newly imported media displays synced') elseif row.kind=='文件夹' then check(row.status=='已新建','new folder displays created') end end
+    check(count==3,'newly imported statuses verified')
     check(imports==3 and wrongImports==0,'recursive Unicode sync')
     check(r.data.sync.state=='running' and r.data.sync.checking==false and r.data.sync.message:find('自动监控中，等待下次检查',1,true),'completed scan remains enabled but reports waiting')
 end)
@@ -236,6 +256,27 @@ request('import_media',{path=singlePath,category='music'},function(r) check(not 
 request('import_media',{path=singlePath,targetId='missing',category='sfx'},function(r) check(not r.ok and imports==categorizedImports+2,'missing target rejects without import') end)
 request('import_media',{path=singlePath,targetId='unique:'..musicTarget.id,category='unknown'},function(r) check(not r.ok and imports==categorizedImports+2,'unknown import category rejects') end)
 request('video_overlay_cancel',{token='missing-token'},function(r) check(r.ok and r.data.completed==0,'cancel expired preview is a data-only operation across project switches') end,'previous-project')
+local mappedBefore,childBefore
+request('sync_stop',{},function() mappedBefore=imports;childBefore=#musicTarget.children end)
+request('sync_start',{sources={source,other},targetId='unique:'..a.root.id,mappings={{source=source,targetId='unique:'..musicTarget.id},{source=other,targetId='missing-target'}}},function(r)
+    check(not r.ok and imports==mappedBefore and #musicTarget.children==childBefore,'invalid later mapped target prevents all media-pool writes')
+end)
+local mappedArgs={sources={source,other},targetId='unique:'..a.root.id,interval=300,mappings={{source=source,targetId='unique:'..musicTarget.id},{source=other,targetId='unique:'..sfxTarget.id}}}
+request('sync_start',mappedArgs,function(r) check(r.ok and #r.data.sync.mappings==2,'per-source targets returned in status') end)
+for i=1,8 do request('tick',{},function(r) check(r.ok,'mapped source scan') end) end
+request('tick',{},function(r)
+    check(#musicTarget.children==1 and musicTarget.children[1].name=='SyncInput','first source routed to selected parent')
+    check(#sfxTarget.children==1 and sfxTarget.children[1].name=='OtherInput','second source routed to independent parent')
+    check(#musicTarget.children[1].clips>0 and #sfxTarget.children[1].clips>0,'mapped sources actually import into their own bins')
+    check(r.data.sync.checking==false,'mapped sources finish');mappedBefore=imports
+end)
+request('sync_stop',{},function(r) check(r.ok,'stop mapped sources') end)
+request('sync_start',mappedArgs,function(r) check(r.ok,'restart mapped sources') end)
+for i=1,5 do request('tick',{},function(r) check(r.ok and imports==mappedBefore,'mapped restart deduplicates against original targets') end) end
+request('sync_stop',{},function(r) check(r.ok,'stop before same-name routes') end)
+request('sync_now',{sources={source,root..'\\alias\\SyncInput'},targetId='unique:'..a.root.id,mappings={{source=root..'\\alias\\SyncInput',targetId='unique:'..sfxTarget.id}}},function(r) check(r.ok,'same-name roots allowed at different targets') end)
+for i=1,4 do request('tick',{},function(r) check(r.ok,'same-name mapped roots finish') end) end
+request('sync_now',{sources={source,root..'\\alias\\SyncInput'},targetId='unique:'..a.root.id,mappings={{source=root..'\\alias\\SyncInput',targetId='unique:'..a.root.id}}},function(r) check(not r.ok,'same-name collision rejects explicit target equal to default') end)
 request('exit',{},function(r) check(r.ok,'graceful exit') end)
 local index=0;local oldLines=io.lines
 io.lines=function()

@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.IO;
 using System.Linq;
 using System.Drawing;
@@ -39,6 +39,9 @@ namespace Xiaolu.Desktop {
             string mixed=Path.Combine(folder,"中文 日志目录").Replace('\\','/');string prepared=FolderLauncher.Prepare(mixed);Check(Directory.Exists(prepared)&&!prepared.Contains("/"),"normalized directory path with spaces and Chinese");
             Navigate("首页");CaptureWindow(this,Path.Combine(folder,"01-home.png"));
             Navigate("Helios");Check(!heliosDownloads.Enabled&&heliosGrid.Rows.Count==0,"Helios starts paused with no real downloads in UI tests");
+            var cleanupButtons=pages["Helios"].Controls.Cast<Control>().SelectMany(Descendants).Where(c=>c is SoftButton&&c.Text.StartsWith("清理")).ToArray();
+            Check(cleanupButtons.Length==2,"Helios offers skip and history cleanup");
+            foreach(var button in cleanupButtons)Check(button.Visible&&button.Right<=button.Parent.ClientSize.Width,"Helios cleanup fits row");
             foreach(var palette in Palette.All){CurrentPalette=palette;ApplyTheme();CaptureWindow(this,Path.Combine(folder,"helios-"+palette.Name+".png"));Check(heliosGrid.DefaultCellStyle.BackColor==palette.Surface,"Helios grid follows all seven themes");}
             ShowHeliosReferences(dialog=>{
                 foreach(var palette in Palette.All){CurrentPalette=palette;palette.Apply(dialog);dialog.ApplyWindowTheme(palette);CaptureWindow(dialog,Path.Combine(folder,"helios-reference-"+palette.Name+".png"));Check(dialog.BackColor==palette.Background,"reference manager follows all seven themes");}
@@ -86,7 +89,19 @@ namespace Xiaolu.Desktop {
             foreach(var palette in Palette.All){using(var dialog=new CaptureHotkeyDialog(this,palette,captureStartKey,capturePauseKey,TryApplyCaptureKeys)){dialog.Show(this);Application.DoEvents();CheckDialogCorners(dialog);dialog.Close();}}
 #endif
             SetSyncSources(new[]{@"C:\素材甲",@"D:\素材乙"});Check(syncSource.ReadOnly&&syncSources.Count==2&&syncSource.Text.Contains("2 个"),"multi-folder source summary");
-            foreach(var palette in Palette.All){using(var dialog=new SyncSourcesDialog(this,palette,syncSources)){dialog.Show(this);Application.DoEvents();CheckDialogCorners(dialog);CaptureWindow(dialog,Path.Combine(folder,"sync-sources-"+palette.Name+".png"));dialog.Close();}}
+            var syncFolders=new[]{new MediaFolder{Id="root",Path="Master"},new MediaFolder{Id="generated",Path="Master / 生成素材"},new MediaFolder{Id="recordings",Path="Master / 录屏素材"}};
+            foreach(var palette in Palette.All){using(var dialog=new SyncSourcesDialog(this,palette,syncSources,syncFolders)){
+                dialog.Show(this);Application.DoEvents();CheckDialogCorners(dialog);
+                var grid=(DataGridView)dialog.Controls.Find("SyncSourcesGrid",true)[0];var destination=(ComboBox)dialog.Controls.Find("SyncSourceDestination",true)[0];var apply=(SoftButton)dialog.Controls.Find("ApplySyncDestination",true)[0];
+                grid.ClearSelection();grid.Rows[0].Selected=true;destination.SelectedIndex=2;apply.PerformClick();
+                Check(dialog.Targets[SyncSources.Key(syncSources[0])]=="generated"&&!dialog.Targets.ContainsKey(SyncSources.Key(syncSources[1])),"source target applies only to selected row");
+                grid.ClearSelection();grid.Rows[1].Selected=true;destination.SelectedIndex=3;apply.PerformClick();
+                Check(dialog.Targets[SyncSources.Key(syncSources[1])]=="recordings","second source retains independent target");
+                CaptureWindow(dialog,Path.Combine(folder,"sync-sources-"+palette.Name+".png"));
+                dialog.Size=dialog.MinimumSize;Application.DoEvents();Check(apply.Right<=apply.Parent.ClientSize.Width&&grid.Height>100,"mapping controls fit minimum dialog");
+                CaptureWindow(dialog,Path.Combine(folder,"sync-sources-min-"+palette.Name+".png"));
+                grid.SelectAll();destination.SelectedIndex=0;apply.PerformClick();Check(dialog.Targets.Count==0,"common destination restores selected sources");dialog.Close();
+            }}
             Navigate("设置");
             Check(importKeyLabel.Text!="","import shortcut label initialized");
             foreach(var palette in Palette.All){using(var dialog=new ImportShortcutDialog(this,palette,Keys.Control|Keys.Alt|Keys.D,ApplyImportShortcut)){
@@ -128,14 +143,38 @@ namespace Xiaolu.Desktop {
             Navigate("剪映");jianyingSource.Text=media;jianyingManuscripts.Text=texts;jianyingOutput.Text=output;jianyingMode.SelectedIndex=1;ScanJianyingJobs();
             Check(jianyingJobs.Rows.Count==2,"Jianying media preview");Check(Convert.ToString(jianyingJobs.Rows[0].Cells[2].Value)=="第167集.md","Jianying episode alias pairing");
             Check(Convert.ToString(jianyingJobs.Rows[1].Cells[4].Value)=="缺少对应文稿","Jianying missing manuscript visible");Check(!Convert.ToBoolean(jianyingJobs.Rows[1].Cells[0].Value),"missing manuscript unchecked");Check(!Directory.Exists(output),"Jianying scan never creates exports");
-            foreach(var palette in Palette.All){CurrentPalette=palette;ApplyTheme();Check(jianyingJobs.DefaultCellStyle.BackColor==palette.Surface,"Jianying theme grid");CheckComboPopup(jianyingMode);CaptureWindow(this,Path.Combine(folder,"jianying-"+palette.Name+".png"));}
+            Check(!jianyingBackgroundRecognition.Checked,"Jianying background recognition is opt-in");
+            jianyingBackgroundRecognition.Checked=true;
+            Check(jianyingJobs.Rows.Count==2&&!Directory.Exists(output)&&jianyingWorkspace==null,"Jianying background option does not operate drafts or create outputs");
+            foreach(var palette in Palette.All){
+                CurrentPalette=palette;ApplyTheme();Check(jianyingJobs.DefaultCellStyle.BackColor==palette.Surface,"Jianying theme grid");CheckComboPopup(jianyingMode);
+                Check(jianyingBackgroundRecognition.Palette==palette,"Jianying background checkbox uses theme");
+                Check(jianyingBackgroundRecognition.Width>=jianyingBackgroundRecognition.GetPreferredSize(Size.Empty).Width,"Jianying background checkbox label fits");
+                var hintSize=TextRenderer.MeasureText(jianyingBackgroundHint.Text,jianyingBackgroundHint.Font,new Size(jianyingBackgroundHint.Width,Int32.MaxValue),TextFormatFlags.WordBreak);
+                Check(hintSize.Height<=jianyingBackgroundHint.Height,"Jianying background limitations fit");
+                CaptureWindow(this,Path.Combine(folder,"jianying-"+palette.Name+".png"));
+            }
+            var normalJianyingSize=Size;
             try{
-                jianyingRunning=true;jianyingTotal=3;jianyingCompleted=1;jianyingCurrentIndex=2;jianyingCurrentFile="168.mp4";jianyingStarted=DateTime.Now.AddSeconds(-25);jianyingProgress.Visible=true;
+                Size=MinimumSize;Application.DoEvents();
+                var hintSize=TextRenderer.MeasureText(jianyingBackgroundHint.Text,jianyingBackgroundHint.Font,new Size(jianyingBackgroundHint.Width,Int32.MaxValue),TextFormatFlags.WordBreak);
+                Check(hintSize.Height<=jianyingBackgroundHint.Height,"Jianying background limitations fit minimum window width");
+                Check(jianyingJobs.Height>=jianyingJobs.ColumnHeadersHeight+jianyingJobs.RowTemplate.Height,"Jianying minimum window retains a task row");
+                pages["剪映"].ScrollControlIntoView(jianyingMessage);Application.DoEvents();
+                Check(pages["剪映"].RectangleToClient(jianyingMessage.RectangleToScreen(jianyingMessage.ClientRectangle)).Bottom<=pages["剪映"].ClientSize.Height,"Jianying minimum window can reach progress text");
+                CaptureWindow(this,Path.Combine(folder,"jianying-minimum.png"));
+            }finally{Size=normalJianyingSize;pages["剪映"].AutoScrollPosition=Point.Empty;Application.DoEvents();}
+            try{
+                jianyingRunning=true;SetJianyingInputsEnabled(false);Check(!jianyingBackgroundRecognition.Enabled,"Jianying background choice locked during batch");
+                jianyingTotal=3;jianyingCompleted=1;jianyingCurrentIndex=2;jianyingCurrentFile="168.mp4";jianyingStarted=DateTime.Now.AddSeconds(-25);jianyingProgress.Visible=true;
                 ReportJianying("复制回读，核对文稿完整内容");jianyingStepStarted=DateTime.Now.AddSeconds(-7);RefreshJianyingProgress();
                 Check(jianyingProgress.Value==33&&jianyingMessage.Text.Contains("1 / 3")&&jianyingMessage.Text.Contains("第 2 个：168.mp4")&&jianyingMessage.Text.Contains("本步骤 7 秒"),"Jianying batch counts filename step elapsed");
+                Check(jianyingMessage.Text.Contains("当前需保持剪映前台")&&!jianyingMessage.Text.Contains("现在可切出"),"Jianying checked option alone never promises background input");
+                Check(JianyingInteractionHint(true).Contains("现在可切出")&&JianyingInteractionHint(true).Contains("不能最小化")&&JianyingInteractionHint(true).Contains("不能锁屏")&&JianyingInteractionHint(true).Contains("回到剪映"),"Jianying read-only phase explains return and capture limits");
                 foreach(var palette in Palette.All){CurrentPalette=palette;ApplyTheme();CaptureWindow(this,Path.Combine(folder,"jianying-progress-"+palette.Name+".png"));Check(jianyingProgress.Palette==palette,"Jianying progress theme");Check(jianyingMessage.Height-jianyingMessage.Padding.Vertical>=jianyingMessage.Font.Height*3,"three progress lines fit");}
                 jianyingCompleted=3;ReportJianying("完成");Check(jianyingProgress.Value==100,"Jianying progress only reaches 100 after all jobs complete");
-            }finally{jianyingRunning=false;jianyingProgress.Visible=false;}
+            }finally{jianyingRunning=false;SetJianyingInputsEnabled(true);jianyingProgress.Visible=false;jianyingBackgroundRecognition.Checked=false;}
+            Check(jianyingBackgroundRecognition.Enabled&&!Directory.Exists(output),"Jianying background option restored without export writes");
             jianyingMode.SelectedIndex=0;Check(!jianyingManuscripts.Enabled&&!jianyingPickManuscripts.Enabled&&jianyingJobs.Rows.Count==0,"Jianying mode clears stale preview");ScanJianyingJobs();Check(jianyingJobs.Rows.Cast<DataGridViewRow>().All(r=>Convert.ToString(r.Cells[4].Value)=="可处理"),"speech mode needs no manuscript");
             jianyingSource.Text+="x";Check(jianyingJobs.Rows.Count==0,"Jianying path edit clears stale preview");
         }

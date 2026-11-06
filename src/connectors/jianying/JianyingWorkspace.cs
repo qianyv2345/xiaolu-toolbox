@@ -11,9 +11,10 @@ using System.Web.Script.Serialization;
 
 namespace Xiaolu.Jianying {
     internal sealed class JianyingWorkspace:ISubtitleWorkspace,IDisposable {
-        readonly LocalOcr ocr;readonly Action<string> report;readonly string profile;
-        DesktopWindow editor;string draftToken,currentMedia;bool empty=true;readonly string session;
-        internal JianyingWorkspace(string runtime,string logFolder,string shortcutProfile,Action<string> progress){session=logFolder;profile=shortcutProfile;report=progress;ocr=new LocalOcr(runtime,logFolder);}
+        readonly LocalOcr ocr;readonly Action<string> report;readonly string profile;readonly bool backgroundRecognition;
+        internal bool RecognitionCanLeaveForeground { get; private set; }
+        DesktopWindow editor;string draftToken,currentMedia;bool empty=true;readonly string session;JianyingShortcuts shortcuts;
+        internal JianyingWorkspace(string runtime,string logFolder,string shortcutProfile,Action<string> progress,bool backgroundRecognition=false){session=logFolder;profile=shortcutProfile;report=progress;this.backgroundRecognition=backgroundRecognition;ocr=new LocalOcr(runtime,logFolder);}
         void Log(string text){Directory.CreateDirectory(session);File.AppendAllText(Path.Combine(session,"automation.log"),DateTime.Now.ToString("O")+" "+text+Environment.NewLine,new UTF8Encoding(false));report(text);}
         static async Task Pause(int milliseconds,CancellationToken token){await Task.Delay(milliseconds,token);}
         async Task<OcrFrame> Main(CancellationToken token){return await ocr.Observe(editor.Handle,token);}
@@ -24,23 +25,21 @@ namespace Xiaolu.Jianying {
         }
         async Task ClickText(IntPtr window,string text,Rectangle? region,CancellationToken token,bool contains=false){var frame=await ocr.Observe(window,token);NativeDesktop.Click(frame,frame.Need(text,region,contains));await Pause(220,token);}
         void Shortcut(IntPtr window,string action){
-            string config=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"JianyingPro","User Data","Config","Shortcut",profile+".json");
-            if(!File.Exists(config))throw new FileNotFoundException("找不到剪映快捷键方案："+profile);
-            var data=new JavaScriptSerializer().DeserializeObject(File.ReadAllText(config,Encoding.UTF8)) as Dictionary<string,object>;
-            var sequence=data["sequence"] as Dictionary<string,object>;object raw;
-            if(!sequence.TryGetValue(action,out raw))throw new InvalidOperationException("当前方案未绑定操作："+action);
-            var values=raw as object[];string shortcut=values==null?"":values.Select(Convert.ToString).FirstOrDefault(v=>!v.Contains("Mouse")&&!v.Contains("Wheel"));
-            if(String.IsNullOrEmpty(shortcut))throw new InvalidOperationException("当前操作没有键盘绑定："+action);
-            SendShortcut(window,shortcut);
+            if(shortcuts==null)shortcuts=JianyingShortcuts.Read(JianyingShortcuts.DefaultRoot,profile);
+            shortcuts.CheckUnchanged();string shortcut;if(!shortcuts.Bindings.TryGetValue(action,out shortcut))throw new InvalidOperationException("当前方案未绑定操作："+action);SendShortcut(window,shortcut);
         }
         internal sealed class ShortcutBinding { internal ushort Key;internal ushort[] Modifiers; }
         internal static ShortcutBinding ParseShortcut(string text){
             string[] parts=text.Split('+');var modifiers=new List<ushort>();ushort key=0;
             foreach(string part in parts){
-                string value=part.ToUpperInvariant();
+                string value=part.Trim().ToUpperInvariant();int function;
                 if(value=="CTRL")modifiers.Add(17);else if(value=="ALT")modifiers.Add(18);else if(value=="SHIFT")modifiers.Add(16);
                 else if(key!=0)throw new InvalidOperationException("快捷键包含多个主键："+text);
                 else if(value=="DEL"||value=="DELETE")key=46;else if(value=="BACKSPACE")key=8;else if(value=="RETURN"||value=="ENTER")key=13;
+                else if(value=="SPACE")key=32;else if(value=="TAB")key=9;else if(value=="HOME")key=36;else if(value=="END")key=35;else if(value=="INSERT")key=45;
+                else if(value=="LEFT")key=37;else if(value=="UP")key=38;else if(value=="RIGHT")key=39;else if(value=="DOWN")key=40;
+                else if(value=="PAGEUP"||value=="PGUP")key=33;else if(value=="PAGEDOWN"||value=="PGDOWN")key=34;
+                else if(value.StartsWith("F")&&Int32.TryParse(value.Substring(1),out function)&&function>=1&&function<=24)key=(ushort)(111+function);
                 else if(value.Length==1&&((value[0]>='A'&&value[0]<='Z')||(value[0]>='0'&&value[0]<='9')))key=value[0];
                 else throw new InvalidOperationException("暂不支持此快捷键绑定："+text);
             }
@@ -59,9 +58,18 @@ namespace Xiaolu.Jianying {
             throw new TimeoutException("等待剪映对话框超时。");
         }
         internal async Task Prepare(CancellationToken token){
+            shortcuts=JianyingShortcuts.Read(JianyingShortcuts.DefaultRoot,profile);shortcuts.CheckUnchanged();
             Log("准备剪映窗口和本地 OCR");
             editor=NativeDesktop.FindEditor();NativeDesktop.Activate(editor.Handle);await Pause(500,token);NativeDesktop.RequireForeground(editor.Handle);
             await ocr.Start(token);var frame=await Main(token);
+            if(backgroundRecognition){
+                Log("检查剪映后台取图兼容性（尚未新建草稿）");
+                var background=await ocr.ObserveBackground(editor.Handle,editor.ProcessId,token);
+                if(!new[]{"开始创作","素材","文本","音频"}.Any(name=>frame.Has(name,null,true)&&background.Has(name,null,true)))
+                    throw new InvalidOperationException("后台取图未能读到剪映主要界面，请关闭“识别时可切出”后重试。尚未新建批处理草稿。");
+                NativeDesktop.RequireForeground(editor.Handle);
+                Log("后台取图初检通过；仅识别等待阶段允许切出");
+            }
             bool fromHome=frame.Has("开始创作",null,true),confirmedNew=fromHome;
             if(fromHome){
                 NativeDesktop.Click(frame,frame.Need("开始创作",null,true));await Pause(5000,token);editor=NativeDesktop.FindEditor();
@@ -137,9 +145,24 @@ namespace Xiaolu.Jianying {
             NativeDesktop.Text(dialog.Handle,path);
             await VerifyInput(dialog.Handle,path,token);
             NativeDesktop.Key(dialog.Handle,13);await Pause(500,token);
-            var frame=await ocr.Observe(dialog.Handle,token);string leaf=Path.GetFileName(path.TrimEnd('\\','/'));
-            if(!frame.Has(leaf,frame.Area(0,0,0.85,0.22),true))throw new InvalidOperationException("文件对话框没有进入指定目录。");
+            // Read the navigated native address instead of OCR of a random folder name.
+            DateTime deadline=DateTime.UtcNow.AddSeconds(5);string actual="";
+            do{
+                NativeDesktop.Key(dialog.Handle,76,17);await Pause(150,token);
+                if(NativeDesktop.FocusedClass(dialog.Handle)!="Edit")throw new InvalidOperationException("无法读取文件对话框地址栏。");
+                actual=NativeDesktop.FocusedText(dialog.Handle);
+                bool matches=SameDirectory(actual,path);
+                NativeDesktop.Key(dialog.Handle,13);
+                if(matches){await Pause(200,token);Log("目录完整路径核对通过："+actual);return;}
+                await Pause(350,token);
+            }while(DateTime.UtcNow<deadline);
+            throw new InvalidOperationException("文件对话框没有进入指定目录。实际路径："+actual);
         }
+        internal static bool SameDirectory(string actual,string expected){
+            if(String.IsNullOrWhiteSpace(actual)||String.IsNullOrWhiteSpace(expected)||!Path.IsPathRooted(actual)||!Path.IsPathRooted(expected))return false;
+            try{return String.Equals(Path.GetFullPath(actual).TrimEnd('\\','/'),Path.GetFullPath(expected).TrimEnd('\\','/'),StringComparison.OrdinalIgnoreCase);}catch{return false;}
+        }
+        internal static bool CanRetryRecognitionFocus(int editorProcess,int activeProcess){return editorProcess>0&&editorProcess==activeProcess;}
         public async Task ImportSingle(SubtitleJob job,CancellationToken token){
             Log("定位素材页，准备导入："+Path.GetFileName(job.MediaPath));
             await CheckOwnedDraft(token);var frame=await Main(token);
@@ -215,20 +238,51 @@ namespace Xiaolu.Jianying {
                 input=await WaitText(dialog.Handle,"开始匹配",token);Log("提交文稿匹配");
                 NativeDesktop.Click(input,input.Need("开始匹配"));
             }else NativeDesktop.Click(frame,frame.Need("开始识别",frame.Area(0.08,0.1,0.62,0.55)));
-            Log(mode==SubtitleMode.Manuscript?"等待剪映文稿匹配":"等待剪映智能识别");
-            DateTime deadline=DateTime.UtcNow.AddMinutes(10),started=DateTime.UtcNow;int stable=0;DateTime nextReport=started;
-            while(DateTime.UtcNow<deadline){
-                await Pause(1000,token);IntPtr active=NativeDesktop.GetForegroundWindow();
+            RecognitionCanLeaveForeground=backgroundRecognition;
+            try{
+                Log((mode==SubtitleMode.Manuscript?"等待剪映文稿匹配":"等待剪映智能识别")+(backgroundRecognition?"；现在可切出，勿最小化或锁屏":""));
+                await RecognitionWait.Run(ObserveRecognition,editor.Handle,RecognitionEditorIsForeground,async t=>{
+                    RecognitionCanLeaveForeground=false;Log("字幕画面已确认，开始复核专用草稿；请保持剪映前台");await CheckOwnedDraft(t);
+                },Log,
+                    backgroundRecognition,mode==SubtitleMode.Manuscript?"文稿匹配":"智能识别",token);
+            }finally{RecognitionCanLeaveForeground=false;}
+        }
+        internal static DesktopWindow RecognitionWindow(DesktopWindow editor,IList<DesktopWindow> windows){
+            var owned=windows.Where(w=>w.ProcessId==editor.ProcessId).ToArray();
+            if(!owned.Any(w=>w.Handle==editor.Handle))throw new InvalidOperationException("原剪映编辑器已关闭，已停止后台等待。");
+            var dialogs=owned.Where(w=>w.Handle!=editor.Handle).ToArray();
+            if(dialogs.Length>1)throw new InvalidOperationException("识别期间出现多个剪映窗口，无法确定当前进度，请检查后重试。");
+            return dialogs.Length==1?dialogs[0]:owned.Single(w=>w.Handle==editor.Handle);
+        }
+        bool RecognitionEditorIsForeground(){
+            NativeDesktop.CheckEscape();
+            BackgroundCapture.RequireTarget(editor.Handle,editor.ProcessId);
+            return NativeDesktop.GetForegroundWindow()==editor.Handle;
+        }
+        async Task<OcrFrame> ObserveRecognition(CancellationToken token){
+            NativeDesktop.CheckEscape();
+            if(!backgroundRecognition){
+                IntPtr active=NativeDesktop.GetForegroundWindow();
                 if(NativeDesktop.ProcessId(active)!=editor.ProcessId)throw new InvalidOperationException("识别期间窗口焦点切换，已暂停。");
-                var observation=await ocr.Observe(active,token);
-                if(DateTime.UtcNow>=nextReport){Log("等待剪映"+(mode==SubtitleMode.Manuscript?"文稿匹配":"智能识别")+"完成（已等待 "+(int)(DateTime.UtcNow-started).TotalSeconds+" 秒）");nextReport=DateTime.UtcNow.AddSeconds(5);}
-                foreach(string error in new[]{"识别失败","匹配失败","积分不足","网络错误","请登录","立即购买"})if(observation.Has(error,null,true))throw new InvalidOperationException("剪映提示："+error);
-                var inspector=observation.Area(0.45,0.035,0.3,0.11);
-                bool subtitleTools=observation.Has("字幕",inspector)||(observation.Has("文本",inspector)&&observation.Has("动画",inspector)&&observation.Has("朗读",inspector)&&observation.Has("数字人",inspector));
-                bool done=active==editor.Handle&&!observation.Has("识别中",null,true)&&subtitleTools;
-                stable=done?stable+1:0;if(stable>=2){await CheckOwnedDraft(token);Log("字幕已生成");return;}
+                try{return await ocr.Observe(active,token);}
+                catch(ForegroundChangedException){
+                    if(!CanRetryRecognitionFocus(editor.ProcessId,NativeDesktop.ProcessId(NativeDesktop.GetForegroundWindow())))throw;
+                    Log("剪映识别窗口切换，重新读取当前进度");return null;
+                }
             }
-            throw new TimeoutException("等待字幕识别超过10分钟，已停止。");
+            BackgroundCapture.RequireTarget(editor.Handle,editor.ProcessId);
+            var target=RecognitionWindow(editor,NativeDesktop.Windows(editor.ProcessId));
+            try{
+                // On return, use the visible current frame; background completion alone never authorizes export.
+                if(NativeDesktop.GetForegroundWindow()==target.Handle)return await ocr.Observe(target.Handle,token);
+                return await ocr.ObserveBackground(target.Handle,editor.ProcessId,token);
+            }
+            catch(ForegroundChangedException){return null;}
+            catch(InvalidOperationException){
+                // A progress dialog can close during capture; only that disappearance is retryable.
+                if(target.Handle==editor.Handle||NativeDesktop.Windows(editor.ProcessId).Any(w=>w.Handle==target.Handle))throw;
+                Log("剪映进度窗口已关闭，重新读取编辑器");return null;
+            }
         }
         async Task<OcrFrame> ExportFrame(IntPtr window,CancellationToken token){return await ocr.Observe(window,token);}
         async Task<OcrFrame> WaitText(IntPtr window,string text,CancellationToken token,bool contains=false){

@@ -160,7 +160,7 @@ function M.media(timeline)
                 local name=item:GetName() or '未命名片段'
                 local ok,path,reason=pcall(function()
                     local media=item:GetMediaPoolItem()
-                    if not media then return nil,'无源文件入口：可能为标题、生成器或复合内容' end
+                    if not media then return nil,'无独立源文件，未单独复制。调整片段、标题或生成器通常无需复制源文件；复合内容及外部依赖仍需核对' end
                     local props=media:GetClipProperty() or {}
                     local source=props['File Path']
                     if type(source)~='string' or source=='' then
@@ -177,7 +177,7 @@ function M.media(timeline)
                 if ok and path then
                     files[#files+1]={source=path,clip=name,track=kind..' '..track}
                 else
-                    issues[#issues+1]={clip=name,track=kind..' '..track,reason=ok and reason or tostring(path)}
+                    issues[#issues+1]={clip=name,track=kind..' '..track,reason=ok and reason or tostring(path),severity=ok and 'review' or 'error'}
                 end
             end
         end
@@ -353,7 +353,7 @@ function M.prepare(timeline,options,resolve,job,index,entry)
     if options.media then
         local ok,media=pcall(M.media,timeline)
         if ok then plan.files=media.files; plan.issues=media.issues
-        else plan.issues={{clip=timeline:GetName(),track='',reason='素材清单读取失败：'..tostring(media)}} end
+        else plan.issues={{clip=timeline:GetName(),track='',reason='素材清单读取失败：'..tostring(media),severity='error'}} end
     end
     return plan
 end
@@ -383,23 +383,46 @@ function M.render_presets(project)
     end
     table.sort(names); return names
 end
-function M.queue_render(project,entries,preset,target,onResult)
-    assert(not project:IsRenderingInProgress(),'正在渲染，请等待渲染结束后再添加任务')
-    assert(#entries>0,'请至少勾选一条时间线')
-    local found=false
-    for _,name in ipairs(M.render_presets(project)) do if name==preset then found=true end end
-    assert(found,'请选择现有渲染预设；预设已变更时请刷新预设')
-    if target and target~='' then
-        local exists,isdir=M.exists(target); assert(exists and isdir,'渲染输出目录不存在：'..target)
+local function restore_render_timeline(project,original,check)
+    if not original then return end
+    local ok,err=pcall(function()
+        if check then check() end
+        local originalId=identity(original)
+        if not originalId or identity(project:GetCurrentTimeline())~=originalId then
+            assert(project:SetCurrentTimeline(original)==true,'无法恢复原来的当前时间线')
+            if originalId then assert(identity(project:GetCurrentTimeline())==originalId,'原时间线选择未恢复') end
+        end
+    end)
+    if not ok then return '无法恢复原来的当前时间线：'..tostring(err) end
+end
+function M.queue_render(project,entries,preset,target,onResult,context)
+    context=context or {}
+    if context.check then context.check() end
+    if not context.validated then
+        assert(not project:IsRenderingInProgress(),'正在渲染，请等待渲染结束后再添加任务')
+        assert(#entries>0,'请至少勾选一条时间线')
+        local found=false
+        for _,name in ipairs(M.render_presets(project)) do if name==preset then found=true end end
+        assert(found,'请选择现有渲染预设；预设已变更时请刷新预设')
+        if target and target~='' then
+            local exists,isdir=M.exists(target); assert(exists and isdir,'渲染输出目录不存在：'..target)
+        end
     end
-    local original=project:GetCurrentTimeline()
+    local original
+    if not context.deferRestore then original=project:GetCurrentTimeline() end
     local results={}
     local ok,err=pcall(function()
         for _,entry in ipairs(entries) do
+            if context.check then context.check() end
             local result={name=entry.name,sourceFolder=entry.sourceFolder,timelineId=entry.timelineId,
                 timelineIndex=entry.index,preset=preset,status='failed'}
             local added,message=pcall(function()
-                assert(project:SetCurrentTimeline(entry.timeline)==true,'无法切换到该时间线')
+                assert(not project:IsRenderingInProgress(),'正在渲染，请等待渲染结束后再添加任务')
+                local targetId=identity(entry.timeline)
+                if not targetId or identity(project:GetCurrentTimeline())~=targetId then
+                    assert(project:SetCurrentTimeline(entry.timeline)==true,'无法切换到该时间线')
+                end
+                if targetId then assert(identity(project:GetCurrentTimeline())==targetId,'目标时间线尚未激活') end
                 assert(project:LoadRenderPreset(preset)==true,'无法加载渲染预设')
                 local settings={CustomName=entry.name,SelectAllFrames=true}
                 if target and target~='' then settings.TargetDir=target end
@@ -420,11 +443,7 @@ function M.queue_render(project,entries,preset,target,onResult)
             if onResult then onResult(entry,result) end
         end
     end)
-    local restored,restoreError=true,nil
-    if original then
-        local call,value=pcall(function() return project:SetCurrentTimeline(original) end)
-        restored=call and value==true; if not restored then restoreError='无法恢复原来的当前时间线' end
-    end
+    local restoreError=restore_render_timeline(project,original,context.check)
     if not ok then error(tostring(err)..(restoreError and '；'..restoreError or '')) end
     return results,restoreError
 end
@@ -464,17 +483,23 @@ function M.start_render_batch(project,results,expected,guard)
     assert(project:StartRendering(ids)==true,'达芬奇未接受开始渲染；任务已保留在队列中，请在达芬奇中检查后启动')
     return true
 end
-function M.queue_configs(project,entries,configs,onResult)
+function M.queue_configs(project,entries,configs,onResult,check)
+    if check then check() end
     M.render_validate(project,entries,configs)
+    local original=project:GetCurrentTimeline()
     local results,warnings={},{}
-    for _,config in ipairs(configs) do
-        local batch,warning=M.queue_render(project,entries,config.preset,config.target or '',function(entry,result)
-            result.target=config.target or ''
-            if onResult then onResult(entry,result) end
-        end)
-        for _,result in ipairs(batch) do results[#results+1]=result end
-        if warning then warnings[#warnings+1]=warning end
-    end
+    local ok,err=pcall(function()
+        for _,config in ipairs(configs) do
+            local batch=M.queue_render(project,entries,config.preset,config.target or '',function(entry,result)
+                result.target=config.target or ''
+                if onResult then onResult(entry,result) end
+            end,{validated=true,deferRestore=true,check=check})
+            for _,result in ipairs(batch) do results[#results+1]=result end
+        end
+    end)
+    local warning=restore_render_timeline(project,original,check)
+    if not ok then error(tostring(err)..(warning and '；'..warning or ''),0) end
+    if warning then warnings[#warnings+1]=warning end
     return results,warnings
 end
 
@@ -973,20 +998,23 @@ local function folderContains(folder,mediaId)
     for _,item in ipairs(folder:GetClipList() or {}) do if identity(item)==mediaId then return true end end
     return false
 end
-function M.copy_one(project,entry)
+function M.copy_one(project,entry,guard)
+    guard=guard or function() end
+    guard()
     M.copy_validate(project,{entry})
     local pool=project:GetMediaPool()
     local target=M.copy_target(project,entry.targetFolder)
     local before={}
     for i=1,project:GetTimelineCount() do before[identity(project:GetTimelineByIndex(i)) or tostring(i)]=true end
-    assert(project:SetCurrentTimeline(entry.timeline)==true,'无法切换到源时间线')
-    assert(pool:SetCurrentFolder(target.folder)==true,'无法选择目标文件夹')
+    guard();assert(project:SetCurrentTimeline(entry.timeline)==true,'无法切换到源时间线')
+    guard();assert(pool:SetCurrentFolder(target.folder)==true,'无法选择目标文件夹')
     assert(sameFolder(pool:GetCurrentFolder(),target.folder),'目标文件夹切换未生效，未执行复制')
-    local copy=assert(entry.timeline:DuplicateTimeline(entry.newName),'达芬奇未能复制时间线')
+    guard();local copy=assert(entry.timeline:DuplicateTimeline(entry.newName),'达芬奇未能复制时间线')
+    guard()
     local id=identity(copy)
     assert(id and not before[id],'未能确认新副本，已停止后续复制')
     if copy:GetName()~=entry.newName then
-        assert(copy:SetName(entry.newName)==true,'副本已创建，但命名失败：'..tostring(copy:GetName()))
+        guard();assert(copy:SetName(entry.newName)==true,'副本已创建，但命名失败：'..tostring(copy:GetName()))
     end
     assert(copy:GetName()==entry.newName,'副本已创建，但名称回读不一致')
     local found=false
@@ -997,7 +1025,7 @@ function M.copy_one(project,entry)
     local sourceMedia=assert(entry.timeline:GetMediaPoolItem(),'无法确认源时间线的媒体池标识')
     assert(identity(sourceMedia) and mediaId~=identity(sourceMedia),'副本标识与原时间线不区分，已停止放置')
     if not folderContains(target.folder,mediaId) then
-        assert(pool:MoveClips({media},target.folder)==true,'副本已创建，但放入目标文件夹失败：'..entry.targetPath)
+        guard();assert(pool:MoveClips({media},target.folder)==true,'副本已创建，但放入目标文件夹失败：'..entry.targetPath)
     end
     assert(folderContains(target.folder,mediaId),'副本已创建，但未能在目标文件夹确认：'..entry.targetPath)
     assert(entry.timeline:GetName()==entry.oldName,'源时间线名称发生变化，请检查项目')
@@ -1216,6 +1244,73 @@ end
 local function syncPathMatches(actual,key)
     return actual==key or (actual and actual:find('%[') and actual:match('^(.*)\\')==key:match('^(.*)\\'))
 end
+-- Only ordinary audio/video files use list imports. Images, RAW/spanned media
+-- and subtitles retain the single-file path (including sequence handling).
+local syncBatchExtensions={}
+for ext in ('mp4 mov mxf avi mkv webm m4v mpg mpeg wmv flv wav mp3 aif aiff flac aac m4a ogg wma'):gmatch('%S+') do syncBatchExtensions[ext]=true end
+function M.sync_can_batch(node)
+    return node.kind=='file' and syncBatchExtensions[(node.path:match('%.([^%.]+)$') or ''):lower()]==true
+end
+function M.sync_import_batch(pool,folder,pending,context)
+    assert(#pending>0 and #pending<=16,'同步批次大小无效')
+    local function guard() if context and context.guard then context.guard() end end
+    guard()
+    local original=assert(pool:GetCurrentFolder(),'无法读取媒体池当前位置')
+    local paths,byPath,results={},{},{}
+    for _,entry in ipairs(pending) do
+        assert(not byPath[entry.key],'同步批次包含重复路径')
+        paths[#paths+1]=entry.node.path;byPath[entry.key]=entry
+    end
+    local anomalous=false
+    local ok,message=pcall(function()
+        guard()
+        assert(pool:SetCurrentFolder(folder)==true and sameFolder(pool:GetCurrentFolder(),folder),'无法切换到同步文件夹')
+        for _,entry in ipairs(pending) do if M.sync_trace then M.sync_trace('import_request',{path=entry.node.path,folderId=identity(folder),source=context and context.source or '',originalFolderId=identity(original),batchSize=#pending}) end end
+        guard()
+        local clips=pool:ImportMedia(paths)
+        guard()
+        assert(type(clips)=='table','格式不支持或导入失败')
+        local returned,matched={},{}
+        -- Resolve arrays may contain non-item metadata such as __flags.
+        for _,clip in ipairs(clips) do
+            local id,path=identity(clip),syncClipPath(clip)
+            returned[#returned+1]={id=id,path=path or ''}
+            if path and not byPath[path] then
+                if M.sync_trace then M.sync_trace('import_anomaly',{requested=paths,returned=path,folderId=identity(folder)}) end
+                anomalous=true;error('导入返回了其他路径的素材，已停止该同步任务，请检查详细日志')
+            end
+            if id and path then matched[path]={id=id,clip=clip} end
+        end
+        if M.sync_trace then M.sync_trace('import_result',{requested=paths,folderId=identity(folder),clips=returned,batchSize=#pending}) end
+        -- One destination read per batch, validating both identity and path.
+        local present={}
+        for _,clip in ipairs(folder:GetClipList() or {}) do local id=identity(clip);if id then present[id]=syncClipPath(clip) end end
+        for i,entry in ipairs(pending) do
+            local match=matched[entry.key]
+            if match and present[match.id]==entry.key then
+                entry.records[entry.key]={fingerprint=entry.node.fingerprint,clipId=match.id};entry.failed[entry.key]=nil
+                entry.index.byId[match.id]=match.clip;entry.index.byPath[entry.key]=match.clip;entry.index.paths[match.id]=entry.key
+                results[i]={kind='imported',message='已同步'}
+            else results[i]={kind='failed',message='未能在目标文件夹确认素材，未移动现有素材'} end
+        end
+    end)
+    -- Never restore an old folder handle after the user changes projects.
+    guard()
+    local restoreOk,restored=pcall(function() return pool:SetCurrentFolder(original)==true and sameFolder(pool:GetCurrentFolder(),original) end)
+    assert(restoreOk and restored,'无法恢复媒体池位置，自动同步已暂停')
+    if anomalous then error(message) end
+    for i,entry in ipairs(pending) do
+        local result=ok and results[i] or {kind='failed',message=tostring(message):gsub('^.-:%d+: ','')}
+        results[i]=result
+        if result.kind=='imported' then
+            if M.sync_trace then M.sync_trace('import_verified',{path=entry.node.path,clipId=entry.records[entry.key].clipId,folderId=identity(folder),restoredFolderId=identity(original),batchSize=#pending}) end
+        else
+            entry.failed[entry.key]=entry.node.fingerprint
+            if M.sync_trace then M.sync_trace('import_failed',{path=entry.node.path,folderId=identity(folder),error=result.message,batchSize=#pending}) end
+        end
+    end
+    return results
+end
 function M.sync_file(pool,folder,node,records,observed,failed,retry,indexes,context)
     local key=M.sync_key(node.path);local record=records[key]
     if context and context.source then
@@ -1253,6 +1348,10 @@ function M.sync_file(pool,folder,node,records,observed,failed,retry,indexes,cont
         syncWaiting[key]=reason;return 'waiting',reason
     end
     if syncWaiting[key] then if M.sync_trace then M.sync_trace('file_ready',{path=node.path}) end;syncWaiting[key]=nil end
+    if context and context.pending and M.sync_can_batch(node) then
+        context.pending[#context.pending+1]={key=key,node=node,index=index,records=records,failed=failed}
+        return 'queued','等待本批导入'
+    end
     local original=assert(pool:GetCurrentFolder(),'无法读取媒体池当前位置')
     local anomalous=false
     local ok,message=pcall(function()
@@ -1287,6 +1386,119 @@ function M.sync_file(pool,folder,node,records,observed,failed,retry,indexes,cont
     if not ok then if M.sync_trace then M.sync_trace('import_failed',{path=node.path,folderId=identity(folder),error=tostring(message)}) end;failed[key]=node.fingerprint;return 'failed',tostring(message):gsub('^.-:%d+: ','') end
     if M.sync_trace then M.sync_trace('import_verified',{path=node.path,clipId=records[key].clipId,folderId=identity(folder),restoredFolderId=identity(original)}) end
     return 'imported','已同步'
+end
+
+-- One-to-many episode mapping. Keep the first timeline and duplicate only the
+-- additional targets. Validate the entire batch before any project mutation.
+function M.episode_split_plan(project,entries,rows)
+    assert(type(rows)=='table' and #rows==#entries and #rows>0,'拆集表与时间线不一致，请重新预览')
+    assert(not project:IsRenderingInProgress(),'正在渲染，请等待渲染结束')
+    local selected,targets,plan,total={},{},{},0
+    local live={}
+    for i=1,project:GetTimelineCount() do local t=assert(project:GetTimelineByIndex(i));local id=assert(identity(t),'无法确认时间线标识');live[id]=t end
+    for i,entry in ipairs(entries) do
+        local row=rows[i]
+        assert(type(row)=='table' and row.id==entry.timelineId and not selected[row.id],'拆集表中的时间线重复或顺序已变化')
+        assert(live[row.id] and live[row.id]:GetName()==row.oldName,'原名称已变化，请重新预览')
+        selected[row.id]=true
+        assert(type(row.names)=='table' and #row.names>0,'目标集数不能为空')
+        local item={timeline=entry.timeline,timelineId=entry.timelineId,oldName=row.oldName,names={},expected=row.oldName}
+        for _,name in ipairs(row.names) do
+            assert(type(name)=='string' and name:find('%S') and not name:find('[%z\1-\31]'),'目标名称不能为空或包含控制字符')
+            assert(not targets[name],'目标名称重复：'..name);targets[name]=true
+            item.names[#item.names+1]=name;total=total+1;assert(total<=999,'每批最多生成 999 条目标时间线')
+        end
+        if #item.names>1 then
+            local target=M.copy_target(project,entry.sourceFolderObject)
+            item.targetFolder=target.folder;item.targetPath=target.path
+        end
+        plan[#plan+1]=item
+    end
+    for id,t in pairs(live) do assert(selected[id] or not targets[t:GetName()],'目标名称被表外时间线占用：'..t:GetName()) end
+    return plan,total
+end
+
+function M.episode_split_apply(project,plan,guard,progress)
+    guard=guard or function() end;progress=progress or function() end
+    guard()
+    local pool=project:GetMediaPool();local oldTimeline=project:GetCurrentTimeline();local oldFolder=pool:GetCurrentFolder()
+    local initial,used={},{}
+    for i=1,project:GetTimelineCount() do local t=project:GetTimelineByIndex(i);initial[identity(t)]=true;used[t:GetName()]=true end
+    for _,entry in ipairs(plan) do for _,name in ipairs(entry.names) do used[name]=true end end
+    local serial=0
+    local function temporary()
+        local name
+        repeat serial=serial+1;name='__小鹿拆集_'..os.time()..'_'..serial until not used[name]
+        used[name]=true;return name
+    end
+    local function rename(entry,name)
+        guard();assert(not project:IsRenderingInProgress(),'正在渲染，拆集已停止')
+        assert(entry.timeline:GetName()==entry.expected,'时间线名称在执行期间变化：'..entry.oldName)
+        local found=false
+        for i=1,project:GetTimelineCount() do local t=project:GetTimelineByIndex(i)
+            if identity(t)==entry.timelineId then found=true else assert(t:GetName()~=name,'名称在执行期间被占用：'..name) end
+        end
+        assert(found,'原时间线已移除：'..entry.oldName)
+        -- Retain both possible values if SetName throws or its reply is lost.
+        entry.attempted=name;guard();local accepted=entry.timeline:SetName(name)
+        guard();local actual=entry.timeline:GetName()
+        assert(accepted==true and actual==name,'改名未确认：'..entry.oldName..' → '..name)
+        entry.expected=name;entry.attempted=nil
+    end
+    local total,done,copies=0,0,0
+    for _,entry in ipairs(plan) do total=total+#entry.names-1;if entry.oldName~=entry.names[1] then total=total+2 end end
+    local copying=false
+    local ok,err=pcall(function()
+        -- Stage every changed source first, so swaps and arbitrary ordering work.
+        for _,entry in ipairs(plan) do if entry.oldName~=entry.names[1] then
+            entry.temp=temporary();rename(entry,entry.temp);done=done+1;progress(done,total,'正在腾出编号：'..entry.oldName,entry)
+        end end
+        for _,entry in ipairs(plan) do if entry.temp then
+            rename(entry,entry.names[1]);done=done+1;progress(done,total,'已改名：'..entry.oldName..' → '..entry.names[1],entry)
+        end end
+        copying=true
+        for _,entry in ipairs(plan) do for index=2,#entry.names do
+            guard()
+            M.copy_one(project,{timeline=entry.timeline,timelineId=entry.timelineId,oldName=entry.names[1],newName=entry.names[index],targetFolder=entry.targetFolder,targetPath=entry.targetPath},guard)
+            copies=copies+1;done=done+1;progress(done,total,'已复制：'..entry.names[index],entry)
+        end end
+    end)
+    local recovery=''
+    -- Before any duplication, a failed rename can be restored without deleting
+    -- timelines. Two passes also handle a failed swap. Never restore a project
+    -- that is no longer active or overwrite an externally edited name.
+    if not ok and not copying then
+        local restored,reason=pcall(function()
+            guard()
+            for _,entry in ipairs(plan) do
+                local current=entry.timeline:GetName()
+                assert(current==entry.expected or current==entry.attempted,'名称已被其他操作修改，停止恢复：'..entry.oldName)
+                entry.expected=current;entry.attempted=nil
+            end
+            for _,entry in ipairs(plan) do if entry.expected~=entry.oldName then rename(entry,temporary()) end end
+            for _,entry in ipairs(plan) do if entry.expected~=entry.oldName then rename(entry,entry.oldName) end end
+        end)
+        recovery=restored and '；原时间线名称已恢复' or ('；名称恢复未完成：'..tostring(reason))
+    end
+    local results={}
+    local readOk,readError=pcall(function()
+        guard()
+        local live={}
+        for i=1,project:GetTimelineCount() do local t=project:GetTimelineByIndex(i);live[identity(t)]=t end
+        for _,entry in ipairs(plan) do local t=live[entry.timelineId]
+            results[#results+1]={id=entry.timelineId,message=entry.oldName..' → '..(t and t:GetName() or '时间线已不存在')}
+        end
+        for id,t in pairs(live) do if not initial[id] then results[#results+1]={id=id,message='新增时间线（当前名称）：'..t:GetName()} end end
+    end)
+    if not readOk then results[#results+1]={message='无法回读实际结果，请切回原项目核对：'..tostring(readError)} end
+    local restoreOk,restoreError=pcall(function()
+        guard()
+        if oldTimeline then guard();assert(project:SetCurrentTimeline(oldTimeline)==true and identity(project:GetCurrentTimeline())==identity(oldTimeline),'恢复原时间线失败') end
+        if oldFolder then guard();assert(pool:SetCurrentFolder(oldFolder)==true and sameFolder(pool:GetCurrentFolder(),oldFolder),'恢复原媒体池位置失败') end
+    end)
+    local message=ok and ('拆集处理完成，已确认新增 '..copies..' 条副本；时间线内容未删减。') or ('拆集已停止：'..tostring(err)..recovery..'。已确认新增 '..copies..' 条副本；请核对下方实际名称，不要直接重试原表。')
+    if not restoreOk then message=message..' 原工作位置未恢复：'..tostring(restoreError) end
+    return {message=message,failed=(ok and readOk and restoreOk) and 0 or 1,results=results,copies=copies}
 end
 
 return M

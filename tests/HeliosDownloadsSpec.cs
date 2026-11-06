@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.IO;
 using System.Linq;
 using System.Text;
@@ -74,6 +74,22 @@ namespace Xiaolu.Desktop {
                     int count=restored.Rows().Length;restored.Scan(Existing(Clip(1,0,"regenerated")));Wait(restored);Check(restored.Rows().Length==count,"restart preserves numbering and completed dedup");
                     restored.Scan(Scan(Clip(1,0,"afterrestart")));Wait(restored);Check(restored.Rows().Any(r=>Data.Text(r,"name").StartsWith("60-01-04-")),"restart continues video sequence");
                 }
+                using(var clean=new HeliosDownloads(Path.Combine(root,"clean"),Mp4)){
+                    Directory.CreateDirectory(Path.Combine(root,"clean-videos"));clean.Configure(Path.Combine(root,"clean-videos"),true);clean.Bind(project);
+                    clean.Scan(Existing(Clip(1,0,"old1")));Wait(clean);
+                    string saved=Data.Text(clean.Rows()[0],"path");clean.ClearRecords(false);
+                    Check(clean.Rows().Length==0&&File.Exists(saved),"clear history retains file and removes visible row");
+                    clean.Scan(Existing(Clip(1,0,"old1")));Wait(clean);Check(clean.Rows().Length==0,"cleared download remains deduplicated");
+                    clean.Scan(Scan(Clip(2,0,"bad","")));Check(clean.Rows().Length==1,"new skip visible");
+                    clean.ClearRecords(true);clean.Scan(Scan(Clip(2,0,"bad","")));Check(clean.Rows().Length==0,"dismissed skip stays cleared on poll");
+                    clean.Scan(Scan(Clip(2,0,"newbad","")));Check(clean.Rows().Length==1,"new video can report fresh skip");
+                    clean.ClearRecords(true);
+                }
+                using(var clean=new HeliosDownloads(Path.Combine(root,"clean"),Mp4)){
+                    Check(clean.Rows().Length==0,"history cleanup survives restart");
+                    clean.Scan(Existing(Clip(1,0,"old1")));Wait(clean);Check(clean.Rows().Length==0,"restart retains completed dedup");
+                    clean.Scan(Scan(Clip(1,0,"new1")));Wait(clean);Check(Data.Text(clean.Rows()[0],"name").StartsWith("60-01-02-"),"cleanup retains version sequence");
+                }
                 Check(HeliosDownloads.ParseShotNumber("060-3a",60)=="03A","padding and lowercase supplement normalize");
                 Reject(()=>HeliosDownloads.ParseShotNumber("59-03",60),"episode mismatch rejected");
                 Reject(()=>HeliosDownloads.ParseShotNumber("60-00",60),"zero shot rejected");
@@ -125,6 +141,7 @@ namespace Xiaolu.Desktop {
                 var entered=new ManualResetEvent(false);var release=new ManualResetEvent(false);
                 using(var atomic=new HeliosDownloads(Path.Combine(root,"atomic"),(url,path)=>{Mp4(url,path);entered.Set();release.WaitOne(3000);})){atomic.Configure(downloads,true);atomic.Bind(project);atomic.Scan(Existing(Clip(8,0,"atomic")));
                     Check(entered.WaitOne(3000),"download entered temporary stage");string final=Data.Text(atomic.Rows()[0],"path");Check(!File.Exists(final)&&File.Exists(final+".xiaolu-part"),"in-progress transfer has no importable MP4 path");
+                    atomic.ClearRecords(false);Check(atomic.Rows().Length==1,"cleanup retains in-progress row");
                     Reject(()=>atomic.Configure(Path.GetTempPath(),true),"directory changes blocked while queued");release.Set();Wait(atomic);Check(File.Exists(final)&&!File.Exists(final+".xiaolu-part"),"completed transfer atomically becomes visible");
                 }
                 Console.WriteLine("PASS "+checks+" Helios download checks (simulated transfers)");return 0;

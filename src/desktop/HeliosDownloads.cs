@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.IO;
 using System.Net;
 using System.Net.Sockets;
@@ -15,6 +15,7 @@ namespace Xiaolu.Desktop {
     internal sealed class HeliosDownloads:IDisposable {
         internal const int Port=18797;
         readonly object gate=new object();
+        string lastScan="";
         readonly string settingsPath,statePath;
         readonly Action<string,string> transfer;
         Dictionary<string,object> settings,state;
@@ -73,6 +74,7 @@ namespace Xiaolu.Desktop {
             if(Data.Text(settings,"token")==""){byte[] bytes=new byte[32];using(var rng=RandomNumberGenerator.Create())rng.GetBytes(bytes);settings["token"]=Convert.ToBase64String(bytes);SaveSettings();}
             if(!state.ContainsKey("groups"))state["groups"]=Data.Map();
             if(!state.ContainsKey("jobs"))state["jobs"]=Data.Map();
+            if(!state.ContainsKey("dismissedNotes"))state["dismissedNotes"]=Data.Map();
             foreach(var job in Jobs())if(Data.Text(job,"status")=="下载中"||Data.Text(job,"status")=="排队中"){job["status"]="已中断";job["error"]="请在插件点击补下载重试";}
             SaveState();
         }
@@ -106,8 +108,16 @@ namespace Xiaolu.Desktop {
         }
         internal void Unbind(){lock(gate){if(queued.Count>0)throw new InvalidOperationException("请等待下载结束。");numberingNotes.Clear();settings["project"]="";settings["enabled"]=false;settings["extensionOrigin"]="";byte[] bytes=new byte[32];using(var rng=RandomNumberGenerator.Create())rng.GetBytes(bytes);settings["token"]=Convert.ToBase64String(bytes);SaveSettings();}Notify();}
         IEnumerable<Dictionary<string,object>> Jobs(){return Data.Obj(state["jobs"]).Values.Select(Data.Obj);}
-        internal object[] Rows(){lock(gate)return numberingNotes.Values.SelectMany(n=>n).Concat(Jobs().OrderByDescending(j=>Data.Text(j,"created"))).Select(j=>Data.Parse(Data.Serialize(j))).ToArray();}
-        internal object Status(){lock(gate)return Data.Map("ok",true,"namingVersion",2,"enabled",Enabled,"root",Root,"project",Project,"queued",queued.Count,"completed",Jobs().Count(j=>Data.Text(j,"status")=="已完成"),"failed",Jobs().Count(j=>Data.Text(j,"status")=="失败"||Data.Text(j,"status")=="已中断"),"skipped",numberingNotes.Values.Sum(n=>n.Length));}
+        IEnumerable<object> VisibleNotes(){return numberingNotes.Values.SelectMany(n=>n).Where(n=>!Data.Bool(state["dismissedNotes"],Data.Text(n,"noticeKey")));}
+        internal void ClearRecords(bool skippedOnly){
+            lock(gate){
+                foreach(var note in VisibleNotes().ToArray())Data.Obj(state["dismissedNotes"])[Data.Text(note,"noticeKey")]=true;
+                if(!skippedOnly)foreach(var job in Jobs())if(!queued.Contains(Data.Text(job,"key")))job["hidden"]=true;
+                SaveState();
+            }Notify();
+        }
+        internal object[] Rows(){lock(gate)return VisibleNotes().Concat(Jobs().Where(j=>!Data.Bool(j,"hidden")).OrderByDescending(j=>Data.Text(j,"created"))).Select(j=>Data.Parse(Data.Serialize(j))).ToArray();}
+        internal object Status(){lock(gate)return Data.Map("ok",true,"namingVersion",2,"enabled",Enabled,"root",Root,"project",Project,"queued",queued.Count,"completed",Jobs().Count(j=>Data.Text(j,"status")=="已完成"),"failed",Jobs().Count(j=>Data.Text(j,"status")=="失败"||Data.Text(j,"status")=="已中断"),"skipped",VisibleNotes().Count(),"lastScan",lastScan);}
         internal static string ParseShotNumber(string number,int episode){
             var match=System.Text.RegularExpressions.Regex.Match(number??"",@"\A([0-9]{1,5})-([0-9]{1,5})([A-Za-z]?)\z");
             if(!match.Success)throw new InvalidOperationException("编号格式错误，请在提示词第一行写 提示词编号：59-03。");
@@ -139,6 +149,7 @@ namespace Xiaolu.Desktop {
                 var map=Data.Obj(Data.Get(groups,chapterKey));groups[chapterKey]=map;
                 bool first=!map.ContainsKey("initialized"),existing=Data.Bool(request,"includeExisting");
                 var observed=Data.Obj(Data.Get(map,"observed"));map["observed"]=observed;
+                lastScan=DateTime.Now.ToString("HH:mm:ss");
                 int accepted=0;var notes=new List<object>();
                 for(int index=0;index<clips.Length;index++){
                     var clip=clips[index];string id=Data.Text(clip,"id"),url=Data.Text(clip,"url");
@@ -152,7 +163,7 @@ namespace Xiaolu.Desktop {
                         if(number=="")throw new InvalidOperationException(Data.Text(clip,"numberError")==""?"未设置编号，请在提示词第一行写 提示词编号：59-03。":"编号格式错误，请在提示词第一行写 提示词编号：59-03。");
                         shot=ParseShotNumber(number,episode);
                     }catch(InvalidOperationException error){
-                        notes.Add(Data.Map("episode",episode,"clip",Convert.ToInt32(id),"name","","status","已跳过","error",error.Message));continue;
+                        notes.Add(Data.Map("noticeKey",Hash(chapterKey+":"+id+":"+identity+":"+error.Message),"episode",episode,"clip",Convert.ToInt32(id),"name","","status","已跳过","error",error.Message));continue;
                     }
                     bool seen=Data.Text(observed,id)==identity;observed[id]=identity;
                     if(job.Count>0){
@@ -165,14 +176,12 @@ namespace Xiaolu.Desktop {
                         job=Data.Obj(Data.Map("key",key,"project",project,"chapter",chapter,"episode",episode,"clip",Convert.ToInt32(id),"shot",shot,"promptNumber",episode+"-"+shot,"sequence",sequence,"name",name,"path",Path.Combine(folder,name),"created",DateTime.UtcNow.ToString("o")));
                         jobs[key]=job;
                     }
-                    job["status"]="排队中";job["error"]="";queued.Add(key);queue.Enqueue(Tuple.Create(key,url));accepted++;
+                    job["hidden"]=false;job["status"]="排队中";job["error"]="";queued.Add(key);queue.Enqueue(Tuple.Create(key,url));accepted++;
                 }
-                object[] previousNotes;numberingNotes.TryGetValue(chapterKey,out previousNotes);
-                bool notesChanged=Data.Serialize(previousNotes??new object[0])!=Data.Serialize(notes.ToArray());
                 numberingNotes[chapterKey]=notes.ToArray();
                 map["initialized"]=true;SaveState();
                 if(!working&&queue.Count>0){working=true;Task.Run((Action)Work);}
-                if(accepted>0||notesChanged)Notify();return Data.Map("ok",true,"accepted",accepted,"skipped",notes.Count,"status",Status());
+                Notify();return Data.Map("ok",true,"accepted",accepted,"skipped",notes.Count,"status",Status());
             }
         }
         void Work(){
@@ -229,7 +238,7 @@ namespace Xiaolu.Desktop {
                         else if(first[0]=="POST"&&first[1]=="/pair/start")result=BeginPair(origin,Data.Text(data,"project"),Data.Text(data,"challenge"));
                         else if(first[0]=="POST"&&first[1]=="/pair/poll")result=PollPair(origin,Data.Text(data,"challenge"));
                         else if(!headers.ContainsKey("X-Xiaolu-Token")||headers["X-Xiaolu-Token"]!=Token||(Data.Text(settings,"extensionOrigin")!=""&&Data.Text(settings,"extensionOrigin")!=origin)){Reply(stream,403,origin,Data.Map("ok",false,"error","请在插件点击连接，并在工具箱允许连接。"));return;}
-                        else if(first[0]=="GET"&&first[1]=="/status")result=Status();
+                        else if((first[0]=="GET"||first[0]=="POST")&&first[1]=="/status")result=Status();
                         else if(first[0]=="POST"&&first[1]=="/reference/load")result=References.Load(Data.Text(data,"project"));
                         else if(first[0]=="POST"&&first[1]=="/reference/chunk")result=References.Chunk(data);
                         else if(first[0]=="POST"&&first[1]=="/reference/save"){result=References.Save(data);Notify();}

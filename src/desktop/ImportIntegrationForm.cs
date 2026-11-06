@@ -22,6 +22,7 @@ namespace Xiaolu.Desktop {
         }
         internal string ApplyImportShortcut(Keys keys){
             if(!ImportHotkey.Valid(keys))return "普通按键需要搭配 Ctrl 或 Alt；也可使用功能键。";
+            if(keys!=Keys.None&&keys==(Keys)Preferences.FreezeShortcut)return "此快捷键已用于片尾定格，请换一个组合。";
 #if RECORDING
             if(keys!=Keys.None&&(keys==captureStartKey||keys==capturePauseKey))return "此快捷键已用于录屏，请换一个组合。";
 #endif
@@ -32,12 +33,12 @@ namespace Xiaolu.Desktop {
             catch(Exception error){Preferences.ImportShortcut=previous;if(importHotkey!=null)importHotkey.Set((Keys)previous);UpdateImportKeyLabel();return "保存失败，已恢复原设置："+error.Message;}
         }
         void ConfigureImportShortcut(){
-            editingImportKey=true;if(importHotkey!=null)importHotkey.Clear();
+            editingImportKey=true;if(importHotkey!=null)importHotkey.Clear();if(freezeHotkey!=null)freezeHotkey.Clear();
 #if RECORDING
             captureEditingHotkeys=true;UnregisterCaptureKeys();
 #endif
             try{using(var dialog=new ImportShortcutDialog(this,CurrentPalette,(Keys)Preferences.ImportShortcut,ApplyImportShortcut))dialog.ShowDialog(this);}
-            finally{editingImportKey=false;if(importHotkey!=null)importHotkey.Set((Keys)Preferences.ImportShortcut);UpdateImportKeyLabel();
+            finally{editingImportKey=false;if(importHotkey!=null)importHotkey.Set((Keys)Preferences.ImportShortcut);if(freezeHotkey!=null)freezeHotkey.Set((Keys)Preferences.FreezeShortcut);UpdateImportKeyLabel();
 #if RECORDING
                 captureEditingHotkeys=false;RegisterCaptureKeys();
 #endif

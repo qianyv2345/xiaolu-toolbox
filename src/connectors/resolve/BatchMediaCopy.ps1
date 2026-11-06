@@ -128,8 +128,10 @@ namespace BatchMedia {
         $timelineNumber++
         $entry = [ordered]@{timeline=$timeline.name; sourceFolder=$timeline.sourceFolder; timelineIndex=$timeline.timelineIndex;
             timelineId=$timeline.timelineId; outputName=$timeline.outputName; folder=''; copied=0; duplicates=0; failed=0;
-            needsCheck=@($timeline.issues).Count; files=@(); issues=@($timeline.issues); exports=$timeline.exports;
-            mediaSelected=$copyMedia; error=''; complete=$false}
+            needsCheck=@($timeline.issues | Where-Object { $_ -and $_.severity -ne 'error' }).Count;
+            issueFailures=@($timeline.issues | Where-Object { $_.severity -eq 'error' }).Count;
+            files=@(); issues=@($timeline.issues); exports=$timeline.exports;
+            mediaSelected=$copyMedia; error=''; complete=$false; status='failed'}
         $fileResults = New-Object System.Collections.Generic.List[object]
         try {
             $folder = ''
@@ -165,7 +167,10 @@ namespace BatchMedia {
                 $fileResults.Add([pscustomobject]$record)
             }
             $exportFailures = @($timeline.exports.PSObject.Properties | Where-Object { $_.Value.status -eq 'failed' }).Count
-            $entry.complete = ($entry.failed -eq 0 -and $entry.needsCheck -eq 0 -and $exportFailures -eq 0)
+            if ($entry.failed -eq 0 -and $entry.issueFailures -eq 0 -and $exportFailures -eq 0) {
+                $entry.status = if ($entry.needsCheck) { 'review' } else { 'complete' }
+            }
+            $entry.complete = $entry.status -eq 'complete'
         } catch { $entry.error=$_.Exception.Message; $entry.failed++ }
         $entry.files = @($fileResults.ToArray())
         $reports.Add([pscustomobject]$entry)
@@ -177,7 +182,7 @@ $lines.Add('素材复制完整源文件；未裁切、未转码、未重新链�
 $lines.Add('复制范围为视频/音频轨直接引用的源文件，包含禁用轨/片段。非完整项目归档，不含 Fusion 外部依赖、代理、缓存、字体或特效资源。')
 $lines.Add('')
 foreach ($entry in $reports) {
-    $state = if ($entry.complete) { '所选项目处理完成，详见逐项结果' } else { '未完整导出，请检查' }
+    $state = if ($entry.complete) { '所选项目处理完成，详见逐项结果' } elseif ($entry.status -eq 'review') { '文件处理无失败，依赖待核对' } else { '导出或复制失败，请检查' }
     $lines.Add("[$state] $($entry.timeline)")
     $lines.Add("来源：$($entry.sourceFolder)；时间线编号：$($entry.timelineIndex)；导出名称：$($entry.outputName)")
     foreach ($property in $entry.exports.PSObject.Properties) {
@@ -192,7 +197,10 @@ foreach ($entry in $reports) {
         $lines.Add("复制 $($entry.copied) 个文件；重复引用 $($entry.duplicates)；失败 $($entry.failed)；待检查 $($entry.needsCheck)。")
     }
     if ($entry.error) { $lines.Add('错误：' + $entry.error) }
-    foreach ($issue in $entry.issues) { $lines.Add("待检查：$($issue.clip) [$($issue.track)] — $($issue.reason)") }
+    foreach ($issue in $entry.issues) {
+        $label = if ($issue.severity -eq 'error') { '读取失败' } else { '依赖待核对' }
+        $lines.Add("${label}：$($issue.clip) [$($issue.track)] — $($issue.reason)")
+    }
     foreach ($file in $entry.files) {
         $lines.Add("$($file.status)：$($file.source) → $($file.destination)")
         if ($file.error) { $lines.Add('  原因：' + $file.error) }
@@ -201,7 +209,9 @@ foreach ($entry in $reports) {
 }
 if ($fatal) { $lines.Add('任务错误：' + $fatal) }
 $incomplete = @($reports | Where-Object { -not $_.complete }).Count
-$summary = if ($fatal) { '导出遇到错误' } elseif ($incomplete) { "处理结束，$incomplete 条时间线未完整导出，请查看报告" } else { "已处理 $($reports.Count) 条时间线，导出/跳过结果见报告" }
+$review = @($reports | Where-Object { $_.status -eq 'review' }).Count
+$failedTimelines = @($reports | Where-Object { $_.status -eq 'failed' }).Count
+$summary = if ($fatal) { '导出遇到错误' } elseif ($failedTimelines) { "处理结束，$failedTimelines 条时间线导出或复制失败，$review 条依赖待核对，请查看报告" } elseif ($review) { "文件处理无失败；$review 条时间线有无独立源文件或未展开内容，依赖待核对" } else { "已处理 $($reports.Count) 条时间线，导出/跳过结果见报告" }
 try {
     $resultPath = Join-Path $jobDir ('结果_最终_' + $runToken + '.json')
     Save-Text $resultPath (ConvertTo-Json -InputObject @($reports.ToArray()) -Depth 12)
@@ -218,7 +228,7 @@ $noticePath = Join-Path $jobDir ('导出结果窗口_' + $runToken + '.json')
 try {
     $total = if ($plan -and $plan.timelines) { @($plan.timelines).Count } else { $reports.Count }
     $complete = @($reports | Where-Object { $_.complete }).Count
-    Save-Text $noticePath (ConvertTo-Json -InputObject @{total=$total;complete=$complete;incomplete=($total-$complete);reportPath=$reportPath;error=$fatal;summary=$summary} -Depth 4)
+    Save-Text $noticePath (ConvertTo-Json -InputObject @{schema=2;total=$total;complete=$complete;review=$review;failed=($total-$complete-$review);incomplete=($total-$complete);reportPath=$reportPath;error=$fatal;summary=$summary} -Depth 4)
 } catch { $noticePath = $null }
 if (-not $NoNotify) {
     $shown = $false
@@ -233,4 +243,4 @@ if (-not $NoNotify) {
         [void][Windows.Forms.MessageBox]::Show(($summary + "`r`n`r`n报告：" + $reportPath),'小鹿的妙妙工具箱')
     }
 }
-if ($fatal -or $incomplete) { exit 1 }
+if ($fatal -or $failedTimelines) { exit 1 }

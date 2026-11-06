@@ -1,11 +1,14 @@
 'use strict';
 const base='http://127.0.0.1:18797';
 async function desktop(path,body,anonymous=false){
+  // Chromium omits Origin on extension GET requests, even with host permission.
+  // POST keeps status checks subject to the same origin + token checks as scans.
+  if(path==='/status'&&body===undefined)body={};
   const {token}=await chrome.storage.local.get('token');
   if(!anonymous&&!token)throw Error('点击“连接工具箱”，然后在工具箱允许连接');
   let response;
   try{response=await fetch(base+path,{method:body===undefined?'GET':'POST',headers:{...anonymous?{}:{'X-Xiaolu-Token':token},'Content-Type':'application/json'},body:body===undefined?undefined:JSON.stringify(body),signal:AbortSignal.timeout(8000)});}catch{throw Error('无法连接工具箱，请退出旧版并打开 v6.4.1 或更新版本');}
-  const data=await response.json();if(!response.ok||!data.ok)throw Error(data.error==='接口不存在'&&anonymous?'工具箱版本过旧，请更新到 v6.4.1':data.error||'工具箱连接失败');return data;
+  const data=await response.json();if(!response.ok||!data.ok)throw Error(data.error==='接口不存在'?(path==='/status'?'请从托盘退出旧工具箱，再打开 v6.4.21 或更新版本':anonymous?'工具箱版本过旧，请更新到 v6.4.1':data.error):data.error||'工具箱连接失败');return data;
 }
 let pairingTask;
 function monitorPair(){

@@ -17,7 +17,8 @@ const {once}=require('node:events');
     let oldDesktop=false,scanRequests=0;
     vm.runInNewContext(fs.readFileSync('plugins/helios-extension/modules/download/background.js','utf8'),{chrome,URL,AbortSignal,crypto:require('node:crypto').webcrypto,Uint8Array,setTimeout,fetch:async(url,options)=>{
       if(url.endsWith('/scan'))scanRequests++;
-      const response=await fetch(url.replace(':18797',':18801'),{...options,headers:{...options.headers,Origin:origin}});
+      // Model actual Chromium extension behavior: GET has no Origin.
+      const response=await fetch(url.replace(':18797',':18801'),{...options,headers:{...options.headers,...options.method==='POST'?{Origin:origin}:{}}});
       if(oldDesktop&&url.endsWith('/status')){const data=await response.json();delete data.namingVersion;return {ok:true,json:async()=>data};}return response;
     }});
     const call=(message,sender={id:chrome.runtime.id})=>new Promise(resolve=>listener(message,sender,resolve));

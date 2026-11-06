@@ -1,0 +1,103 @@
+using System;
+using System.Collections.Generic;
+using System.Drawing;
+using System.IO;
+using System.Linq;
+using System.Text;
+using System.Windows.Forms;
+using System.Threading;
+using System.Threading.Tasks;
+using Xiaolu.Desktop;
+using Xiaolu.Jianying;
+
+internal static class FreezeShortcutSpec {
+    static int checks;static void Check(bool value,string message){checks++;if(!value)throw new Exception(message);}
+    static void Reject(Action action){try{action();}catch(Exception){checks++;return;}throw new Exception("Expected rejection");}
+    static void U(Stream stream,uint value){stream.WriteByte((byte)(value>>24));stream.WriteByte((byte)(value>>16));stream.WriteByte((byte)(value>>8));stream.WriteByte((byte)value);}
+    static void Block(Stream stream,byte[] bytes){U(stream,(uint)bytes.Length);stream.Write(bytes,0,bytes.Length);}static void S(Stream stream,string text){Block(stream,Encoding.BigEndianUnicode.GetBytes(text));}
+    static void WriteResolve(string directory,uint freeze){
+        Directory.CreateDirectory(directory);File.WriteAllText(Path.Combine(directory,"config.user.xml"),"<Config><KeyboardMappings>-1</KeyboardMappings><CustomKeyboardPreset>我的方案</CustomKeyboardPreset></Config>");
+        using(var scheme=new MemoryStream())using(var all=new MemoryStream()){
+            U(scheme,1);U(scheme,(uint)ResolveShortcuts.Actions.Length);foreach(string action in ResolveShortcuts.Actions){S(scheme,action);U(scheme,1);U(scheme,1);U(scheme,action=="clipFreezeFrame"?freeze:0x04000043);}
+            U(all,1);U(all,1);S(all,"我的方案");Block(all,scheme.ToArray());File.WriteAllText(Path.Combine(directory,"keyboard.preset.xml"),"<Root><PresetListBA>"+BitConverter.ToString(all.ToArray()).Replace("-","")+"</PresetListBA></Root>");
+        }
+    }
+    static IEnumerable<Control> Descendants(Control root){foreach(Control c in root.Controls){yield return c;foreach(var child in Descendants(c))yield return child;}}
+    static DesktopWindow Window(int handle,string title,int pid=123){return new DesktopWindow{Handle=new IntPtr(handle),Title=title,ProcessId=pid,ClassName="Qt5152QWindowIcon",Bounds=new Rectangle(handle==2?1920:0,0,1920,1040)};}
+    static void CheckBusyWait(){
+        long clock=0;int probes=0,reports=0,checksCalled=0;Func<int,Task> delay=ms=>{clock+=ms;return Task.FromResult(0);};
+        Func<ResolveInputState> ready=()=>{probes++;return clock<750?ResolveInputState.Busy:ResolveInputState.Ready;};
+        bool waited=ResolveBusyWait.Ready(ready,()=>checksCalled++,s=>reports++,CancellationToken.None,()=>clock,delay).GetAwaiter().GetResult();
+        Check(waited&&clock>=900&&reports==1&&checksCalled==probes,"backup pauses until target remains stable, without sending any input");
+        clock=0;probes=0;Check(!ResolveBusyWait.Ready(()=>{probes++;return ResolveInputState.Ready;},()=>{},s=>{},CancellationToken.None,()=>clock,delay).GetAwaiter().GetResult()&&clock==0&&probes==1,"normal path has no polling delay");
+        clock=0;Reject(()=>ResolveBusyWait.Ready(()=>clock<150?ResolveInputState.Busy:ResolveInputState.Outside,()=>{},s=>{},CancellationToken.None,()=>clock,delay).GetAwaiter().GetResult());Check(clock==150,"switching to another application aborts during backup wait");
+        clock=0;Reject(()=>ResolveBusyWait.Ready(()=>ResolveInputState.Closed,()=>{},s=>{},CancellationToken.None,()=>clock,delay).GetAwaiter().GetResult());Check(clock==0,"closed workspace aborts immediately");
+        clock=0;Reject(()=>ResolveBusyWait.Ready(()=>ResolveInputState.Busy,()=>{},s=>{},CancellationToken.None,()=>clock,delay,300).GetAwaiter().GetResult());Check(clock==300,"busy timeout is bounded");
+        clock=0;using(var cancellation=new CancellationTokenSource()){
+            Reject(()=>ResolveBusyWait.Ready(()=>ResolveInputState.Busy,()=>{if(clock>=150)cancellation.Cancel();},s=>{},cancellation.Token,()=>clock,delay).GetAwaiter().GetResult());Check(clock<=225,"stop remains effective during wait");
+        }
+        clock=0;Reject(()=>ResolveBusyWait.Ready(()=>ResolveInputState.Busy,()=>{if(clock>=75)throw new InvalidOperationException("keys changed");},s=>{},CancellationToken.None,()=>clock,delay).GetAwaiter().GetResult());Check(clock==75,"shortcut changes are checked while paused");
+        clock=0;ResolveBusyWait.Ready(()=>clock<150||(clock>=225&&clock<450)?ResolveInputState.Busy:ResolveInputState.Ready,()=>{},s=>{},CancellationToken.None,()=>clock,delay).GetAwaiter().GetResult();Check(clock>=600,"brief focus return does not resume between backup windows");
+    }
+    static void CheckWorkspace(){
+        CheckBusyWait();
+        var main=Window(1,"DaVinci Resolve Studio - 测试项目");var second=Window(2,"Resolve");var dialog=Window(3,"修改片段时长");
+        var single=ResolveWorkspaceWindows.FromWindows(new[]{main},main.Handle,false);Check(single.Initial==main&&single.Windows.Length==1,"single screen unchanged");
+        var dual=ResolveWorkspaceWindows.FromWindows(new[]{main,second},second.Handle,false);Check(dual.Initial==second&&dual.Windows.Length==2,"dual screen starts on selected secondary window");Check(dual.Foreground(main.Handle)==main&&dual.Foreground(second.Handle)==second,"focus may move between workspace screens");
+        Check(ResolveWorkspaceWindows.FromWindows(new[]{main,second},main.Handle,false).Initial==main,"dual screen starts on main");
+        Check(ResolveWorkspaceWindows.FromWindows(new[]{main,second},new IntPtr(99),true).Initial==main,"manual invocation chooses named project window");
+        Reject(()=>ResolveWorkspaceWindows.FromWindows(new[]{main,second},new IntPtr(99),false));Reject(()=>dual.Foreground(dialog.Handle));Reject(()=>dual.Foreground(new IntPtr(99)));
+        Reject(()=>ResolveWorkspaceWindows.FromWindows(new[]{main,second,dialog},dialog.Handle,true));
+        Check(ResolveWorkspaceWindows.FromWindows(new[]{main,second,dialog},dialog.Handle,false,true).Initial==main,"busy initialization discovers original workspace without accepting popup for input");
+        Reject(()=>ResolveWorkspaceWindows.FromWindows(new[]{main,second},new IntPtr(99),false,true));
+        Check(ResolveWorkspaceWindows.FromWindows(new[]{main,second,dialog},main.Handle,false).Windows.Length==2,"large same process popup never joins workspace");
+        Reject(()=>ResolveWorkspaceWindows.FromWindows(new[]{main,Window(4,"DaVinci Resolve Studio - 第二实例",456)},main.Handle,false));
+        Reject(()=>ResolveWorkspaceWindows.FromWindows(new DesktopWindow[0],main.Handle,false));Reject(()=>ResolveWorkspaceWindows.FromWindows(new[]{second},second.Handle,false));
+        var unrelated=Window(5,"Resolve");unrelated.ClassName="#32770";Check(ResolveWorkspaceWindows.FromWindows(new[]{main,unrelated},main.Handle,false).Windows.Length==1,"title alone does not authorize unrelated window");
+        second.Bounds=new Rectangle(-1920,-100,1920,1080);Check(ResolveWorkspaceWindows.FromWindows(new[]{main,second},second.Handle,false).Initial==second,"negative monitor coordinates supported");
+        var actual=NativeDesktop.Windows().Where(w=>{try{using(var p=System.Diagnostics.Process.GetProcessById(w.ProcessId))return p.ProcessName=="Resolve";}catch{return false;}}).ToArray();
+        if(actual.Length>0){var observed=ResolveWorkspaceWindows.FromWindows(actual,IntPtr.Zero,true);Console.WriteLine("Read-only Resolve workspace windows: "+observed.Windows.Length);Check(observed.Windows.Length>=1,"actual workspace enumerated without activation or keys");}
+    }
+    [STAThread]static int Main(string[] args){try{
+        Application.EnableVisualStyles();Application.SetCompatibleTextRenderingDefault(false);string folder=Path.GetFullPath("work/freeze-shortcut-tests");Directory.CreateDirectory(folder);
+        CheckWorkspace();
+        Check(ResolveFreezeWorkflow.ClipboardOwnership(42,42,999,123)==0,"Resolve internal clipboard need not change Windows clipboard or owner");
+        Check(ResolveFreezeWorkflow.ClipboardOwnership(42,43,123,123)==43,"changed Resolve system clipboard can be restored");Reject(()=>ResolveFreezeWorkflow.ClipboardOwnership(42,43,999,123));
+        var applyButton=new OcrWord{text="更改",score=.99};var applyFrame=new OcrFrame{Words=new[]{new OcrWord{text="更改片段时长",score=.99},new OcrWord{text="5秒",score=.99},applyButton}};
+        Check(ResolveFreezeWorkflow.DurationApply(applyFrame)==applyButton,"submit exact Change button instead of focused five-second preset");Reject(()=>ResolveFreezeWorkflow.DurationApply(new OcrFrame{Words=new[]{applyButton,applyButton}}));Reject(()=>ResolveFreezeWorkflow.DurationApply(new OcrFrame{Words=new[]{new OcrWord{text="更改",score=.2}}}));
+        Check(!ResolveShortcuts.Actions.Contains("editDeselectAll"),"unused deselect shortcut no longer triggers third-party screen capture");
+        string resolve=Path.Combine(folder,"resolve");WriteResolve(resolve,0x30);var keys=ResolveShortcuts.Read(resolve);Check(keys.Name=="我的方案"&&keys.Need("clipFreezeFrame")==0x30,"Qt stream and active scheme");keys.CheckUnchanged();checks++;
+        File.WriteAllText(Path.Combine(resolve,"config.user.xml"),"<Config><KeyboardMappings>-1</KeyboardMappings><CustomKeyboardPreset>我的方案</CustomKeyboardPreset><Other>changed</Other></Config>");keys.CheckUnchanged();checks++;
+        string presetPath=Path.Combine(resolve,"keyboard.preset.xml");byte[] savedPreset=File.ReadAllBytes(presetPath);DateTime savedDate=File.GetLastWriteTimeUtc(presetPath);long savedLength=savedPreset.Length;
+        WriteResolve(resolve,0x31);File.SetLastWriteTimeUtc(presetPath,savedDate);Check(new FileInfo(presetPath).Length==savedLength,"same-size shortcut rewrite fixture");Reject(keys.CheckUnchanged);
+        File.WriteAllBytes(presetPath,savedPreset);keys.CheckUnchanged();checks++;keys.CheckUnchanged();checks++;
+        WriteResolve(resolve,0x04000031);Reject(keys.CheckUnchanged);Check(ResolveShortcuts.ToKeys(0x06000041)==(Keys.Control|Keys.Shift|Keys.A),"Qt modifiers");Check(ResolveShortcuts.ToKeys(0x01000030)==Keys.F1,"function key");Check(ResolveShortcuts.ToKeys(0x10000031)==Keys.NumPad1,"numpad distinct");Reject(()=>ResolveShortcuts.ToKeys(0x20000041));
+        File.WriteAllText(Path.Combine(resolve,"config.user.xml"),"<Config><KeyboardMappings>0</KeyboardMappings><CustomKeyboardPreset>我的方案</CustomKeyboardPreset></Config>");Reject(()=>ResolveShortcuts.Read(resolve));WriteResolve(resolve,0x30);
+        File.WriteAllText(Path.Combine(resolve,"keyboard.preset.xml"),"<Root><PresetListBA>00000001</PresetListBA></Root>");Reject(()=>ResolveShortcuts.Read(resolve));
+        string jy=Path.Combine(folder,"jianying");Directory.CreateDirectory(Path.Combine(jy,"Shortcut"));var sequence=new Dictionary<string,object>();foreach(string action in JianyingShortcuts.Actions)sequence[action]=new[]{"MouseLeft","Ctrl+I"};
+        File.WriteAllText(Path.Combine(jy,"Shortcut","Custom9.json"),Data.Serialize(Data.Map("sequence",sequence)));File.WriteAllText(Path.Combine(jy,"keymapSettings"),"[General]\ncurrentKeymapIndex=3\n");var shortcuts=JianyingShortcuts.Read(jy,"Custom9");Check(shortcuts.Bindings.Count==5&&shortcuts.Bindings["del"]=="Ctrl+I","custom machine bindings");Check(JianyingShortcuts.Profiles(jy).SequenceEqual(new[]{"Custom9"}),"enumerate installed profiles");shortcuts.CheckUnchanged();checks++;
+        File.WriteAllText(Path.Combine(jy,"keymapSettings"),"currentKeymapIndex=4\n");Reject(shortcuts.CheckUnchanged);Reject(()=>JianyingShortcuts.Read(jy,"../Custom9"));sequence["del"]=new[]{"MouseLeft"};File.WriteAllText(Path.Combine(jy,"Shortcut","Custom9.json"),Data.Serialize(Data.Map("sequence",sequence)));Reject(()=>JianyingShortcuts.Read(jy,"Custom9"));
+        var field=new OcrWord{text="00:00:02:00",score=.99};Check(ResolveFreezeWorkflow.DurationField(new OcrFrame{Words=new[]{field}})==field,"duration OCR unique");Reject(()=>ResolveFreezeWorkflow.DurationField(new OcrFrame{Words=new[]{field,field}}));Reject(()=>ResolveFreezeWorkflow.DurationField(new OcrFrame{Words=new[]{new OcrWord{text="00:00:02:00",score=.4}}}));
+        var local=ResolveShortcuts.Read(ResolveShortcuts.DefaultDirectory);foreach(string action in ResolveShortcuts.Actions){local.Need(action);checks++;}Console.WriteLine("Read-only Resolve profile: "+local.Name+"; freeze="+local.Describe("clipFreezeFrame"));
+        foreach(string profile in JianyingShortcuts.Profiles(JianyingShortcuts.DefaultRoot)){Check(JianyingShortcuts.Read(JianyingShortcuts.DefaultRoot,profile).Bindings.Count==5,"local Jianying scheme readable");}
+        Check(MainForm.FreezeSeconds(Data.Map())==2m,"new project defaults to two seconds");Check(MainForm.FreezeSeconds(Data.Map("freezeSeconds",3.5m))==3.5m,"per project custom seconds");Check(MainForm.FreezeSeconds(Data.Map("freezeSeconds",-1))==2m,"invalid saved seconds recover");
+        MainForm.ValidateFreezeTrigger(Keys.Control|Keys.Alt|Keys.F,local);checks++;Reject(()=>MainForm.ValidateFreezeTrigger(Keys.Control|Keys.C,local));Reject(()=>MainForm.ValidateFreezeTrigger(Keys.A,local));MainForm.ValidateFreezeTrigger(Keys.None,local);checks++;
+        Check(JianyingWorkspace.ParseShortcut(" Ctrl + F12 ").Key==123,"custom function key supported");Check(JianyingWorkspace.ParseShortcut("Alt+Home").Key==36,"custom navigation key supported");Reject(()=>JianyingWorkspace.ParseShortcut("F25"));
+        Settings.Folder=Path.Combine(folder,"settings");Settings.FilePath=Path.Combine(Settings.Folder,"settings.json");
+        using(var owner=new MainForm(null,true)){
+            owner.CurrentId="fixture-a";owner.CurrentName="隔离测试项目";
+            owner.SaveFreezeConfiguration("fixture-a",3.5m,Keys.Control|Keys.Alt|Keys.F,ResolveShortcuts.DefaultDirectory);owner.CurrentId="fixture-b";owner.SaveFreezeConfiguration("fixture-b",5m,Keys.Control|Keys.Alt|Keys.F,ResolveShortcuts.DefaultDirectory);
+            var saved=Settings.Load();Check(MainForm.FreezeSeconds(saved.Project("fixture-a"))==3.5m&&MainForm.FreezeSeconds(saved.Project("fixture-b"))==5m,"project durations persist independently");Check(saved.FreezeShortcut==(int)(Keys.Control|Keys.Alt|Keys.F)&&saved.FreezeConfigDirectory=="","trigger persists and default path follows machine");
+            Reject(()=>owner.SaveFreezeConfiguration("fixture-b",5m,(Keys)owner.Preferences.ImportShortcut,ResolveShortcuts.DefaultDirectory));Check(owner.ApplyImportShortcut(Keys.Control|Keys.Alt|Keys.F)!="","reverse hotkey conflict rejected");
+            using(var locked=new FileStream(Settings.FilePath,FileMode.Open,FileAccess.Read,FileShare.None))Check(owner.ClearFreezePendingAfterFailure("fixture-b").Contains("保存失败"),"settings failure in error handler is reported, never an unhandled UI exception");
+            Check(owner.ClearFreezePendingAfterFailure("fixture-b")==""&&!Data.Bool(Settings.Load().Project("fixture-b"),"freezePending"),"no-paste failure clears pending after settings become writable");
+            if(args.Contains("--workbench")){owner.CurrentPalette=Palette.Find(args.Contains("--dark")?"曜石黑":"浅樱粉");using(var form=owner.CreateFreezeFrameDialog()){form.Size=form.MinimumSize;form.ShowInTaskbar=true;form.Shown+=(s,e)=>WindowChrome.ShowWindow(form.Handle,5);Application.Run(form);}return 0;}
+            if(args.Contains("--jianying-workbench")){owner.Size=owner.MinimumSize;owner.Navigate("剪映");owner.Shown+=(s,e)=>WindowChrome.ShowWindow(owner.Handle,5);Application.Run(owner);return 0;}
+            owner.Size=owner.MinimumSize;owner.Show();foreach(string page in new[]{"达芬奇","剪映"}){owner.Navigate(page);Application.DoEvents();foreach(var button in Descendants(owner).OfType<SoftButton>().Where(c=>c.Visible&&(c.Text=="当前帧接片尾"||c.Text=="读取本机快捷键")))Check(button.Right<=button.Parent.ClientSize.Width&&button.Bottom<=button.Parent.ClientSize.Height,"new main controls fit minimum window");}owner.Hide();
+            foreach(var palette in Palette.All){owner.CurrentPalette=palette;using(var form=owner.CreateFreezeFrameDialog()){
+                form.Show();foreach(var size in new[]{new Size(1000,760),form.MinimumSize}){form.Size=size;Application.DoEvents();foreach(var button in Descendants(form).OfType<SoftButton>())Check(button.Right<=button.Parent.ClientSize.Width&&button.Bottom<=button.Parent.ClientSize.Height,"freeze dialog controls fit");using(var image=new Bitmap(form.Width,form.Height)){form.DrawToBitmap(image,new Rectangle(Point.Empty,form.Size));image.Save(Path.Combine(folder,palette.Name+"-"+size.Width+".png"));}}form.Close();
+            }}
+        }
+        Console.WriteLine("PASS "+checks+" shortcut and freeze UI checks");File.WriteAllText(Path.Combine(folder,"result.txt"),"PASS "+checks);return 0;
+    }catch(Exception error){Console.Error.WriteLine(error);return 1;}}
+}

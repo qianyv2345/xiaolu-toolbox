@@ -17,7 +17,7 @@ version = json.loads((source / 'manifest.json').read_text(encoding='utf-8'))['ve
 name = 'helios-extension-' + version
 out = root / 'outputs' / 'current' / name
 files = {}
-for relative in ['manifest.json','project.js','background.js','control.js','download-ui.js','assets-core.js','assets-export.js','assets-page.js','assets-ui.js','popup.html','popup.js','README.md']:
+for relative in ['manifest.json','project.js','background.js','control.js','download-ui.js','assets-core.js','assets-export.js','assets-page.js','assets-ui.js','material-core.js','material-engine.js','material-page.js','material-ui.js','popup.html','popup.js','README.md']:
     files[relative] = source / relative
 files['assets-core-isolated.js'] = source / 'assets-core.js'
 for directory, names in {

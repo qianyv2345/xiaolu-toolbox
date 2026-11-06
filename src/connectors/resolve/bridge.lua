@@ -76,7 +76,7 @@ local function save_session(s)
     if s.file and s.lock then M.sync_save(s.file,s.binding,s.records) end
 end
 local function pause_one(s,message)
-    s.next=0;s.rescanPending=nil
+    s.next=0;s.rescanPending=nil;s.pendingNode=nil
     if not s.desired then s.once=false end
     if s.scanClose then s.scanClose();s.scanClose=nil;s.scan=nil end
     local ok,err=pcall(save_session,s)
@@ -102,7 +102,7 @@ local function sync_status(s)
         for key,value in pairs(child.counts or {}) do counts[key]=(counts[key] or 0)+value end
         for index,row in ipairs(child.rows or {}) do if #rows<2000 then rows[#rows+1]={kind=row.kind,path=index==1 and row.kind=='文件夹' and row.path==child.rootName and child.rootName or child.rootName..' / '..row.path,target=row.target,status=row.status} end end
     end
-    return {state=s.state,checking=s.state=='running' and s.scan~=nil,message=s.message,source=sources[1] or '',sources=sources,targetId=s.targetId,interval=s.interval,rows=rows,counts=counts}
+    return {state=s.state,checking=s.state=='running' and s.scan~=nil,message=s.message,source=sources[1] or '',sources=sources,mappings=s.mappings or {},targetId=s.targetId,interval=s.interval,rows=rows,counts=counts}
 end
 local function sync_step(p,s,immediate)
     guard(s.projectId)
@@ -122,10 +122,22 @@ local function sync_step(p,s,immediate)
     -- Bound work by wall time as well as count: existing files can run quickly,
     -- while slow Resolve API calls yield before another large batch is attempted.
     local batchStart=M.sync_milliseconds();local imported=0;s.batches=s.batches+1
+    local pending={};local pendingFolder
+    local function flush()
+        if #pending==0 then return end
+        local results=M.sync_import_batch(p:GetMediaPool(),pendingFolder,pending,{source=s.source,guard=function() guard(s.projectId) end})
+        for i,result in ipairs(results) do
+            s.counts[result.kind]=s.counts[result.kind]+1
+            if pending[i].row then pending[i].row.status=result.message end
+        end
+        pending={};pendingFolder=nil
+    end
     for step=1,256 do
         guard(s.projectId)
-        local ok,node=coroutine.resume(s.scan);assert(ok,node)
+        local node=s.pendingNode;s.pendingNode=nil
+        if not node then local ok;ok,node=coroutine.resume(s.scan);assert(ok,node) end
         if coroutine.status(s.scan)=='dead' then
+            flush()
             for path in pairs(s.records) do if not s.seen[path] and not M.exists(path) then s.counts.removed=s.counts.removed+1 end end
             s.scanClose();s.scanClose=nil;s.scan=nil;s.retry=false;save_session(s);s.next=s.rescanPending and 0 or now+(s.counts.waiting>0 and math.min(2,s.interval) or s.interval);s.rescanPending=nil
             s.message='本轮完成：新增 '..s.counts.imported..'，已有 '..s.counts.existing..'，修改 '..s.counts.updated..'，等待 '..s.counts.waiting..'，失败 '..s.counts.failed..'，源文件移除 '..s.counts.removed
@@ -133,6 +145,9 @@ local function sync_step(p,s,immediate)
             if s.bins[''] then M.sync_trace('root_after',{folderId=identity(s.bins['']),clips=M.sync_inventory(s.bins[''])}) end
             return
         end
+        -- Flush before changing destination or handling special single imports.
+        -- Keep the already-read boundary node for the next bounded slice.
+        if #pending>0 and (not M.sync_can_batch(node) or s.bins[node.parent]~=pendingFolder) then s.pendingNode=node;break end
         s.nodes=s.nodes+1
         local targetPath=s.target.path..' / '..s.rootName
         if node.kind=='folder' then
@@ -141,15 +156,23 @@ local function sync_step(p,s,immediate)
             else parent=assert(s.bins[node.relative:match('^(.*)\\[^\\]+$') or '']);name=node.relative:match('([^\\]+)$') end
             local bin,created=M.sync_child(p:GetMediaPool(),parent,name);s.bins[node.relative]=bin
             if node.relative=='' then M.sync_trace('root_before',{folderId=identity(bin),clips=M.sync_inventory(bin)}) end
+            if node.relative~='' then targetPath=targetPath..' / '..node.relative:gsub('\\',' / ') end
             if #s.rows<2000 then s.rows[#s.rows+1]={kind='文件夹',path=node.relative=='' and s.rootName or node.relative,target=targetPath,status=created and '已新建' or '已存在'} end
         elseif node.kind=='file' then
+            if node.parent~='' then targetPath=targetPath..' / '..node.parent:gsub('\\',' / ') end
             s.seen[M.sync_key(node.path)]=true
-            local kind,message=M.sync_file(p:GetMediaPool(),assert(s.bins[node.parent]),node,s.records,s.observed,s.failed,immediate or s.retry,s.indexes,{source=s.source,projectId=s.projectId})
-            s.counts[kind]=s.counts[kind]+1;if kind=='imported' then imported=imported+1 end
-            if #s.rows<2000 then s.rows[#s.rows+1]={kind='素材',path=node.relative,target=targetPath,status=message} end
+            local folder=assert(s.bins[node.parent])
+            local kind,message=M.sync_file(p:GetMediaPool(),folder,node,s.records,s.observed,s.failed,immediate or s.retry,s.indexes,{source=s.source,projectId=s.projectId,pending=pending})
+            if kind=='queued' then pendingFolder=folder else s.counts[kind]=s.counts[kind]+1 end
+            if kind=='imported' then imported=imported+1 end
+            if #s.rows<2000 then
+                local row={kind='素材',path=node.relative,target=targetPath,status=message};s.rows[#s.rows+1]=row
+                if kind=='queued' then pending[#pending].row=row end
+            end
         elseif node.kind=='error' then s.counts.failed=s.counts.failed+1 end
-        if M.sync_milliseconds()-batchStart>=80 or imported>=4 then break end
+        if M.sync_milliseconds()-batchStart>=80 or imported>=4 or #pending>=16 then break end
     end
+    flush()
     s.message='正在检查文件夹：新增 '..s.counts.imported..'，已有 '..s.counts.existing..'，等待 '..s.counts.waiting
 end
 local function sync_group_step(p,s,immediate)
@@ -174,22 +197,30 @@ local function sync_group_step(p,s,immediate)
 end
 local function validate_sources(a)
     local raw=a.sources;if type(raw)~='table' or #raw==0 then raw={a.source} end
-    local paths,keys,names={},{},{}
+    local paths,keys,names,mappings={},{},{},{}
+    for _,mapping in ipairs(a.mappings or {}) do
+        assert(type(mapping.source)=='string' and type(mapping.targetId)=='string','源文件夹目标设置无效')
+        local key=M.sync_key(mapping.source);assert(not mappings[key],'源文件夹目标重复设置')
+        mappings[key]=mapping.targetId
+    end
     for _,value in ipairs(raw) do
         assert(type(value)=='string','请选择源文件夹')
         local source=M.sync_path(value);local key=M.sync_key(source)
         local exists,isdir=M.exists(source);assert(exists and isdir,'源文件夹不存在：'..source)
         if not keys[key] then
             local name=source:match('([^\\]+)$') or source:sub(1,1)..'盘'
-            assert(not names[name:lower()],'源文件夹同名，会混入同一媒体池目录：'..name)
+            local target=mappings[key];if not target or target=='' then target=a.targetId end
+            local destination=target..'\n'..name:lower()
+            assert(not names[destination],'源文件夹同名，会混入同一媒体池目录：'..name)
             for _,old in ipairs(paths) do
                 local left=key:gsub('\\+$','')..'\\';local right=M.sync_key(old):gsub('\\+$','')..'\\'
                 assert(left:sub(1,#right)~=right and right:sub(1,#left)~=left,'源文件夹互相包含，请只选择父文件夹')
             end
-            paths[#paths+1]=source;keys[key]=true;names[name:lower()]=true
+            paths[#paths+1]=source;keys[key]=true;names[destination]=true
         end
     end
-    assert(#paths>0,'请至少选择一个源文件夹');return paths
+    for key in pairs(mappings) do assert(keys[key],'目标设置包含未选择的源文件夹') end
+    assert(#paths>0,'请至少选择一个源文件夹');return paths,mappings
 end
 local function tick()
     local p=project();local id=p and p:GetUniqueId() or false
@@ -222,13 +253,23 @@ local function snapshot()
     state.presets=M.render_presets(p);return state
 end
 local overlay=assert(loadstring(XIAOLU_READ(dir..'\\video_overlay.lua'),'@video_overlay.lua'))()(M,guard,chosen,progress)
+local freeze
 local function execute(req)
     local a=req.args or {};local action=req.action
+    if action=='freeze_context' then
+        -- Read identity only: no catalog traversal or folder-sync work on the
+        -- hotkey path. Preview and every editing step still guard this ID.
+        local p=project();return {projectId=p and p:GetUniqueId() or '',projectName=p and p:GetName() or ''}
+    end
     if action=='tick' then return tick() end
     if action=='snapshot' then return snapshot() end
     if action=='exit' then for _,s in pairs(sessions) do s.desired=false;pause(s,'已停止') end;return {message='已退出'} end
     if action=='video_overlay_cancel' then return overlay.cancel(req) end
     local p=guard(req.projectId)
+    if action=='freeze_preview' or action=='freeze_step' then
+        if not freeze then freeze=assert(loadstring(XIAOLU_READ(dir..'\\freeze_frame.lua'),'@freeze_frame.lua'))()(M,decode,guard,function() return resolve end) end
+        return action=='freeze_preview' and freeze.preview(req) or freeze.step(req)
+    end
     if action=='video_overlay_preview' then return overlay.preview(req) end
     if action=='video_overlay_apply' then return overlay.apply(req) end
     if action=='import_media' then
@@ -283,13 +324,19 @@ local function execute(req)
             if action=='sync_now' then for _,child in ipairs(existing.children or {existing}) do child.next=0;child.retry=true;child.completed=false end end;return tick()
         end
         -- Validate every source and the target before acquiring locks or touching the media pool.
-        local sources=validate_sources(a);folder_by_id(p,a.targetId)
+        local sources,mappings=validate_sources(a);folder_by_id(p,a.targetId)
+        local savedMappings={}
+        for _,source in ipairs(sources) do
+            local target=mappings[M.sync_key(source)]
+            if target and target~='' then folder_by_id(p,target);savedMappings[#savedMappings+1]={source=source,targetId=target} end
+        end
         if existing then existing.desired=false;pause(existing,'已停止') end
-        local s={children={},targetId=a.targetId,projectId=req.projectId,desired=action=='sync_start',state='running',message='正在启动',interval=math.max(2,math.min(300,tonumber(a.interval) or 5)),cursor=1}
+        local s={children={},mappings=savedMappings,targetId=a.targetId,projectId=req.projectId,desired=action=='sync_start',state='running',message='正在启动',interval=math.max(2,math.min(300,tonumber(a.interval) or 5)),cursor=1}
         local ok,err=pcall(function()
             for _,source in ipairs(sources) do
-                local binding=req.projectId..'\n'..a.targetId..'\n'..M.sync_key(source);local file=M.sync_storage(binding)
-                local child={source=source,rootName=source:match('([^\\]+)$') or source:sub(1,1)..'盘',targetId=a.targetId,projectId=req.projectId,binding=binding,file=file,
+                local target=mappings[M.sync_key(source)];if not target or target=='' then target=a.targetId end
+                local binding=req.projectId..'\n'..target..'\n'..M.sync_key(source);local file=M.sync_storage(binding)
+                local child={source=source,rootName=source:match('([^\\]+)$') or source:sub(1,1)..'盘',targetId=target,projectId=req.projectId,binding=binding,file=file,
                     records=M.sync_load(file,binding),observed={},failed={},retry=true,desired=s.desired,state='running',message='等待检查',interval=s.interval,rows={}}
                 s.children[#s.children+1]=child;child.lock=M.sync_lock(file)
             end
@@ -300,7 +347,10 @@ local function execute(req)
         return {sync=sync_status(s),message='同步已启动，共 '..#sources..' 个源文件夹'}
     end
     local entries=chosen(p,a.ids)
-    if action=='rename' then
+    if action=='episode_split' then
+        local plan=M.episode_split_plan(p,entries,a.rows)
+        return M.episode_split_apply(p,plan,function() guard(req.projectId) end,function(index,total,message,entry) progress(req,index,total,message,entry) end)
+    elseif action=='rename' then
         local plan=M.rename_plan(entries,a.options);M.rename_validate(p,plan)
         for i,item in ipairs(plan) do assert(not a.oldNames or a.oldNames[i]==item.oldName,'原名称已变化，请重新预览');assert(not a.newNames or a.newNames[i]==item.newName,'改名预览已变化') end
         local results,failed={},0
@@ -333,24 +383,25 @@ local function execute(req)
         return {message='轨道处理完成',results=results}
         end,function() guard(req.projectId) end)
     elseif action=='render' then
-        M.render_validate(p,entries,a.configs);local results={};local total=#entries*#a.configs;local n=0
-        for _,config in ipairs(a.configs) do for _,entry in ipairs(entries) do
-            guard(req.projectId);local batch,warning=M.queue_render(p,{entry},config.preset,config.target)
-            n=n+1;local result=batch[1];results[#results+1]={id=entry.timelineId,message=result.message,status=result.status,jobId=result.jobId};progress(req,n,total,result.message,entry)
-        end end
+        local total=#entries*#a.configs;local n=0
+        local results,warnings=M.queue_configs(p,entries,a.configs,function(entry,result)
+            result.id=entry.timelineId;n=n+1;progress(req,n,total,result.message,entry)
+        end,function() guard(req.projectId) end)
         local failed=0;for _,result in ipairs(results) do if result.status~='ok' then failed=failed+1 end end
         local added=0;for _,result in ipairs(results) do if result.jobId then added=added+1 end end
         local started,startError=false,nil
         if a.autoStart==true then
-            if failed==0 then
+            if #warnings>0 then startError='原时间线未恢复，本批任务已保留，未自动开始渲染'
+            elseif failed==0 then
                 local ok,err=pcall(function() guard(req.projectId);M.start_render_batch(p,results,total,function() guard(req.projectId) end) end)
                 started=ok;if not ok then startError=clean(err) end
             else startError='新增任务存在失败或待确认项，未自动开始渲染' end
         end
         local message='已处理 '..total..' 个任务，失败或待确认 '..failed..' 个'
+        if #warnings>0 then message=message..'；'..table.concat(warnings,'；') end
         if started then message=message..'；已开始渲染本次新增的 '..added..' 个任务'
         elseif startError then message=message..'；'..startError end
-        return {message=message,results=results,failed=failed,added=added,renderStarted=started,renderStartError=startError}
+        return {message=message,results=results,failed=failed,added=added,renderStarted=started,renderStartError=startError,restoreWarning=table.concat(warnings,'；')}
     elseif action=='export' then
         if exportJob then assert(M.exists(exportJob..'\\完成标记.txt') or M.exists(exportJob..'\\finished.txt'),'上一批素材导出尚未结束') end
         local options=a.options;M.validate(options)

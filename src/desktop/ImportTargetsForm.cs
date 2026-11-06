@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Linq;
 using System.Collections.Generic;
 using System.Windows.Forms;
@@ -32,7 +32,7 @@ namespace Xiaolu.Desktop {
             foreach(var box in new[]{music,sfx}){box.Items.Add("自动判断（必须唯一）");box.Items.AddRange(Folders.ToArray());box.SelectedIndex=0;}
             Action<ComboBox,string> select=(box,key)=>{string id=Data.Text(Preferences.Project(project),key);int index=Folders.FindIndex(f=>f.Id==id);if(index>=0)box.SelectedIndex=index+1;else if(id!=""){box.Items.Add("原目录已失效，请重新选择");box.SelectedIndex=box.Items.Count-1;}};select(music,"musicFolderId");select(sfx,"sfxFolderId");
             layout.Controls.Add(UI.Row(UI.Label("音乐目录",100),music),0,1);layout.Controls.Add(UI.Row(UI.Label("音效目录",100),sfx),0,2);
-            layout.Controls.Add(new Label{Dock=DockStyle.Fill,Text="自动判断只使用唯一的“音乐 / 配乐 / 背景音乐 / BGM / Music”或“音效 / SFX / Sound Effects”目录。\n同名目录超过一个时请手动选择；不会自行创建目录。",AutoSize=false},0,3);
+            layout.Controls.Add(new Label{Dock=DockStyle.Fill,Text="同名目录请手动选择。",AutoSize=false},0,3);
             layout.Controls.Add(UI.Row(UI.Button("保存",(s,e)=>{try{CheckContext(project);if(new[]{music,sfx}.Any(box=>box.SelectedIndex>0&&!(box.SelectedItem is MediaFolder)))throw new InvalidOperationException("原目录已失效，请重新选择或改为自动判断。");var saved=Data.Obj(Preferences.Project(project));var updated=new Dictionary<string,object>(saved);updated["musicFolderId"]=(music.SelectedItem as MediaFolder)==null?"":((MediaFolder)music.SelectedItem).Id;updated["sfxFolderId"]=(sfx.SelectedItem as MediaFolder)==null?"":((MediaFolder)sfx.SelectedItem).Id;Preferences.Projects[project]=updated;try{Preferences.Save();}catch{Preferences.Projects[project]=saved;throw;}SetStatus("已保存当前项目的音乐／音效目录");dialog.Close();}catch(Exception error){MessageBox.Show(dialog,error.Message,"保存目录");}},110,true),UI.Button("关闭",(s,e)=>dialog.Close(),110)),0,4);
             StyleDialog(dialog);return dialog;
         }

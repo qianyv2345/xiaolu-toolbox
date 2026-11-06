@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Drawing;
 using System.Linq;
 using System.IO;
@@ -7,7 +7,7 @@ using System.Windows.Forms;
 namespace Xiaolu.Desktop {
     internal sealed partial class MainForm {
         HeliosDownloads heliosDownloads;
-        TextBox heliosRoot;Label heliosState;DataGridView heliosGrid;
+        TextBox heliosRoot;Label heliosState;DataGridView heliosGrid;string heliosRowsSnapshot="";
         void BuildHelios(){
             var layout=UI.Stack(Page("Helios"),56,50,48,48,0,52);
             layout.Controls.Add(new Label{Text="Helios · 下载与顺场表",Dock=DockStyle.Fill,Font=new Font(Font.FontFamily,18,FontStyle.Bold)},0,0);
@@ -25,7 +25,7 @@ namespace Xiaolu.Desktop {
                 string projectFolder=heliosDownloads.Root;
                 SetSyncSources(syncSources.Concat(new[]{projectFolder}).Distinct(StringComparer.OrdinalIgnoreCase).ToArray());
                 Navigate("达芬奇");SelectResolveView("文件夹同步");SetStatus("已添加当前 Helios 项目目录；选择媒体池父文件夹并开始自动同步，后续成片会自动导入。");
-            },170),UI.Button("打开下载目录",(s,e)=>{if(Directory.Exists(heliosRoot.Text))OpenFolder(heliosRoot.Text);},150),UI.Button("顺场表管理",(s,e)=>ShowHeliosReferences(),140)),0,3);
+            },170),UI.Button("打开下载目录",(s,e)=>{if(Directory.Exists(heliosRoot.Text))OpenFolder(heliosRoot.Text);},150),UI.Button("顺场表管理",(s,e)=>ShowHeliosReferences(),140),UI.Button("清理已跳过",(s,e)=>ClearHeliosRecords(true),120),UI.Button("清理历史记录",(s,e)=>ClearHeliosRecords(false),130)),0,3);
             heliosGrid=UI.Grid();UI.Column(heliosGrid,"episode","集数",55);UI.Column(heliosGrid,"clip","分镜 ID",90);UI.Column(heliosGrid,"name","视频文件名",270);UI.Column(heliosGrid,"status","下载状态",100);UI.Column(heliosGrid,"error","说明",300);layout.Controls.Add(heliosGrid,0,4);
             heliosState=new Label{Dock=DockStyle.Fill,Padding=new Padding(0,10,0,0)};layout.Controls.Add(heliosState,0,5);
             heliosDownloads.Changed+=()=>Dispatch(RefreshHelios);
@@ -49,12 +49,17 @@ namespace Xiaolu.Desktop {
                 RefreshHelios();
             }catch(Exception e){heliosDownloads.CompletePair(pair,false);SetStatus("连接未完成："+e.Message);}
         }
+        void ClearHeliosRecords(bool skippedOnly){
+            try{heliosDownloads.ClearRecords(skippedOnly);RefreshHelios();SetStatus("已清理列表记录，保留视频文件、防重复下载和版本编号；下载中的任务继续显示。");}catch(Exception error){SetStatus(error.Message);}
+        }
         void ConfigureHelios(bool enabled){try{heliosDownloads.Configure(heliosRoot.Text,enabled);RefreshHelios();SetStatus(enabled?"Helios 接收已启用；请保持工具箱与 Helios 标签页运行。":"已暂停接收新视频，已接收任务继续完成。");}catch(Exception error){SetStatus(error.Message);}}
         internal void PrepareHeliosPairTest(string folder){string path=Path.Combine(folder,"videos");Directory.CreateDirectory(path);heliosDownloads.Configure(path,false);heliosRoot.Text=path;heliosDownloads.Start(18802);}
         void RefreshHelios(){
             if(heliosGrid==null||IsDisposed)return;
-            heliosGrid.Rows.Clear();foreach(var job in heliosDownloads.Rows().Take(500))heliosGrid.Rows.Add(Data.Number(job,"episode"),Data.Number(job,"clip"),Data.Text(job,"name"),Data.Text(job,"status"),Data.Text(job,"error"));
-            heliosState.Text=(heliosDownloads.Enabled?"接收已启用":"接收已暂停")+"　绑定项目："+(heliosDownloads.Project==""?"尚未绑定":heliosDownloads.Project)+(heliosDownloads.ListenerError==""?"":"　"+heliosDownloads.ListenerError);
+            var rows=heliosDownloads.Rows().Take(500).ToArray();string snapshot=Data.Serialize(rows);
+            if(snapshot!=heliosRowsSnapshot){heliosRowsSnapshot=snapshot;heliosGrid.Rows.Clear();foreach(var job in rows)heliosGrid.Rows.Add(Data.Number(job,"episode"),Data.Number(job,"clip"),Data.Text(job,"name"),Data.Text(job,"status"),Data.Text(job,"error"));}
+            var status=heliosDownloads.Status();
+            heliosState.Text="上次检查："+(Data.Text(status,"lastScan")==""?"尚未收到网页检查":Data.Text(status,"lastScan"))+"　排队/下载中："+Data.Number(status,"queued")+"　"+(heliosDownloads.Enabled?"接收已启用":"接收已暂停")+"　绑定项目："+(heliosDownloads.Project==""?"尚未绑定":heliosDownloads.Project)+(heliosDownloads.ListenerError==""?"":"　"+heliosDownloads.ListenerError);
         }
     }
 }

@@ -35,7 +35,7 @@ namespace Xiaolu.Desktop {
             var add=UI.Button("插入到选中行后",null,170);var up=UI.Button("上移",null,80);var down=UI.Button("下移",null,80);var remove=UI.Button("移出列表",null,110);var manualRow=UI.Row(insert,add,up,down,remove);layout.Controls.Add(manualRow,0,4);
             var grid=UI.Grid();grid.Name="RenamePreview";UI.Column(grid,"index","编号",45);UI.Column(grid,"folder","所在文件夹",180);UI.Column(grid,"old","原名称",120);UI.Column(grid,"new","新名称",120);layout.Controls.Add(grid,0,5);
             var message=new Label{Dock=DockStyle.Fill,Text="",Padding=new Padding(0,8,0,0)};layout.Controls.Add(message,0,6);
-            var apply=UI.Button("应用改名",null,260,true);var close=UI.Button("关闭",(s,e)=>dialog.Close(),120);var bar=new SoftProgressBar{Width=240,Height=28,Visible=false,Margin=new Padding(8,6,8,0)};layout.Controls.Add(UI.Row(apply,bar,close),0,7);BindOperation(dialog,message,bar);
+            var apply=UI.Button("应用改名",null,200,true);var split=UI.Button("按拆集表处理",null,170);var close=UI.Button("关闭",(s,e)=>dialog.Close(),120);var bar=new SoftProgressBar{Width=190,Height=28,Visible=false,Margin=new Padding(8,6,8,0)};layout.Controls.Add(UI.Row(apply,split,bar,close),0,7);BindOperation(dialog,message,bar);
             var ordered=initial.ToList();bool updating=false;Action preview=null;
             preview=()=>{
                 if(updating)return;updating=true;
@@ -62,7 +62,7 @@ namespace Xiaolu.Desktop {
             add.Click+=(s,e)=>{var t=insert.SelectedItem as Timeline;if(t==null||ordered.Any(value=>value.Id==t.Id)){message.Text="该时间线已在列表中。";return;}int after=grid.CurrentRow==null?ordered.Count:grid.CurrentRow.Index+1;ordered.Insert(after,t);sorting.SelectedIndex=3;preview();};
             Action<int> move=offset=>{int index=grid.CurrentRow==null?-1:grid.CurrentRow.Index;int next=index+offset;if(index<0||next<0||next>=ordered.Count)return;var t=ordered[index];ordered.RemoveAt(index);ordered.Insert(next,t);sorting.SelectedIndex=3;preview();grid.CurrentCell=grid.Rows[next].Cells[0];};up.Click+=(s,e)=>move(-1);down.Click+=(s,e)=>move(1);
             remove.Click+=(s,e)=>{int index=grid.CurrentRow==null?-1:grid.CurrentRow.Index;if(index>=0&&index<ordered.Count){ordered.RemoveAt(index);preview();}};
-            bool working=false;apply.Click+=async(s,e)=>{
+            bool working=false;split.Click+=(s,e)=>{if(working)return;using(var child=CreateEpisodeSplitDialog())child.ShowDialog(dialog);dialog.Close();};apply.Click+=async(s,e)=>{
                 if(working)return;try{
                     CheckContext(projectId);preview();working=true;apply.Enabled=false;close.Enabled=false;operation.Enabled=false;object result;
                     if(operation.SelectedIndex==1){var t=source.SelectedItem as Timeline;var folder=target.SelectedItem as MediaFolder;if(t==null||folder==null)throw new InvalidOperationException("请选择源时间线和存放位置。");result=await RunCommand("copy",Data.Map("ids",new[]{t.Id},"targetId",folder.Id,"options",Data.Map("count",(int)count.Value,"start",(int)start.Value,"digits",(int)digits.Value,"prefix",prefix.Text,"suffix",suffix.Text)));}
@@ -116,7 +116,7 @@ namespace Xiaolu.Desktop {
                     CheckContext(projectId);var prefs=Data.Obj(Preferences.Project(projectId));prefs["renderAutoStart"]=autoStart;Preferences.Projects[projectId]=prefs;Preferences.Save();
                     close.Enabled=false;grid.Enabled=false;choose.Enabled=false;clone.Enabled=false;remove.Enabled=false;refresh.Enabled=false;
                     var result=await RunCommand("render",Data.Map("ids",selected.Select(t=>t.Id).ToArray(),"configs",configs,"autoStart",autoStart),false);
-                    if(result!=null){queuedAny=Data.Number(result,"added")>0;message.Text=Data.Text(result,"message");if(Data.Number(result,"failed")==0&&(!autoStart||Data.Bool(result,"renderStarted"))){working=false;dialog.Close();}else if(queuedAny){queue.Text="已有任务加入队列";message.Text+="\n请到达芬奇渲染队列检查；本窗口已禁止重复添加。";}}
+                    if(result!=null){queuedAny=Data.Number(result,"added")>0;message.Text=Data.Text(result,"message");if(Data.Number(result,"failed")==0&&String.IsNullOrEmpty(Data.Text(result,"restoreWarning"))&&(!autoStart||Data.Bool(result,"renderStarted"))){working=false;dialog.Close();}else if(queuedAny){queue.Text="已有任务加入队列";message.Text+="\n请到达芬奇渲染队列检查；本窗口已禁止重复添加。";}}
                 }catch(Exception error){message.Text=error.Message;}finally{working=false;if(!dialog.IsDisposed){queue.Enabled=!queuedAny;close.Enabled=true;grid.Enabled=!queuedAny;choose.Enabled=!queuedAny;clone.Enabled=!queuedAny;remove.Enabled=!queuedAny;refresh.Enabled=!queuedAny;}}
             };
             dialog.FormClosing+=(s,e)=>{if(working)e.Cancel=true;else save();};StyleDialog(dialog);save();return dialog;

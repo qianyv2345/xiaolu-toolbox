@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.Drawing;
 using System.IO;
@@ -38,7 +38,7 @@ namespace Xiaolu.Desktop {
             inputRow.Controls.Add(inputCard,1,0);layout.Controls.Add(inputRow,0,2);
             batchPrefix=UI.Text(160);batchSuffix=UI.Text(160);batchDigits=UI.Number(1,1,9,76);
             layout.Controls.Add(UI.Row(UI.Label("名称前缀",100),batchPrefix,UI.Label("后缀",48),batchSuffix,UI.Label("编号位数",86),batchDigits),0,3);
-            batchHint=new Label{Dock=DockStyle.Fill,Text="编号支持 1-3,6-8 或 1.2.3.6.7.8；前缀“第”、后缀“集”、位数 3 可生成“第001集”。",Padding=new Padding(0,8,0,0)};
+            batchHint=new Label{Dock=DockStyle.Fill,Text="编号示例：1-3,6-8 或 1.2.3",Padding=new Padding(0,8,0,0)};
             layout.Controls.Add(batchHint,0,4);
             batchCreate=UI.Button("创建勾选文件夹",async(s,e)=>await CreateFolderBatchAsync(),160,true);batchCreate.Enabled=false;
             var select=UI.Button("勾选可创建",(s,e)=>SelectFolderBatch(true),120);
@@ -48,7 +48,7 @@ namespace Xiaolu.Desktop {
             batchGrid.CellMouseDown+=(s,e)=>{if(!batchRunning&&e.RowIndex>=0&&e.ColumnIndex==0){var row=batchGrid.Rows[e.RowIndex];if(((FolderBatchItem)row.Tag).Ready)row.Cells[0].Value=!Convert.ToBoolean(row.Cells[0].Value);}};
             batchGrid.ColumnHeaderMouseClick+=(s,e)=>{if(!batchRunning&&e.ColumnIndex==0)SelectFolderBatch(batchGrid.Rows.Cast<DataGridViewRow>().Any(r=>((FolderBatchItem)r.Tag).Ready&&!Convert.ToBoolean(r.Cells[0].Value)));};
             layout.Controls.Add(batchGrid,0,6);
-            batchMessage=new Label{Text="选择目标目录后自动预览，勾选即可创建。同名文件夹或文件会跳过；每批最多 2000 个。",Dock=DockStyle.Fill,Padding=new Padding(0,8,0,0)};
+            batchMessage=new Label{Text="",Dock=DockStyle.Fill,Padding=new Padding(0,8,0,0)};
             layout.Controls.Add(batchMessage,0,7);
             batchInputs.AddRange(new Control[]{batchParent,batchMode,batchInput,batchPrefix,batchSuffix,batchDigits,browse,select,clear});
             batchPreviewTimer=new System.Windows.Forms.Timer{Interval=300};
@@ -59,7 +59,7 @@ namespace Xiaolu.Desktop {
             batchMode.SelectedIndexChanged+=(s,e)=>{
                 bool numbered=batchMode.SelectedIndex==0;
                 batchPrefix.Enabled=batchSuffix.Enabled=batchDigits.Enabled=numbered;
-                batchHint.Text=numbered?"编号支持 1-3,6-8 或 1.2.3.6.7.8；前缀“第”、后缀“集”、位数 3 可生成“第001集”。":"每行一个完整文件夹名称，例如：素材、成片、第一集（分别换行）。重名自动去重，点号可用于名称。";
+                batchHint.Text=numbered?"编号示例：1-3,6-8 或 1.2.3":"每行一个文件夹名称。";
                 ScheduleFolderBatchPreview();
             };
         }

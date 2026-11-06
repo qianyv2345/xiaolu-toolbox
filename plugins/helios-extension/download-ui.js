@@ -17,7 +17,7 @@
       buttons.connect.disabled=!!data.pendingPair;buttons.connect.textContent=data.pendingPair?'等待工具箱确认…':'连接工具箱';
       buttons.toggle.textContent=enabled?'暂停监测':'开启监测';buttons.toggle.disabled=!!bound&&active!==bound;
       buttons.existing.disabled=!enabled||!active||active!==bound||!!data.pendingPair;
-      state.textContent=data.pendingPair?'请在工具箱窗口中允许连接。':(enabled?'网页监测已开启':'网页监测已暂停')+'\n'+(d.error?'工具箱：'+d.error:'工具箱：'+(d.enabled?'接收已启用':'接收已暂停')+'\n保存目录：'+(d.root||'未设置')+'\n排队 '+(d.queued||0)+' · 完成 '+(d.completed||0)+' · 失败 '+(d.failed||0))+(data.last?'\n'+data.last:'')+(data.lastError?'\n'+data.lastError:'');
+      state.textContent=data.pendingPair?'请在工具箱窗口中允许连接。':(enabled?'网页监测已开启':'网页监测已暂停')+'\n'+(d.error?'工具箱：'+d.error:'工具箱：'+(d.enabled?'接收已启用':'接收已暂停')+'\n保存目录：'+(d.root||'未设置')+'\n排队 '+(d.queued||0)+' · 完成 '+(d.completed||0)+' · 失败 '+(d.failed||0))+(data.lastScan?'\n上次检查：'+new Date(data.lastScan).toLocaleTimeString(): '')+(data.last?'\n'+data.last:'')+(data.lastError?'\n'+data.lastError:'');
     }
     async function run(action){if(busy)return;busy=true;try{await action();await refresh();}catch(e){state.textContent=e.message;}finally{busy=false;}}
     buttons.connect.onclick=()=>run(()=>call({type:'connect'}));buttons.toggle.onclick=()=>run(()=>call({type:'toggle',enabled:!enabled}));buttons.existing.onclick=()=>run(()=>call({type:'existing'}));buttons.refresh.onclick=()=>run(async()=>{});

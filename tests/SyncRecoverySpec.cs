@@ -55,6 +55,10 @@ internal static class SyncRecoverySpec {
         Check(f.Starts==2&&Data.Items(Data.Get(f.LastArgs,"sources")).Length==2,"reconnect restores every source");
         Check(Convert.ToString(Data.Items(Data.Get(f.LastArgs,"sources"))[0])==@"C:\素材甲"&&f.Target=="multi-target","reconnect keeps independent multi-source bindings");
         await f.Call("sync_stop");f.Restart();await f.Call("snapshot");Check(f.Starts==2,"multi-source stop clears whole intent");
+        f=new Fake();var mappings=new[]{Data.Map("source",@"C:\素材甲","targetId","target-a"),Data.Map("source",@"D:\素材乙","targetId","target-b")};
+        await f.Call("sync_start",Data.Map("sources",new[]{@"C:\素材甲",@"D:\素材乙"},"mappings",mappings,"targetId","default","interval",3));
+        Data.Obj(mappings[0])["targetId"]="changed-after-start";f.Restart();await f.Call("tick");
+        var recoveredMappings=Data.Items(Data.Get(f.LastArgs,"mappings"));Check(recoveredMappings.Length==2&&Data.Text(recoveredMappings[0],"targetId")=="target-a"&&Data.Text(recoveredMappings[1],"targetId")=="target-b","reconnect restores independent per-source targets");
         var fresh=new Fake();fresh.Generation=9;await fresh.Call("tick");Check(fresh.Starts==0,"new desktop lifetime never restores old tasks");
         Check(f.Logs.Contains("SYNC restored"),"restoration has diagnostic log");
         Console.WriteLine("PASS "+checks+" sync recovery checks");

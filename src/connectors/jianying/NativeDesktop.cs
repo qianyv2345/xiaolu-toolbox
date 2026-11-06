@@ -7,6 +7,7 @@ using System.Text;
 using System.Threading;
 
 namespace Xiaolu.Jianying {
+    internal sealed class ForegroundChangedException:InvalidOperationException { internal readonly int ProcessId;internal ForegroundChangedException(string message,int processId=0):base(message){ProcessId=processId;} }
     internal sealed class DesktopWindow { internal IntPtr Handle;internal int ProcessId;internal string Title,ClassName;internal Rectangle Bounds; }
     internal static class NativeDesktop {
         delegate bool EnumWindow(IntPtr h,IntPtr p);
@@ -67,12 +68,13 @@ namespace Xiaolu.Jianying {
             if(candidates.Count!=1)throw new InvalidOperationException("请打开一个剪映窗口，并关闭额外的剪映窗口。当前找到 "+candidates.Count+" 个。");return candidates[0];
         }
         internal static void Activate(IntPtr window){if(IsIconic(window))ShowWindow(window,9);SetForegroundWindow(window);}
+        internal static void CheckEscape(){if((GetAsyncKeyState(27)&0x8000)!=0)throw new OperationCanceledException("已按 Esc 停止。");}
         internal static void RequireForeground(IntPtr window){
-            if((GetAsyncKeyState(27)&0x8000)!=0)throw new OperationCanceledException("已按 Esc 停止。");
+            CheckEscape();
             IntPtr foreground=GetForegroundWindow();
             if(foreground!=window&&GetAncestor(foreground,2)!=window){
                 string app="其他窗口";try{app=Process.GetProcessById(ProcessId(foreground)).ProcessName;}catch{}
-                throw new InvalidOperationException("前台已切换到“"+app+"”，自动化已暂停；请回到剪映后重新扫描重试。");
+                throw new ForegroundChangedException("前台已切换到“"+app+"”，自动化已暂停；请回到剪映后重新扫描重试。",ProcessId(foreground));
             }
         }
         static void Send(params Input[] inputs){if(SendInput((uint)inputs.Length,inputs,Marshal.SizeOf(typeof(Input)))!=inputs.Length)throw new InvalidOperationException("Windows 未接受输入，请确认剪映与工具箱使用相同权限运行。");}

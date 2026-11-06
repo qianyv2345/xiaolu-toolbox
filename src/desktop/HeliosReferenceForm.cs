@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Drawing;
 using System.IO;
 using System.Threading.Tasks;
@@ -23,7 +23,7 @@ namespace Xiaolu.Desktop {
                     grid.Rows.Add(Data.Text(item,"name"),file,Data.Text(item,"updated"),Data.Text(item,"project"));
                 }grid.ClearSelection();}finally{loading=false;}};
                 grid.SelectionChanged+=(s,e)=>{if(loading||grid.SelectedRows.Count==0)return;var row=grid.SelectedRows[0];project.Text=Convert.ToString(row.Cells["project"].Value);name.Text=Convert.ToString(row.Cells["name"].Value);};
-                var note=new Label{Dock=DockStyle.Fill,AutoEllipsis=true,Text="项目 ID 可从网页地址 /projects/ 后复制。首次在插件连接工具箱；按项目自动读取，已有插件表格及选择会自动备份。\n数据独立保存在用户文档目录，升级不用重导。替换后在网页点击“同步工具箱”；解析有疑问时可在插件调整列对应。"};
+                var note=new Label{Dock=DockStyle.Fill,AutoEllipsis=true,Text="项目 ID：网页地址 /projects/ 后的内容。"};
                 var import=UI.Button("导入 / 替换表格",async(s,e)=>{
                     using(var picker=new OpenFileDialog{Title="为指定 Helios 项目导入顺场表",Filter="顺场表 (*.xlsx;*.csv;*.tsv)|*.xlsx;*.csv;*.tsv",CheckFileExists=true}){
                         if(picker.ShowDialog(dialog)!=DialogResult.OK)return;

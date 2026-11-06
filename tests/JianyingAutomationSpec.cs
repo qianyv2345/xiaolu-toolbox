@@ -20,6 +20,13 @@ internal static class JianyingAutomationSpec {
                 Console.WriteLine("PASS saved third-card screenshot: "+matches[0].text+" at "+matches[0].Center);return 0;
             }
         }
+        Check(JianyingWorkspace.SameDirectory(@"D:\字幕\xiaolu-export-abbf0f96b7",@"d:\字幕\xiaolu-export-abbf0f96b7\"),"full address accepts case and trailing slash");
+        Check(!JianyingWorkspace.SameDirectory(@"D:\字幕\xiaolu-export-abbfof96b7",@"D:\字幕\xiaolu-export-abbf0f96b7"),"0 and o must remain distinct");
+        Check(!JianyingWorkspace.SameDirectory(@"E:\字幕\same",@"D:\字幕\same"),"same folder name on wrong drive rejected");
+        Check(!JianyingWorkspace.SameDirectory("same",@"D:\字幕\same"),"leaf alone is not directory proof");
+        Check(JianyingWorkspace.CanRetryRecognitionFocus(123,123),"same process progress transition allows read-only retry");
+        Check(!JianyingWorkspace.CanRetryRecognitionFocus(123,456),"other application remains blocked");
+        Check(!JianyingWorkspace.CanRetryRecognitionFocus(0,0),"missing process remains blocked");
         var occupied=new OcrFrame{Bounds=new Rectangle(0,0,1000,700),Words=new[]{Word("73101234",400,8),Word("53.mp4",100,500)}};
         var cleared=new OcrFrame{Bounds=occupied.Bounds,Words=new[]{Word("73101234",400,8),Word("素材拖到这里",400,500)}};
         var observations=new System.Collections.Generic.Queue<OcrFrame>(new[]{occupied,occupied,cleared,occupied,cleared,cleared});int polls=0;

@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Threading.Tasks;
 #if RECORDING
 using System.Collections.Generic;
@@ -64,9 +64,9 @@ namespace Xiaolu.Desktop {
             layout.Controls.Add(UI.Row(captureTime,captureStatus),0,8);
             var previewHost=new TableLayoutPanel{Dock=DockStyle.Fill,ColumnCount=1,RowCount=3,Margin=Padding.Empty};
             previewHost.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));previewHost.RowStyles.Add(new RowStyle(SizeType.Absolute,28));previewHost.RowStyles.Add(new RowStyle(SizeType.Percent,100));previewHost.RowStyles.Add(new RowStyle(SizeType.Absolute,48));
-            capturePreviewHint=new Label{Text="预览 · 在全屏画面上拖动可框选；窗口待机预览显示桌面上的对应区域。",Width=850,Height=26,AutoEllipsis=true};
+            capturePreviewHint=new Label{Text="预览 · 拖动可框选录屏区域",Width=850,Height=26,AutoEllipsis=true};
             capturePreview=new PictureBox{Dock=DockStyle.Fill,SizeMode=PictureBoxSizeMode.Zoom,Margin=Padding.Empty};
-            captureResult=new Label{Text="MP4（H.264）· 视频码率可选 · 关闭窗口继续录制，从托盘退出时先保存。",Dock=DockStyle.Fill,AutoEllipsis=true,Padding=new Padding(0,8,0,0)};
+            captureResult=new Label{Text="",Dock=DockStyle.Fill,AutoEllipsis=true,Padding=new Padding(0,8,0,0)};
             capturePreviewToggle=new SoftCheckBox{Text="显示预览",Checked=true,AutoSize=true,Margin=new Padding(0,3,12,0)};
             previewHost.Controls.Add(UI.Row(capturePreviewToggle,capturePreviewHint),0,0);previewHost.Controls.Add(capturePreview,0,1);previewHost.Controls.Add(captureResult,0,2);layout.Controls.Add(previewHost,0,10);BuildCaptureFloatingControls(layout);
             captureInputs.AddRange(new Control[]{captureMode,captureTarget,captureFps,captureCursor,captureSystem,captureMic,captureResolution,captureBitrate,captureFolder,browse,captureRefresh,captureRegion,refreshAudio});
@@ -176,7 +176,7 @@ namespace Xiaolu.Desktop {
             if(active&&capture.PerformanceWarning!="")captureStatus.Text=capture.PerformanceWarning;
             if(active&&capture.OutputWidth>0)captureStatus.Text+="　"+capture.OutputWidth+"×"+capture.OutputHeight+"　"+CaptureQualityText()+"　"+capture.EncoderLabel;
             if(!active&&captureNotice!="")captureStatus.Text=captureNotice;
-            if(capture.FilePath!="")captureResult.Text=(active?"当前文件：":capture.Error==""?"已保存：":"未完成文件（请勿当作成片）：")+capture.FilePath+(capture.State==CaptureState.Failed&&capture.DiagnosticPath!=""?"\n排查日志："+capture.DiagnosticPath:"\n关闭窗口后继续录制；从托盘退出时先停止并保存。");
+            if(capture.FilePath!="")captureResult.Text=(active?"当前文件：":capture.Error==""?"已保存：":"未完成文件（请勿当作成片）：")+capture.FilePath+(capture.State==CaptureState.Failed&&capture.DiagnosticPath!=""?"\n排查日志："+capture.DiagnosticPath:"");
         }
         void RegisterCaptureKeys(){
             if(!testMode||captureWorkbench){
