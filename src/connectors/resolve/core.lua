@@ -62,11 +62,18 @@ function M.is_blank(text)
     return visible==''
 end
 function M.srt(timeline, track, keepBlank)
-    assert(track <= timeline:GetTrackCount('subtitle'), '该时间线没有指定字幕轨')
+    local tracks = tonumber(timeline:GetTrackCount('subtitle'))
+    assert(tracks and tracks >= 0 and tracks == math.floor(tracks), '无法读取字幕轨道数量，请检查达芬奇连接后重试')
+    -- A timeline without subtitles is normal in a mixed batch, not an export failure.
+    if tracks == 0 then return '', 0, 0, 0, 'no_subtitle_track' end
+    assert(type(track) == 'number' and track >= 1 and track == math.floor(track), '字幕轨道编号无效')
+    assert(track <= tracks, '所选第 '..track..' 条字幕轨不存在（该时间线共 '..tracks..' 条字幕轨），请调整字幕轨道后重试')
     local fps = M.fps(timeline:GetSetting('timelineFrameRate'))
     local origin = assert(tonumber(timeline:GetStartFrame()), '无法读取时间线起点')
+    local items = timeline:GetItemListInTrack('subtitle', track)
+    assert(type(items) == 'table', '无法读取字幕列表，请检查达芬奇连接后重试')
     local cues, skipped, kept = {}, 0, 0
-    for _, item in ipairs(timeline:GetItemListInTrack('subtitle', track) or {}) do
+    for _, item in ipairs(items) do
         local text = item:GetName()
         assert(type(text) == 'string', '无法读取字幕文字')
         local blank = M.is_blank(text)
@@ -131,6 +138,34 @@ int CreateDirectoryW(const wchar_t*, void*);
 void* ShellExecuteW(void*, const wchar_t*, const wchar_t*, const wchar_t*, const wchar_t*, int);
 ]])
 local shell = ffi.load('shell32')
+pcall(ffi.cdef, [[
+typedef struct {
+    unsigned long cbSize; unsigned long fMask; void* hwnd;
+    const wchar_t* lpVerb; const wchar_t* lpFile; const wchar_t* lpParameters;
+    const wchar_t* lpDirectory; int nShow; void* hInstApp; void* lpIDList;
+    const wchar_t* lpClass; void* hkeyClass; unsigned long dwHotKey;
+    void* hIcon; void* hProcess;
+} XIAOLU_SHELLEXECUTEINFOW;
+int ShellExecuteExW(XIAOLU_SHELLEXECUTEINFOW*);
+unsigned long WaitForSingleObject(void*, unsigned long);
+]])
+local exportProcesses={}
+function M.export_worker_state(job)
+    local handle=exportProcesses[job]
+    if M.exists(job..'\\finished.txt') or M.exists(job..'\\完成标记.txt') then
+        if handle then win.CloseHandle(handle);exportProcesses[job]=nil end
+        return 'finished'
+    end
+    if M.exists(job..'\\worker-ended.txt') then
+        if handle then win.CloseHandle(handle);exportProcesses[job]=nil end
+        return 'interrupted'
+    end
+    if not handle then return 'unknown' end
+    local state=tonumber(win.WaitForSingleObject(handle,0))
+    if state==258 then return 'running' end
+    if state==0 then win.CloseHandle(handle);exportProcesses[job]=nil;return 'interrupted' end
+    return 'unknown'
+end
 local scriptdir = debug.getinfo(1,'S').source:sub(2):match('^(.*)[/\\]')
 function M.json(value)
     if type(value)=='string' then
@@ -238,9 +273,16 @@ function M.validate(options)
     assert(count>0,'请至少勾选一项导出内容')
 end
 local function join(folder,name) return folder:gsub('[\\/]+$','')..'\\'..name end
-function M.job(root)
+function M.mkdir_new(path)
+    assert(win.CreateDirectoryW(winpath(path),nil)~=0,'无法新建输出文件夹：'..path..'，Windows '..tonumber(win.GetLastError()))
+    return path
+end
+function M.delete_temp_file(path)
+    assert(win.DeleteFileW(winpath(path))~=0,'无法清理本次临时设置文件：'..path)
+end
+function M.job(root,prefix)
     for i=1,999 do
-        local path=join(root,'_导出报告_'..os.date('%Y%m%d_%H%M%S')..'_'..i)
+        local path=join(root,(prefix or '_导出报告_')..os.date('%Y%m%d_%H%M%S')..'_'..i)
         if win.CreateDirectoryW(winpath(path),nil)~=0 then return path end
         local code=tonumber(win.GetLastError()); assert(code==183,'无法创建报告目录，Windows '..code)
     end
@@ -338,11 +380,13 @@ function M.prepare(timeline,options,resolve,job,index,entry)
     end
     if options.srt then
         local mode=options.keepBlank and '保留空字幕' or '去除空字幕'
-        local ok,data,count,skipped,kept=pcall(M.srt,timeline,options.track,options.keepBlank)
+        local ok,data,count,skipped,kept,reason=pcall(M.srt,timeline,options.track,options.keepBlank)
         if not ok then
             plan.exports.srt={status='failed',path=paths.srt,message=tostring(data),mode=mode}
         elseif count==0 then
-            plan.exports.srt={status='skipped',path='',message='没有有效字幕，未生成 SRT；跳过 '..skipped..' 条空白占位',skipped=skipped,kept=kept,count=0,mode=mode}
+            plan.exports.srt={status='skipped',path='',message=reason=='no_subtitle_track'
+                and '时间线没有字幕轨，已跳过 SRT 导出'
+                or ('没有有效字幕，未生成 SRT；跳过 '..skipped..' 条空白占位'),skipped=skipped,kept=kept,count=0,mode=mode}
         else
             local wrote,result=pcall(M.write_new,paths.srt,data)
             plan.exports.srt={status=(wrote and result) and 'ok' or 'failed',path=paths.srt,
@@ -369,8 +413,11 @@ function M.start_worker(plans,options,job)
     assert(M.write_new(join(job,'进度.txt'),'时间线和字幕处理完毕，正在启动素材复制及结果汇总…'))
     local args='-NoProfile -ExecutionPolicy Bypass -File "'..helper..'" -Manifest "'..manifest..'"'
     local exe=(os.getenv('WINDIR') or 'C:\\Windows')..'\\System32\\WindowsPowerShell\\v1.0\\powershell.exe'
-    local result=shell.ShellExecuteW(nil,wide('open'),wide(exe),wide(args),nil,0)
-    assert(tonumber(ffi.cast('intptr_t',result))>32,'无法启动复制组件；时间线与字幕结果已保存在任务清单')
+    local verb,file,parameters=wide('open'),wide(exe),wide(args)
+    local info=ffi.new('XIAOLU_SHELLEXECUTEINFOW');info.cbSize=ffi.sizeof(info);info.fMask=0x140
+    info.lpVerb=verb;info.lpFile=file;info.lpParameters=parameters;info.nShow=0
+    assert(shell.ShellExecuteExW(info)~=0 and info.hProcess~=nil,'无法启动复制组件；时间线与字幕结果已保存在任务清单')
+    exportProcesses[job]=info.hProcess
 end
 
 function M.render_presets(project)
@@ -413,6 +460,7 @@ function M.queue_render(project,entries,preset,target,onResult,context)
     local results={}
     local ok,err=pcall(function()
         for _,entry in ipairs(entries) do
+            if context.cancelled and context.cancelled() then results.stopped=true;break end
             if context.check then context.check() end
             local result={name=entry.name,sourceFolder=entry.sourceFolder,timelineId=entry.timelineId,
                 timelineIndex=entry.index,preset=preset,status='failed'}
@@ -483,24 +531,26 @@ function M.start_render_batch(project,results,expected,guard)
     assert(project:StartRendering(ids)==true,'达芬奇未接受开始渲染；任务已保留在队列中，请在达芬奇中检查后启动')
     return true
 end
-function M.queue_configs(project,entries,configs,onResult,check)
+function M.queue_configs(project,entries,configs,onResult,check,cancelled)
     if check then check() end
     M.render_validate(project,entries,configs)
     local original=project:GetCurrentTimeline()
-    local results,warnings={},{}
+    local results,warnings,stopped={},{},false
     local ok,err=pcall(function()
         for _,config in ipairs(configs) do
             local batch=M.queue_render(project,entries,config.preset,config.target or '',function(entry,result)
                 result.target=config.target or ''
                 if onResult then onResult(entry,result) end
-            end,{validated=true,deferRestore=true,check=check})
+            end,{validated=true,deferRestore=true,check=check,cancelled=cancelled})
             for _,result in ipairs(batch) do results[#results+1]=result end
+            if batch.stopped then stopped=true;break end
         end
     end)
     local warning=restore_render_timeline(project,original,check)
+    if cancelled and cancelled() then stopped=true end
     if not ok then error(tostring(err)..(warning and '；'..warning or ''),0) end
     if warning then warnings[#warnings+1]=warning end
-    return results,warnings
+    return results,warnings,stopped
 end
 
 
@@ -661,6 +711,19 @@ function M.track_indices(text)
     table.sort(indices); return indices
 end
 local trackPrefix={video='V',audio='A',subtitle='S'}
+function M.track_switch_plan(enableText,disableText)
+    local indices,targets={},{}
+    for _,group in ipairs({{text=enableText,on=true},{text=disableText,on=false}}) do
+        if tostring(group.text or ''):gsub('%s','')~='' then
+            for _,index in ipairs(M.track_indices(group.text)) do
+                assert(targets[index]==nil,'轨道 '..index..' 同时填写在开启和关闭范围，请移除重叠编号')
+                targets[index]=group.on;indices[#indices+1]=index
+            end
+        end
+    end
+    assert(#indices>0,'请至少填写一组开启或关闭的轨道编号')
+    table.sort(indices);return indices,targets
+end
 local timelineReadScopes={}
 function M.read_timeline_batch(project,read,check)
     local key=assert(identity(project),'无法确认项目身份')
@@ -711,9 +774,10 @@ function M.track_state(timeline,kind,indices,project,check)
 end
 
 local function track_error(message) return tostring(message):gsub('^.-:%d+:%s*','') end
-function M.track_apply(project,entries,kind,indices,enabled)
+function M.track_apply(project,entries,kind,indices,enabled,onResult,check)
     assert(#entries>0,'请先勾选时间线')
-    assert(trackPrefix[kind] and #indices>0 and type(enabled)=='boolean','轨道参数无效')
+    assert(trackPrefix[kind] and #indices>0 and (type(enabled)=='boolean' or type(enabled)=='table'),'轨道参数无效')
+    if type(enabled)=='table' then for _,index in ipairs(indices) do assert(type(enabled[index])=='boolean','轨道目标状态无效') end end
     assert(not project:IsRenderingInProgress(),'正在渲染，请在渲染结束后修改轨道')
     local live={}
     for i=1,project:GetTimelineCount() do local id=identity(project:GetTimelineByIndex(i)); if id then live[id]=true end end
@@ -722,35 +786,49 @@ function M.track_apply(project,entries,kind,indices,enabled)
     local results,totals={},{changed=0,unchanged=0,missing=0,failed=0}
     local completed,fatal=pcall(function()
         for _,entry in ipairs(entries) do
-            local result={entry=entry,details={}}
+            if check then check() end
+            local result={entry=entry,details={},states={}}
             local switched,switchError=pcall(function()
-                project:SetCurrentTimeline(entry.timeline)
+                if identity(project:GetCurrentTimeline())~=entry.timelineId then project:SetCurrentTimeline(entry.timeline) end
                 assert(identity(project:GetCurrentTimeline())==entry.timelineId,'无法切换到对应时间线')
             end)
+            local countOk,count=pcall(function() return assert(tonumber(entry.timeline:GetTrackCount(kind)),'无法读取轨道数量') end)
             for _,index in ipairs(indices) do
                 local label=trackPrefix[kind]..index
+                local target=enabled;if type(enabled)=='table' then target=enabled[index] end
+                local state={track=index,wanted=target};result.states[#result.states+1]=state
                 local ok,status,message=pcall(function()
+                    if check then check() end
                     assert(switched,track_error(switchError))
-                    local count=assert(tonumber(entry.timeline:GetTrackCount(kind)),'无法读取轨道数量')
+                    assert(countOk,count)
                     if index>count then return 'missing','不存在，已跳过' end
                     local original=entry.timeline:GetIsTrackEnabled(kind,index)
+                    state.before=original
                     assert(type(original)=='boolean','无法读取原状态')
-                    if original==enabled then return 'unchanged',enabled and '已是开启' or '已是关闭' end
-                    local accepted=entry.timeline:SetTrackEnable(kind,index,enabled)
-                    local actual=entry.timeline:GetIsTrackEnabled(kind,index)
-                    assert(actual==enabled,accepted==false and '轨道开关接口返回失败，状态未改变' or '修改后的轨道状态未确认')
-                    return 'changed',enabled and '已开启' or '已关闭'
+                    if original==target then state.after=original;return 'unchanged',target and '已是开启' or '已是关闭' end
+                    state.setterReturned='exception'
+                    local accepted=entry.timeline:SetTrackEnable(kind,index,target)
+                    state.setterReturned=tostring(accepted)
+                    if check then check() end
+                    assert(identity(project:GetCurrentTimeline())==entry.timelineId,'音轨设置期间当前时间线已切换')
+                    local actual=entry.timeline:GetIsTrackEnabled(kind,index);state.after=actual
+                    assert(actual==target,accepted==false and '轨道开关接口返回失败，状态未改变' or '修改后的轨道状态未确认')
+                    return 'changed',target and '已开启' or '已关闭'
                 end)
                 if not ok then message=track_error(status); status='failed' end
+                state.status=status=='changed' and 'verified' or status;if status=='failed' then state.error=message end
                 totals[status]=totals[status]+1
                 result.details[#result.details+1]=label..'：'..message
             end
+            if check then check() end
             result.message=table.concat(result.details,'；'); results[#results+1]=result
+            if onResult then onResult(entry,result,#results,#entries) end
         end
     end)
     local restoreWarning=nil
-    if originalTimeline and not timelineReadScopes[identity(project)] then
+    if originalTimeline and not timelineReadScopes[identity(project)] and identity(project:GetCurrentTimeline())~=identity(originalTimeline) then
         local restored=pcall(function()
+            if check then check() end
             project:SetCurrentTimeline(originalTimeline)
             assert(identity(project:GetCurrentTimeline())==identity(originalTimeline))
         end)
@@ -1090,7 +1168,9 @@ int WideCharToMultiByte(unsigned int,unsigned long,const wchar_t*,int,char*,int,
 void GetSystemTimeAsFileTime(BTE_SYNC_FILETIME*);
 ]])
 pcall(ffi.cdef,'unsigned long long GetTickCount64(void);')
+pcall(ffi.cdef,'void Sleep(unsigned long);')
 function M.sync_milliseconds() return tonumber(win.GetTickCount64()) end
+function M.wait_milliseconds(ms) win.Sleep(ms) end
 local syncBit=require('bit')
 local syncExtensions={}
 for ext in ('mp4 mov mxf avi mkv webm m4v mts m2ts ts braw r3d ari cine crm mpg mpeg wmv flv wav mp3 aif aiff flac aac m4a ogg wma png jpg jpeg tif tiff bmp tga exr dpx dng psd gif webp srt vtt'):gmatch('%S+') do syncExtensions[ext]=true end

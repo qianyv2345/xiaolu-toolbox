@@ -7,6 +7,16 @@ local decode=assert(loadstring(XIAOLU_READ(dir..'\\json.lua'),'@json.lua'))()
 local sessions,activeId,resolve={},false,nil
 local exportJob=nil
 local function clean(e) return tostring(e):gsub('^.-:%d+: ','') end
+local function export_active()
+    if not exportJob then return false end
+    local state=M.export_worker_state(exportJob)
+    if state=='finished' or state=='interrupted' then
+        local message=state=='interrupted' and ('上一批素材复制进程已结束，但没有完成标记，请检查报告及已复制文件：'..exportJob) or nil
+        if state=='finished' then local ok,text=pcall(M.read_progress,exportJob);if ok then message=text end end
+        exportJob=nil;return false,message
+    end
+    return true
+end
 local function emit(value) print('XIAOLU:'..M.json(value)) end
 -- Keep diagnostic events outside the response protocol; the desktop log records them.
 local auditRequest=nil
@@ -106,7 +116,7 @@ local function sync_status(s)
 end
 local function sync_step(p,s,immediate)
     guard(s.projectId)
-    if exportJob and not M.exists(exportJob..'\\完成标记.txt') and not M.exists(exportJob..'\\finished.txt') then s.message='等待导出任务完成';return end
+    if export_active() then s.message='等待导出任务完成';return end
     if p:IsRenderingInProgress() then s.message='达芬奇正在渲染，等待下一次检查';return end
     local now=os.time()
     if not s.scan then
@@ -223,6 +233,7 @@ local function validate_sources(a)
     assert(#paths>0,'请至少选择一个源文件夹');return paths,mappings
 end
 local function tick()
+    local _,exportWarning=export_active()
     local p=project();local id=p and p:GetUniqueId() or false
     if id~=activeId then
         if activeId and sessions[activeId] then pause(sessions[activeId],'项目已切换，返回后自动恢复') end
@@ -238,7 +249,7 @@ local function tick()
             else s.desired=false;pause(s,clean(err));s.state='error' end
         end
     end
-    local status={connected=resolve~=nil,projectId=id or '',projectName=p and p:GetName() or '',sync=sync_status(s),paused=0,exportJob=exportJob or '',exportProgress=''}
+    local status={connected=resolve~=nil,projectId=id or '',projectName=p and p:GetName() or '',sync=sync_status(s),paused=0,exportJob=exportJob or '',exportProgress=exportWarning or ''}
     for _,session in pairs(sessions) do if session.desired and session.projectId~=id then status.paused=status.paused+1 end end
     if exportJob then local ok,text=pcall(M.read_progress,exportJob);if ok then status.exportProgress=text end end
     return status
@@ -266,6 +277,16 @@ local function execute(req)
     if action=='exit' then for _,s in pairs(sessions) do s.desired=false;pause(s,'已停止') end;return {message='已退出'} end
     if action=='video_overlay_cancel' then return overlay.cancel(req) end
     local p=guard(req.projectId)
+    if action=='audio_stems_rename_check' then
+        assert(not p:IsRenderingInProgress(),'达芬奇仍在渲染，请等渲染结束后整理文件名')
+        local jobs={};for _,job in pairs(p:GetRenderJobList() or {}) do if type(job)=='table' then jobs[job.JobId or job.JobID or job.jobId or '']=true end end
+        local results={};for _,jobId in ipairs(a.jobIds or {}) do
+            guard(req.projectId);local state=jobs[jobId] and p:GetRenderJobStatus(jobId) or {}
+            results[#results+1]={jobId=jobId,complete=type(state)=='table' and (state.JobStatus=='Complete' or state.JobStatus=='完成') and tonumber(state.CompletionPercentage)==100 or false,status=type(state)=='table' and state.JobStatus or '未找到队列任务'}
+        end
+        guard(req.projectId);assert(not p:IsRenderingInProgress(),'达芬奇已开始渲染，请等渲染结束后再整理')
+        return {projectId=req.projectId,rendering=false,results=results}
+    end
     if action=='freeze_preview' or action=='freeze_step' then
         if not freeze then freeze=assert(loadstring(XIAOLU_READ(dir..'\\freeze_frame.lua'),'@freeze_frame.lua'))()(M,decode,guard,function() return resolve end) end
         return action=='freeze_preview' and freeze.preview(req) or freeze.step(req)
@@ -292,7 +313,14 @@ local function execute(req)
             if folder~=previousFolder then assert(pool:SetCurrentFolder(folder),'无法选择目标目录') end
             guard(req.projectId)
             local clips=pool:ImportMedia({a.path})
-            assert(type(clips)=='table' and next(clips),'格式不支持、文件不可访问或导入失败')
+            -- Resolve also returns {__flags=0} on an unsupported file. Only
+            -- numeric MediaPoolItem entries prove that anything was imported.
+            local count=0
+            for index,clip in pairs(type(clips)=='table' and clips or {}) do
+                if type(index)=='number' and (type(clip)=='table' or type(clip)=='userdata') then count=count+1 end
+            end
+            M.sync_trace('single_import_result',{path=a.path,returnedCount=count})
+            assert(count>0,'达芬奇未导入该文件：格式不支持、扩展名与实际格式不符，或文件不可访问；请先确认文件能在达芬奇中手动导入')
             local matched=false
             for _,clip in pairs(folder:GetClipList() or {}) do local read,path=pcall(function() return clip:GetClipProperty('File Path') end);if read and type(path)=='string' and path~='' and M.sync_key(path)==key then matched=true end end
             assert(matched,'导入结果未在目标目录中确认，请检查素材库后再重试')
@@ -372,38 +400,57 @@ local function execute(req)
         local results={};for _,entry in ipairs(entries) do guard(req.projectId);local status=M.track_state(entry.timeline,a.kind,M.track_indices(a.indices),p,function() guard(req.projectId) end);results[#results+1]={id=entry.timelineId,message=status} end
         return {message='轨道状态已刷新',results=results}
         end,function() guard(req.projectId) end)
-    elseif action=='track_set' or action=='track_add' then
+    elseif action=='track_set' or action=='track_set_mixed' or action=='track_add' then
+        local indices,targets
+        if action=='track_set_mixed' then indices,targets=M.track_switch_plan(a.enableIndices,a.disableIndices) end
         return M.read_timeline_batch(p,function()
+        if action=='track_set' or action=='track_set_mixed' then
+            local results={}
+            local _,totals=M.track_apply(p,entries,a.kind,indices or M.track_indices(a.indices),targets or a.enabled,function(entry,result,index,total)
+                results[#results+1]={id=entry.timelineId,message=result.message};progress(req,index,total,result.message,entry)
+            end,function() guard(req.projectId) end)
+            return {message='轨道处理完成：已修改 '..totals.changed..'，已到位 '..totals.unchanged..'，不存在 '..totals.missing..'，失败 '..totals.failed,results=results,failed=totals.failed}
+        end
         local results={};for i,entry in ipairs(entries) do
             guard(req.projectId);local batch,totals,warning
-            if action=='track_set' then batch,totals,warning=M.track_apply(p,{entry},a.kind,M.track_indices(a.indices),a.enabled)
-            else batch,totals,warning=M.track_add(p,{entry},a.kind,a.count,a.audioType,a.placement,a.anchor) end
+            batch,totals,warning=M.track_add(p,{entry},a.kind,a.count,a.audioType,a.placement,a.anchor)
             local message=batch[1].message..(warning and '；'..warning or '');results[#results+1]={id=entry.timelineId,message=message};progress(req,i,#entries,message,entry)
         end
         return {message='轨道处理完成',results=results}
         end,function() guard(req.projectId) end)
+    elseif action=='audio_stems' then
+        local stems=assert(loadstring(XIAOLU_READ(dir..'\\audio_stems.lua'),'@audio_stems.lua'))()(M)
+        return stems.queue(p,entries,a.target,function(entry,result,index,total)
+            progress(req,index,total,result.message,entry)
+        end,function() guard(req.projectId) end,function()
+            return type(a.cancelFile)=='string' and a.cancelFile~='' and M.exists(a.cancelFile)
+        end,resolve,a.tempDir,a.preset,a.reportRoot,a.retryFile,function(message,waiting,index)
+            emit({type='progress',id=req.id,data={index=index,total=#entries*3,message=message,waitingForPageRetry=waiting}})
+        end)
     elseif action=='render' then
         local total=#entries*#a.configs;local n=0
-        local results,warnings=M.queue_configs(p,entries,a.configs,function(entry,result)
+        local results,warnings,stopped=M.queue_configs(p,entries,a.configs,function(entry,result)
             result.id=entry.timelineId;n=n+1;progress(req,n,total,result.message,entry)
-        end,function() guard(req.projectId) end)
+        end,function() guard(req.projectId) end,function() return type(a.cancelFile)=='string' and a.cancelFile~='' and M.exists(a.cancelFile) end)
         local failed=0;for _,result in ipairs(results) do if result.status~='ok' then failed=failed+1 end end
         local added=0;for _,result in ipairs(results) do if result.jobId then added=added+1 end end
         local started,startError=false,nil
         if a.autoStart==true then
-            if #warnings>0 then startError='原时间线未恢复，本批任务已保留，未自动开始渲染'
+            if stopped then startError='已停止添加，未自动开始渲染'
+            elseif #warnings>0 then startError='原时间线未恢复，本批任务已保留，未自动开始渲染'
             elseif failed==0 then
                 local ok,err=pcall(function() guard(req.projectId);M.start_render_batch(p,results,total,function() guard(req.projectId) end) end)
                 started=ok;if not ok then startError=clean(err) end
             else startError='新增任务存在失败或待确认项，未自动开始渲染' end
         end
         local message='已处理 '..total..' 个任务，失败或待确认 '..failed..' 个'
+        if stopped then message='已停止添加，已处理 '..#results..' / '..total..' 个任务；已加入队列的任务保留' end
         if #warnings>0 then message=message..'；'..table.concat(warnings,'；') end
         if started then message=message..'；已开始渲染本次新增的 '..added..' 个任务'
         elseif startError then message=message..'；'..startError end
-        return {message=message,results=results,failed=failed,added=added,renderStarted=started,renderStartError=startError,restoreWarning=table.concat(warnings,'；')}
+        return {message=message,results=results,failed=failed,added=added,stopped=stopped,renderStarted=started,renderStartError=startError,restoreWarning=table.concat(warnings,'；')}
     elseif action=='export' then
-        if exportJob then assert(M.exists(exportJob..'\\完成标记.txt') or M.exists(exportJob..'\\finished.txt'),'上一批素材导出尚未结束') end
+        assert(not export_active(),'上一批素材导出尚未结束，请等待复制进程完成')
         local options=a.options;M.validate(options)
         local job=M.job(options.drt and options.drtDir or (options.srt and options.srtDir or options.mediaDir));local plans={}
         local complete,err=pcall(function() for i,entry in ipairs(entries) do guard(req.projectId);plans[#plans+1]=M.prepare(entry.timeline,options,resolve,job,i,entry);progress(req,i,#entries,'已处理：'..entry.name,entry) end end)

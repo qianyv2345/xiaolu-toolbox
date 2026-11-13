@@ -214,7 +214,7 @@ namespace Xiaolu.Desktop {
         internal void SetStatus(string message){statusLabel.Text=(message??"").Replace("\r\n","\n").Replace("\r","\n");statusTip.SetToolTip(statusLabel,statusLabel.Text);}
         internal void Pick(TextBox target,string title){try{string initial=Directory.Exists(target.Text)?target.Text:Preferences.LastDirectory;string path=FolderPicker.Choose(this,title,initial);if(path!=null){target.Text=path;Preferences.LastDirectory=path;Preferences.Save();}}catch(Exception error){SetStatus("无法打开文件夹选择器："+error.Message);}}
         internal async Task<object> RunCommand(string action,object args,bool refresh=true){
-            if(busy){SetStatus("任务正在处理中，请等待完成。");return null;}if(CurrentId==""){SetStatus("请先连接达芬奇并打开项目。");return null;}
+            if(upgradeExitRequested||exiting)return null;if(busy){SetStatus("任务正在处理中，请等待完成。");return null;}if(CurrentId==""){SetStatus("请先连接达芬奇并打开项目。");return null;}
             busy=true;progress.Visible=true;progress.Value=0;string id=CurrentId;
             try{var result=await Backend.Call(action,id,args);ApplyResults(Data.Get(result,"results"));if(refresh)await RefreshCatalog(false);SetStatus(Data.Text(result,"message"));return result;}
             catch(Exception error){SetStatus(error.Message);if(OperationError!=null)OperationError(error.Message);return null;}
@@ -229,7 +229,7 @@ namespace Xiaolu.Desktop {
             finally{polling=false;}
         }
         async Task PollAsync(){
-            if(polling||busy||exiting)return;polling=true;
+            if(polling||busy||exiting||upgradeExitRequested)return;polling=true;
             try{
                 var state=await Backend.Call("tick","");string id=Data.Text(state,"projectId");
                 if(id!=CurrentId){polling=false;await RefreshCatalog(false);return;}
@@ -258,7 +258,13 @@ namespace Xiaolu.Desktop {
         void OpenFolder(string path){try{FolderLauncher.Open(path);}catch(Exception error){SetStatus("无法打开目录："+error.Message);}}
         void OpenLogs(){OpenFolder(ResolveBackend.Logs);}
         internal void Restore(){Show();WindowState=FormWindowState.Normal;Activate();}
-        internal async Task ExitAsync(){if(busy){Notify("小鹿的妙妙工具箱","任务正在处理中，请完成后退出。");return;}if(!await StopRecordingBeforeExit())return;timer.Stop();exiting=true;if(notification!=null)notification.Close();try{await Backend.Stop();}catch{}Close();}
+        internal async Task ExitAsync(){
+            if(exitInProgress||exiting)return;
+            if(busy||jianyingRunning||batchRunning){Notify("小鹿的妙妙工具箱","任务正在处理中，请完成后退出。");return;}
+            exitInProgress=true;
+            try{if(!await StopRecordingBeforeExit())return;timer.Stop();exiting=true;if(notification!=null)notification.Close();try{await Backend.Stop();}catch{}Close();}
+            finally{exitInProgress=false;}
+        }
         internal void TestClose(){exiting=true;Close();}
     }
 }

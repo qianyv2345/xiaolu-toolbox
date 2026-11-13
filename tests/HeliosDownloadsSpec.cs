@@ -142,7 +142,13 @@ namespace Xiaolu.Desktop {
                 using(var atomic=new HeliosDownloads(Path.Combine(root,"atomic"),(url,path)=>{Mp4(url,path);entered.Set();release.WaitOne(3000);})){atomic.Configure(downloads,true);atomic.Bind(project);atomic.Scan(Existing(Clip(8,0,"atomic")));
                     Check(entered.WaitOne(3000),"download entered temporary stage");string final=Data.Text(atomic.Rows()[0],"path");Check(!File.Exists(final)&&File.Exists(final+".xiaolu-part"),"in-progress transfer has no importable MP4 path");
                     atomic.ClearRecords(false);Check(atomic.Rows().Length==1,"cleanup retains in-progress row");
-                    Reject(()=>atomic.Configure(Path.GetTempPath(),true),"directory changes blocked while queued");release.Set();Wait(atomic);Check(File.Exists(final)&&!File.Exists(final+".xiaolu-part"),"completed transfer atomically becomes visible");
+                    Reject(()=>atomic.Configure(Path.GetTempPath(),true),"directory changes blocked while queued");
+                    Check(!atomic.TryPrepareUpgrade(),"active transfer prevents version handoff");
+                    release.Set();Wait(atomic);Check(File.Exists(final)&&!File.Exists(final+".xiaolu-part"),"completed transfer atomically becomes visible");
+                    Check(atomic.TryPrepareUpgrade(),"idle downloads can prepare version handoff");
+                    Reject(()=>atomic.Scan(Existing(Clip(9,0,"during-upgrade"))),"version handoff blocks new download acceptance");
+                    atomic.CancelUpgrade();atomic.Scan(Existing(Clip(9,0,"after-upgrade")));Wait(atomic);
+                    Check(atomic.Rows().Any(r=>Data.Number(r,"clip")==9&&Data.Text(r,"status")=="已完成"),"cancelled handoff restores download acceptance");
                 }
                 Console.WriteLine("PASS "+checks+" Helios download checks (simulated transfers)");return 0;
             }catch(Exception e){Console.Error.WriteLine(e);return 1;}

@@ -230,6 +230,9 @@ try {
     $complete = @($reports | Where-Object { $_.complete }).Count
     Save-Text $noticePath (ConvertTo-Json -InputObject @{schema=2;total=$total;complete=$complete;review=$review;failed=($total-$complete-$review);incomplete=($total-$complete);reportPath=$reportPath;error=$fatal;summary=$summary} -Depth 4)
 } catch { $noticePath = $null }
+# Release the business lock before any fallback notification can wait for a click.
+# This is an end marker, not proof of successful copies or report writes.
+try { Save-Text (Join-Path $jobDir 'worker-ended.txt') $summary } catch { }
 if (-not $NoNotify) {
     $shown = $false
     if ($noticePath -and $plan.notifyExecutable -and [IO.File]::Exists($plan.notifyExecutable) -and [IO.Path]::GetExtension($plan.notifyExecutable) -eq '.exe') {

@@ -60,21 +60,28 @@
   async function referenceCopy(sourceId,initial,anchor){
     if(busy||uncertain||refDialogOpen)return;
     refDialogOpen=true;
-    const assertContext=()=>{const now=context();if(now.path!==initial.path||now.chapterId!==initial.chapterId)throw new Error('当前项目或剧集已切换，请重新打开引用复制');};
+    const assertContext=()=>{const now=context();if(now.path!==initial.path||now.projectId!==initial.projectId||now.chapterId!==initial.chapterId)throw new Error('当前项目或剧集已切换，请重新打开引用复制');};
     try{
       assertContext();
-      const clips=(await request('GET',`/api/v1/chapters/${initial.chapterId}/clips`)).clips;
+      const chapterList=await references.chapters(request,initial.projectId);
+      if(!chapterList.some(c=>c.id===initial.chapterId))throw new Error('当前集不属于此项目，请刷新后重试');
+      const clips=await references.readClips(request,initial.chapterId);
       const source=clips?.find(c=>c.id===sourceId);if(!source)throw new Error('来源分镜不存在');
       assertContext();
-      references.openDialog({source,clips,anchor,onClose:()=>{refDialogOpen=false;schedule();},onConfirm:async targetIds=>{
+      references.openDialog({source,clips,chapters:chapterList,anchor,loadClips:async chapterId=>{
+        assertContext();if(!chapterList.some(c=>c.id===chapterId))throw new Error('所选集数不属于此项目');
+        const rows=await references.readClips(request,chapterId);assertContext();return rows;
+      },onClose:()=>{refDialogOpen=false;schedule();},onConfirm:async (selection,{isStopped,onProgress})=>{
         if(busy||uncertain)throw new Error('请先核对上一项操作结果');
         busy=true;syncButtons();
         try{
-          const results=await references.transfer({request,chapterId:initial.chapterId,sourceId,targetIds,expectedSourceVersion:source.version,assertContext,onTarget:(r,updated)=>{if(updated)initial.qc.setQueryData(['clips',initial.chapterId],updated);}});
+          let completed=0;
+          const results=await references.transfer({request,projectId:initial.projectId,...selection,assertContext:()=>{assertContext();if(isStopped())throw new Error('已停止复制');},onTarget:(r,updated)=>{if(updated)initial.qc.setQueryData(['clips',selection.targetChapterId],updated);if(r.ok)onProgress(++completed);}});
           const failed=results.find(r=>!r.ok);
           if(failed){uncertain=!!failed.uncertain;throw new Error(`已完成 ${results.filter(r=>r.ok).length} 条；${failed.error}。未继续处理后续分镜。`);}
-          notice(`引用已复制到 ${results.length} 条分镜，追加去重并回读核对。`);
-        }finally{await window.XiaoluHeliosCopyCache.refresh(initial.qc,initial.projectId,initial.chapterId);busy=false;syncButtons();schedule();}
+          const targetChapter=chapterList.find(c=>c.id===selection.targetChapterId);
+          notice(`所选引用已复制到第 ${targetChapter.chapter_number} 集的 ${results.length} 条分镜（${results.filter(r=>r.skipped).length} 条已存在跳过），已回读核对。`);
+        }finally{try{await window.XiaoluHeliosCopyCache.refresh(initial.qc,initial.projectId,selection.targetChapterId);}finally{busy=false;syncButtons();schedule();}}
       }});
     }catch(e){refDialogOpen=false;notice(e.message,{failed:true});}
   }

@@ -9,6 +9,7 @@ subprocess.run([
     '/platform:x64', '/reference:System.Drawing.dll', '/reference:System.Windows.Forms.dll',
     f'/out:{output}', str(root / 'src/connectors/jianying/NativeDesktop.cs'),
     str(root / 'src/connectors/jianying/ManuscriptInput.cs'), str(root / 'src/connectors/jianying/LocalOcr.cs'),
+    str(root / 'src/connectors/jianying/BackgroundCapture.cs'),
     '/reference:System.Web.Extensions.dll', str(root / 'tests/JianyingClipboardSpec.cs'),
 ], check=True)
 subprocess.run([str(output)], check=True, cwd=root, timeout=40)

@@ -57,7 +57,7 @@ f=fixture({fps=23.976});reject(f.preview,'fractional fps explicitly blocked')
 f=fixture();f.p.page='color';reject(f.preview,'wrong page blocked')
 f=fixture();f.p.failExport=true;reject(f.preview,'cannot verify export blocks preview')
 f=fixture();f.preview();f.step('before_copy');f.step('before_paste');f.paste(f.source);f.paste(f.overlay);reject(function() f.step('after_paste') end,'multiple selected video clips blocked')
-f=fixture();f.create('video',2,200,100,'source-video',50,'所选下层视频');f.preview();f.step('before_copy');f.step('before_paste');local duplicate=f.paste(f.source);duplicate.start=300;reject(function() f.step('after_paste') end,'identical repeated source is ambiguous, never guesses top layer')
+f=fixture();f.create('video',2,200,100,'source-video',50,'所选下层视频');f.preview();f.step('before_copy');f.step('before_paste');local duplicate=f.paste(f.source);duplicate.start=300;check(f.step('after_paste').frozen==false,'identical source outside playhead does not make the actual source ambiguous')
 f=fixture();local elsewhere=f.create('video',1,200,50,'elsewhere',0,'外部片段');f.preview();f.step('before_copy');f.step('before_paste');copy=f.paste(elsewhere);copy.start=250;reject(function() f.step('after_paste') end,'selected clip outside playhead rejected')
 f=fixture();copy=copied(f);f.step('before_freeze');reject(function() f.step('after_freeze') end,'unfrozen native response never called success')
 f=fixture();copy=copied(f);f.step('before_freeze');copy.frozen=true;copy.source=76;reject(function() f.step('after_freeze') end,'wrong source frame rejected')
@@ -78,4 +78,7 @@ f=fixture();copy=copied(f);f.step('before_freeze');copy.frozen=true;copy.source=
 f=fixture({seconds=3.5});preview=f.preview();check(preview.durationFrames==84 and preview.durationTimecode=='00:00:03:12','custom project duration converted to exact frames');copy=copied(f);f.step('before_freeze');copy.frozen=true;copy.source=75;f.step('after_freeze');copy.duration=84;check(f.step('finish').verified,'custom duration verified end to end')
 f=fixture({seconds=0.1});preview=f.preview();check(preview.durationFrames==2,'duration rounds to nearest frame')
 for _,seconds in ipairs({0,-1,3601,'invalid'}) do f=fixture({seconds=seconds});reject(f.preview,'invalid duration blocked before copy') end
+f=fixture();f.create('video',2,10,100,'source-video',50,'所选下层视频');f.preview();f.step('before_copy');f.step('before_paste');f.paste(f.source);reject(function() f.step('after_paste') end,'overlapping identical candidates remain ambiguous')
+local document={global_start_time={value=0,rate=24},tracks={children={{kind='Video',children={{OTIO_SCHEMA='Clip.2',source_range={duration={value=10,rate=24}}},{OTIO_SCHEMA='Transition.1',in_offset={value=2,rate=24},out_offset={value=2,rate=24}},{OTIO_SCHEMA='Clip.2',name='target',source_range={duration={value=20,rate=24}}}}}}}}
+check(f.api.test.otioClip(document,1,10,20,24).name=='target','transition has no sequential duration and does not offset following clips')
 print('PASS '..checks..' freeze frame checks including selected lower layer, ambiguity, clipboard outcomes, frame and duration verification')

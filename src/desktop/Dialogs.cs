@@ -75,25 +75,36 @@ namespace Xiaolu.Desktop {
             };
             dialog.FormClosing+=(s,e)=>{if(working)e.Cancel=true;};StyleDialog(dialog);preview();return dialog;
         }
-        internal Form CreateTrackDialog(){
-            var selected=Chosen();string projectId=CurrentId;var dialog=UI.Dialog(this,"小鹿的妙妙工具箱 · 轨道管理",1120,680);var layout=UI.Stack(dialog,48,48,0,64,50);
-            var kind=UI.Combo(150,"视频轨道","音频轨道","字幕轨道");var indices=UI.Text(160);indices.Text="1";var count=UI.Number(1,1,99,75);var format=UI.Combo(110,"立体声","单声道","5.1");var placement=UI.Combo(170,"末尾添加","指定轨道上面","指定轨道下面");var anchor=UI.Number(1,1,999,75);
-            var stateButton=UI.Button("刷新状态",null,130);var enable=UI.Button("批量开启",null,130,true);var disable=UI.Button("批量关闭",null,130);var add=UI.Button("添加轨道",null,130);
-            layout.Controls.Add(UI.Row(UI.Label("轨道类型",80),kind,UI.Label("轨道编号",80),indices,stateButton,enable,disable),0,0);
-            layout.Controls.Add(UI.Row(UI.Label("新增数量",80),count,format,placement,UI.Label("参考轨道",80),anchor,add),0,1);
-            var grid=UI.Grid();UI.Column(grid,"index","编号",45);UI.Column(grid,"name","时间线",100);UI.Column(grid,"folder","所在文件夹",190);UI.Column(grid,"state","状态 / 结果",290);foreach(var t in selected){int index=grid.Rows.Add(t.Index,t.Name,t.Folder,"");grid.Rows[index].Tag=t.Id;}layout.Controls.Add(grid,0,2);
-            var message=new Label{Dock=DockStyle.Fill,Text="已选择 "+selected.Count+" 条时间线",Padding=new Padding(0,12,0,0)};layout.Controls.Add(message,0,3);var bar=new SoftProgressBar{Width=300,Visible=false};layout.Controls.Add(UI.Row(bar,UI.Button("关闭",(s,e)=>dialog.Close())),0,4);BindOperation(dialog,message,bar);
+        internal Form CreateTrackDialog(Func<string,object,Task<object>> submit=null){
+            var selected=Chosen();string projectId=CurrentId;var dialog=UI.Dialog(this,"小鹿的妙妙工具箱 · 轨道管理",1120,740);var layout=UI.Stack(dialog,48,48,48,36,48,0,64,50);
+            var kind=UI.Combo(130,"视频轨道","音频轨道","字幕轨道");kind.Name="TrackKind";var indices=UI.Text(140);indices.Text="1";var count=UI.Number(1,1,99,65);var format=UI.Combo(110,"立体声","单声道","5.1");var placement=UI.Combo(150,"末尾添加","指定轨道上面","指定轨道下面");var anchor=UI.Number(1,1,999,65);
+            var stateButton=UI.Button("刷新状态",null,110);var enable=UI.Button("批量开启",null,110);var disable=UI.Button("批量关闭",null,110);var add=UI.Button("添加轨道",null,110);
+            layout.Controls.Add(UI.Row(UI.Label("轨道类型",80),kind,UI.Label("轨道编号",76),indices,stateButton),0,0);
+            layout.Controls.Add(UI.Row(enable,disable,UI.Label("对上方“轨道编号”执行单独开启或关闭",420)),0,1);
+            var enableRange=UI.Text(160);enableRange.Name="TrackEnableRange";var disableRange=UI.Text(160);disableRange.Name="TrackDisableRange";var mixed=UI.Button("应用开关分组",null,150,true);mixed.Name="TrackApplyMixed";
+            layout.Controls.Add(UI.Row(UI.Label("开启轨道",76),enableRange,UI.Label("关闭轨道",76),disableRange,mixed),0,2);
+            layout.Controls.Add(new Label{Dock=DockStyle.Fill,Text="范围示例：开启 1-5，关闭 6-17；未填写的保持原状，两组不能重叠。",Padding=new Padding(0,4,0,0)},0,3);
+            layout.Controls.Add(UI.Row(UI.Label("新增数量",80),count,format,placement,UI.Label("参考轨道",80),anchor,add),0,4);
+            var grid=UI.Grid();UI.Column(grid,"index","编号",45);UI.Column(grid,"name","时间线",100);UI.Column(grid,"folder","所在文件夹",190);UI.Column(grid,"state","状态 / 结果",290);foreach(var t in selected){int index=grid.Rows.Add(t.Index,t.Name,t.Folder,"");grid.Rows[index].Tag=t.Id;}layout.Controls.Add(grid,0,5);
+            var message=new Label{Name="TrackMessage",Dock=DockStyle.Fill,Text="已选择 "+selected.Count+" 条时间线",Padding=new Padding(0,12,0,0)};layout.Controls.Add(message,0,6);var bar=new SoftProgressBar{Width=300,Visible=false};layout.Controls.Add(UI.Row(bar,UI.Button("关闭",(s,e)=>dialog.Close())),0,7);BindOperation(dialog,message,bar);
+            string[] types={"video","audio","subtitle"};var rules=Data.Obj(Data.Get(Preferences.Project(projectId),"trackSwitchRules"));int loadedKind=Math.Max(0,Math.Min(2,Data.Number(Preferences.Project(projectId),"trackSwitchKind")));
+            Action loadRule=()=>{var rule=Data.Get(rules,types[loadedKind]);enableRange.Text=Data.Text(rule,"enable");disableRange.Text=Data.Text(rule,"disable");};
+            Action storeRule=()=>{rules[types[loadedKind]]=Data.Map("enable",enableRange.Text,"disable",disableRange.Text);var saved=Data.Obj(Preferences.Project(projectId));saved["trackSwitchRules"]=rules;saved["trackSwitchKind"]=kind.SelectedIndex;Preferences.Projects[projectId]=saved;Preferences.Save();};
+            kind.SelectedIndex=loadedKind;loadRule();kind.SelectedIndexChanged+=(s,e)=>{string errorText=null;try{storeRule();}catch(Exception error){errorText=error.Message;}loadedKind=kind.SelectedIndex;loadRule();message.Text=errorText??"已切换轨道类型；分组设置按项目及类型分别保存。";};
+            var buttons=new[]{stateButton,enable,disable,add,mixed};var inputs=new Control[]{kind,indices,count,format,placement,anchor,enableRange,disableRange};
             bool working=false;Func<string,bool,Task> run=async(action,on)=>{
-                if(working)return;try{CheckContext(projectId);working=true;foreach(var button in new[]{stateButton,enable,disable,add})button.Enabled=false;
-                    string type=new[]{"video","audio","subtitle"}[kind.SelectedIndex];object args=Data.Map("ids",selected.Select(t=>t.Id).ToArray(),"kind",type,"indices",indices.Text,"enabled",on,"count",(int)count.Value,"audioType",new[]{"stereo","mono","5.1"}[format.SelectedIndex],"placement",placement.SelectedIndex,"anchor",(int)anchor.Value);
-                    var result=await RunCommand(action,args,action!="track_state");if(result!=null){message.Text=Data.Text(result,"message");foreach(var item in Data.Items(Data.Get(result,"results")))foreach(DataGridViewRow row in grid.Rows)if(Convert.ToString(row.Tag)==Data.Text(item,"id"))row.Cells[3].Value=Data.Text(item,"message");}
-                }catch(Exception error){message.Text=error.Message;}finally{working=false;foreach(var button in new[]{stateButton,enable,disable,add})button.Enabled=true;}
+                if(working)return;try{CheckContext(projectId);if(action=="track_set_mixed"){TrackSwitchRule.Validate(enableRange.Text,disableRange.Text);storeRule();}working=true;foreach(var button in buttons)button.Enabled=false;foreach(var input in inputs)input.Enabled=false;message.Text="正在处理所选时间线…";
+                    string type=types[kind.SelectedIndex];object args=Data.Map("ids",selected.Select(t=>t.Id).ToArray(),"kind",type,"indices",indices.Text,"enabled",on,"enableIndices",enableRange.Text,"disableIndices",disableRange.Text,"count",(int)count.Value,"audioType",new[]{"stereo","mono","5.1"}[format.SelectedIndex],"placement",placement.SelectedIndex,"anchor",(int)anchor.Value);
+                    var result=submit==null?await RunCommand(action,args,action=="track_add"):await submit(action,args);if(result!=null){message.Text=Data.Text(result,"message");foreach(var item in Data.Items(Data.Get(result,"results")))foreach(DataGridViewRow row in grid.Rows)if(Convert.ToString(row.Tag)==Data.Text(item,"id"))row.Cells[3].Value=Data.Text(item,"message");}
+                }catch(Exception error){message.Text=error.Message;}finally{working=false;if(!dialog.IsDisposed){foreach(var button in buttons)button.Enabled=true;foreach(var input in inputs)input.Enabled=true;}}
             };
-            stateButton.Click+=async(s,e)=>await run("track_state",true);enable.Click+=async(s,e)=>await run("track_set",true);disable.Click+=async(s,e)=>await run("track_set",false);add.Click+=async(s,e)=>await run("track_add",true);dialog.FormClosing+=(s,e)=>{if(working)e.Cancel=true;};StyleDialog(dialog);return dialog;
+            stateButton.Click+=async(s,e)=>await run("track_state",true);enable.Click+=async(s,e)=>await run("track_set",true);disable.Click+=async(s,e)=>await run("track_set",false);mixed.Click+=async(s,e)=>await run("track_set_mixed",true);add.Click+=async(s,e)=>await run("track_add",true);dialog.FormClosing+=(s,e)=>{if(working)e.Cancel=true;else try{storeRule();}catch(Exception error){e.Cancel=true;message.Text=error.Message;}};StyleDialog(dialog);return dialog;
         }
-        internal Form CreateRenderDialog(){
+        internal Form CreateRenderDialog(Func<object,Task<object>> submit=null){
             var selected=Chosen();string projectId=CurrentId;var dialog=UI.Dialog(this,"小鹿的妙妙工具箱 · 渲染预设与目录",1100,720);var layout=UI.Stack(dialog,48,0,66,50);
-            var choose=UI.Button("选择渲染目录",null,170);var clone=UI.Button("复制配置",null,130);var remove=UI.Button("删除配置",null,130);var refresh=UI.Button("刷新预设",null,130);layout.Controls.Add(UI.Row(choose,clone,remove,refresh),0,0);
+            var choose=UI.Button("选择渲染目录",null,160);var clone=UI.Button("复制配置",null,110);var remove=UI.Button("删除配置",null,110);var refresh=UI.Button("刷新预设",null,110);
+            var stems=UI.Button("分轨 WAV",(s,e)=>{using(var child=CreateAudioStemsDialog())child.ShowDialog(dialog);},130);stems.Name="AudioStemsOpen";
+            layout.Controls.Add(UI.Row(choose,clone,remove,refresh,stems),0,0);
             var grid=UI.Grid();grid.Name="RenderConfigGrid";grid.ReadOnly=false;UI.CheckColumn(grid);UI.Column(grid,"preset","渲染预设",130);UI.Column(grid,"directory","渲染目录",300);grid.Columns[1].ReadOnly=true;grid.Columns[0].ReadOnly=false;
             var stored=Data.Items(Data.Get(Preferences.Project(projectId),"renderConfigs"));foreach(var config in stored)if(Presets.Contains(Data.Text(config,"preset")))grid.Rows.Add(Data.Bool(config,"checked"),Data.Text(config,"preset"),Data.Text(config,"target"));
             foreach(string preset in Presets)if(!grid.Rows.Cast<DataGridViewRow>().Any(row=>Convert.ToString(row.Cells[1].Value)==preset))grid.Rows.Add(false,preset,"");layout.Controls.Add(grid,0,1);
@@ -103,8 +114,10 @@ namespace Xiaolu.Desktop {
             grid.CurrentCellDirtyStateChanged+=(s,e)=>{if(grid.IsCurrentCellDirty)grid.CommitEdit(DataGridViewDataErrorContexts.Commit);};grid.CellValueChanged+=(s,e)=>save();grid.ColumnHeaderMouseClick+=(s,e)=>{if(e.ColumnIndex==0){bool all=grid.Rows.Cast<DataGridViewRow>().All(r=>Convert.ToBoolean(r.Cells[0].Value??false));foreach(DataGridViewRow row in grid.Rows)row.Cells[0].Value=!all;save();}};
             choose.Click+=(s,e)=>{try{var rows=grid.SelectedRows.Cast<DataGridViewRow>().OrderBy(r=>r.Index).ToArray();if(rows.Length==0)rows=chosenRows();for(int i=0;i<rows.Length;i++){var row=rows[i];string old=Convert.ToString(row.Cells[2].Value);string path=FolderPicker.Choose(dialog,"为【"+row.Cells[1].Value+"】选择渲染目录（"+(i+1)+" / "+rows.Length+"）",Directory.Exists(old)?old:Preferences.LastDirectory);if(path==null)break;row.Cells[2].Value=path;Preferences.LastDirectory=path;}save();}catch(Exception error){message.Text=error.Message;}};
             clone.Click+=(s,e)=>{var row=grid.CurrentRow;if(row!=null){grid.Rows.Add(false,row.Cells[1].Value,"");save();}};remove.Click+=(s,e)=>{foreach(var row in grid.SelectedRows.Cast<DataGridViewRow>().ToArray())grid.Rows.Remove(row);save();};refresh.Click+=async(s,e)=>{await RefreshCatalog(true);foreach(string preset in Presets)if(!grid.Rows.Cast<DataGridViewRow>().Any(row=>Convert.ToString(row.Cells[1].Value)==preset))grid.Rows.Add(false,preset,"");save();};
-            queue.Name="RenderQueue";message.Name="RenderMessage";
-            bool working=false,queuedAny=false;queue.Click+=async(s,e)=>{
+            queue.Name="RenderQueue";message.Name="RenderMessage";close.Name="RenderClose";
+            bool working=false,queuedAny=false;string cancelFile=null;Action requestStop=()=>{try{if(cancelFile==null)return;File.WriteAllText(cancelFile,"stop");close.Enabled=false;close.Text="正在停止";message.Text="已请求停止添加，等待当前任务结束；已加入队列的任务保留。";}catch(Exception error){message.Text="停止请求失败："+error.Message;}};
+            // FormClosing turns the button and title-bar close into a stop request.
+            queue.Click+=async(s,e)=>{
                 if(working||queuedAny)return;working=true;queue.Enabled=false;try{CheckContext(projectId);save();var rows=chosenRows();if(rows.Length==0)throw new InvalidOperationException("请勾选渲染预设。");
                     foreach(var row in rows)if(String.IsNullOrWhiteSpace(Convert.ToString(row.Cells[2].Value))){string path=FolderPicker.Choose(dialog,"为【"+row.Cells[1].Value+"】选择渲染目录",Preferences.LastDirectory);if(path==null){message.Text="已取消，尚未添加渲染任务。";return;}row.Cells[2].Value=path;Preferences.LastDirectory=path;}save();
                     foreach(var row in rows){string path=Path.GetFullPath(Convert.ToString(row.Cells[2].Value).Trim());if(!Directory.Exists(path))throw new InvalidOperationException("渲染目录不存在："+path);row.Cells[2].Value=path;}save();
@@ -114,12 +127,14 @@ namespace Xiaolu.Desktop {
                         autoStart=((CheckBox)confirmation.Controls.Find("RenderAutoStart",true)[0]).Checked;
                     }
                     CheckContext(projectId);var prefs=Data.Obj(Preferences.Project(projectId));prefs["renderAutoStart"]=autoStart;Preferences.Projects[projectId]=prefs;Preferences.Save();
-                    close.Enabled=false;grid.Enabled=false;choose.Enabled=false;clone.Enabled=false;remove.Enabled=false;refresh.Enabled=false;
-                    var result=await RunCommand("render",Data.Map("ids",selected.Select(t=>t.Id).ToArray(),"configs",configs,"autoStart",autoStart),false);
-                    if(result!=null){queuedAny=Data.Number(result,"added")>0;message.Text=Data.Text(result,"message");if(Data.Number(result,"failed")==0&&String.IsNullOrEmpty(Data.Text(result,"restoreWarning"))&&(!autoStart||Data.Bool(result,"renderStarted"))){working=false;dialog.Close();}else if(queuedAny){queue.Text="已有任务加入队列";message.Text+="\n请到达芬奇渲染队列检查；本窗口已禁止重复添加。";}}
-                }catch(Exception error){message.Text=error.Message;}finally{working=false;if(!dialog.IsDisposed){queue.Enabled=!queuedAny;close.Enabled=true;grid.Enabled=!queuedAny;choose.Enabled=!queuedAny;clone.Enabled=!queuedAny;remove.Enabled=!queuedAny;refresh.Enabled=!queuedAny;}}
+                    cancelFile=Path.Combine(Path.GetTempPath(),"xiaolu-render-"+Guid.NewGuid().ToString("N")+".stop");close.Enabled=true;close.Text="停止添加";grid.Enabled=false;choose.Enabled=false;clone.Enabled=false;remove.Enabled=false;refresh.Enabled=false;stems.Enabled=false;
+                    var args=Data.Map("ids",selected.Select(t=>t.Id).ToArray(),"configs",configs,"autoStart",autoStart,"cancelFile",cancelFile);
+                    var result=submit==null?await RunCommand("render",args,false):await submit(args);
+                    if(result!=null){queuedAny=Data.Number(result,"added")>0;message.Text=Data.Text(result,"message");if(!Data.Bool(result,"stopped")&&Data.Number(result,"failed")==0&&String.IsNullOrEmpty(Data.Text(result,"restoreWarning"))&&(!autoStart||Data.Bool(result,"renderStarted"))){working=false;dialog.Close();}else if(queuedAny){queue.Text="已有任务加入队列";message.Text+="\r\n请到达芬奇渲染队列检查；本窗口已禁止重复添加。";}}
+                    else{queuedAny=true;queue.Text="请先核对队列";message.Text+="\r\n添加结果未确认，请核对达芬奇队列后再重新打开，避免重复添加。";}
+                }catch(Exception error){message.Text=error.Message;}finally{working=false;if(cancelFile!=null){try{File.Delete(cancelFile);}catch{}cancelFile=null;}if(!dialog.IsDisposed){queue.Enabled=!queuedAny;close.Enabled=true;close.Text="关闭";grid.Enabled=!queuedAny;choose.Enabled=!queuedAny;clone.Enabled=!queuedAny;remove.Enabled=!queuedAny;refresh.Enabled=!queuedAny;stems.Enabled=!queuedAny;}}
             };
-            dialog.FormClosing+=(s,e)=>{if(working)e.Cancel=true;else save();};StyleDialog(dialog);save();return dialog;
+            dialog.FormClosing+=(s,e)=>{if(working){e.Cancel=true;requestStop();}else save();};StyleDialog(dialog);save();return dialog;
         }
         internal Form CreateExportDialog(){
             var selected=Chosen();string projectId=CurrentId;var dialog=UI.Dialog(this,"小鹿的妙妙工具箱 · 批量导出",1050,520);var layout=UI.Stack(dialog,48,52,52,52,52,0,52);

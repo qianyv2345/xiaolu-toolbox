@@ -23,7 +23,7 @@ files['assets-core-isolated.js'] = source / 'assets-core.js'
 for directory, names in {
     'copy':['core.js','ui.js','upload.js','references.js','site.js','cache.js','content.js'],
     'download':['watch.js','bridge.js','background.js'],
-    'reference':['bridge.js','panel.js','vendor/pako-LICENSE'],
+    'reference':['bridge.js','panel.js','select.js','vendor/pako-LICENSE'],
 }.items():
     prefix=directory
     for relative in names:

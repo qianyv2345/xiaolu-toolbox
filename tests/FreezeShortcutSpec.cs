@@ -39,7 +39,7 @@ internal static class FreezeShortcutSpec {
         clock=0;Reject(()=>ResolveBusyWait.Ready(()=>ResolveInputState.Busy,()=>{if(clock>=75)throw new InvalidOperationException("keys changed");},s=>{},CancellationToken.None,()=>clock,delay).GetAwaiter().GetResult());Check(clock==75,"shortcut changes are checked while paused");
         clock=0;ResolveBusyWait.Ready(()=>clock<150||(clock>=225&&clock<450)?ResolveInputState.Busy:ResolveInputState.Ready,()=>{},s=>{},CancellationToken.None,()=>clock,delay).GetAwaiter().GetResult();Check(clock>=600,"brief focus return does not resume between backup windows");
     }
-    static void CheckWorkspace(){
+    static void CheckWorkspace(bool observeResolve){
         CheckBusyWait();
         var main=Window(1,"DaVinci Resolve Studio - 测试项目");var second=Window(2,"Resolve");var dialog=Window(3,"修改片段时长");
         var single=ResolveWorkspaceWindows.FromWindows(new[]{main},main.Handle,false);Check(single.Initial==main&&single.Windows.Length==1,"single screen unchanged");
@@ -55,12 +55,38 @@ internal static class FreezeShortcutSpec {
         Reject(()=>ResolveWorkspaceWindows.FromWindows(new DesktopWindow[0],main.Handle,false));Reject(()=>ResolveWorkspaceWindows.FromWindows(new[]{second},second.Handle,false));
         var unrelated=Window(5,"Resolve");unrelated.ClassName="#32770";Check(ResolveWorkspaceWindows.FromWindows(new[]{main,unrelated},main.Handle,false).Windows.Length==1,"title alone does not authorize unrelated window");
         second.Bounds=new Rectangle(-1920,-100,1920,1080);Check(ResolveWorkspaceWindows.FromWindows(new[]{main,second},second.Handle,false).Initial==second,"negative monitor coordinates supported");
+        if(!observeResolve)return;
         var actual=NativeDesktop.Windows().Where(w=>{try{using(var p=System.Diagnostics.Process.GetProcessById(w.ProcessId))return p.ProcessName=="Resolve";}catch{return false;}}).ToArray();
         if(actual.Length>0){var observed=ResolveWorkspaceWindows.FromWindows(actual,IntPtr.Zero,true);Console.WriteLine("Read-only Resolve workspace windows: "+observed.Windows.Length);Check(observed.Windows.Length>=1,"actual workspace enumerated without activation or keys");}
     }
+    static void CheckDurationRecovery(){
+        var oldDialog=Window(301,"修改片段时长");var newDialog=Window(302,"修改片段时长");
+        int finds=0,opens=0,fills=0,submits=0,guards=0;
+        ResolveDurationRecovery.Run(()=>Task.FromResult(++finds==1?null:newDialog),()=>{opens++;guards++;return Task.FromResult(0);},d=>{Check(d==newDialog,"reacquired popup replaces lost handle");fills++;submits++;return Task.FromResult(0);},()=>{},message=>{}).GetAwaiter().GetResult();
+        Check(opens==1&&fills==1&&submits==1&&guards==1,"missing duration popup reopens with a guard and submits once");
+        finds=opens=fills=submits=0;
+        ResolveDurationRecovery.Run(()=>Task.FromResult(++finds==1?oldDialog:finds==2?null:newDialog),()=>{opens++;return Task.FromResult(0);},d=>{fills++;if(d==oldDialog)throw new DurationDialogLostException();submits++;return Task.FromResult(0);},()=>{},message=>{}).GetAwaiter().GetResult();
+        Check(opens==1&&fills==2&&submits==1,"autosave during OCR/input reopens and refills without repeating submission");
+        finds=opens=fills=submits=0;
+        ResolveDurationRecovery.Run(()=>Task.FromResult(++finds==1?oldDialog:newDialog),()=>{opens++;return Task.FromResult(0);},d=>{fills++;if(d==oldDialog)throw new DurationDialogLostException();submits++;return Task.FromResult(0);},()=>{},message=>{}).GetAwaiter().GetResult();
+        Check(opens==0&&fills==2&&submits==1,"popup restored with a new handle is reused without another open key");
+        opens=fills=submits=0;
+        Reject(()=>ResolveDurationRecovery.Run(()=>Task.FromResult((DesktopWindow)null),()=>{opens++;throw new InvalidOperationException("copy changed");},d=>{fills++;return Task.FromResult(0);},()=>{},message=>{}).GetAwaiter().GetResult());
+        Check(opens==1&&fills==0,"failed copy/project check blocks reopening and editing");
+        opens=0;
+        Reject(()=>ResolveDurationRecovery.Run(()=>Task.FromResult(oldDialog),()=>{opens++;return Task.FromResult(0);},d=>{submits++;throw new InvalidOperationException("submission outcome unknown");},()=>{},message=>{}).GetAwaiter().GetResult());
+        Check(submits==1&&opens==0,"possibly sent Change click is never retried or reopened");
+        Reject(()=>ResolveDurationRecovery.Run(()=>Task.FromResult(oldDialog),()=>Task.FromResult(0),d=>{throw new ForegroundChangedException("other app",999);},()=>{},message=>{}).GetAwaiter().GetResult());
+        opens=0;
+        Reject(()=>ResolveDurationRecovery.Run(()=>Task.FromResult((DesktopWindow)null),()=>{opens++;return Task.FromResult(0);},d=>Task.FromResult(0),()=>{},message=>{}).GetAwaiter().GetResult());
+        Check(opens==8,"continuously missing popup has a bounded retry limit");
+        opens=0;
+        Reject(()=>ResolveDurationRecovery.Run(()=>Task.FromResult((DesktopWindow)null),()=>{opens++;return Task.FromResult(0);},d=>Task.FromResult(0),()=>{throw new OperationCanceledException();},message=>{}).GetAwaiter().GetResult());
+        Check(opens==0,"Esc/stop cancels before any reopen");
+    }
     [STAThread]static int Main(string[] args){try{
         Application.EnableVisualStyles();Application.SetCompatibleTextRenderingDefault(false);string folder=Path.GetFullPath("work/freeze-shortcut-tests");Directory.CreateDirectory(folder);
-        CheckWorkspace();
+        CheckDurationRecovery();CheckWorkspace(args.Contains("--observe-resolve"));
         Check(ResolveFreezeWorkflow.ClipboardOwnership(42,42,999,123)==0,"Resolve internal clipboard need not change Windows clipboard or owner");
         Check(ResolveFreezeWorkflow.ClipboardOwnership(42,43,123,123)==43,"changed Resolve system clipboard can be restored");Reject(()=>ResolveFreezeWorkflow.ClipboardOwnership(42,43,999,123));
         var applyButton=new OcrWord{text="更改",score=.99};var applyFrame=new OcrFrame{Words=new[]{new OcrWord{text="更改片段时长",score=.99},new OcrWord{text="5秒",score=.99},applyButton}};
@@ -78,6 +104,15 @@ internal static class FreezeShortcutSpec {
         File.WriteAllText(Path.Combine(jy,"Shortcut","Custom9.json"),Data.Serialize(Data.Map("sequence",sequence)));File.WriteAllText(Path.Combine(jy,"keymapSettings"),"[General]\ncurrentKeymapIndex=3\n");var shortcuts=JianyingShortcuts.Read(jy,"Custom9");Check(shortcuts.Bindings.Count==5&&shortcuts.Bindings["del"]=="Ctrl+I","custom machine bindings");Check(JianyingShortcuts.Profiles(jy).SequenceEqual(new[]{"Custom9"}),"enumerate installed profiles");shortcuts.CheckUnchanged();checks++;
         File.WriteAllText(Path.Combine(jy,"keymapSettings"),"currentKeymapIndex=4\n");Reject(shortcuts.CheckUnchanged);Reject(()=>JianyingShortcuts.Read(jy,"../Custom9"));sequence["del"]=new[]{"MouseLeft"};File.WriteAllText(Path.Combine(jy,"Shortcut","Custom9.json"),Data.Serialize(Data.Map("sequence",sequence)));Reject(()=>JianyingShortcuts.Read(jy,"Custom9"));
         var field=new OcrWord{text="00:00:02:00",score=.99};Check(ResolveFreezeWorkflow.DurationField(new OcrFrame{Words=new[]{field}})==field,"duration OCR unique");Reject(()=>ResolveFreezeWorkflow.DurationField(new OcrFrame{Words=new[]{field,field}}));Reject(()=>ResolveFreezeWorkflow.DurationField(new OcrFrame{Words=new[]{new OcrWord{text="00:00:02:00",score=.4}}}));
+        var bordered=new OcrWord{text="[00:00:07:09",score=.98};Check(ResolveFreezeWorkflow.DurationField(new OcrFrame{Words=new[]{bordered}})==bordered&&ResolveFreezeWorkflow.DurationValue(bordered.text)=="00:00:07:09","real focus-border OCR preserves exact timecode");
+        Reject(()=>ResolveFreezeWorkflow.DurationField(new OcrFrame{Words=new[]{new OcrWord{text="00:00:7:09",score=.99}}}));
+        var durationLabel=new OcrWord{text="时长",score=.99,x=64,y=106,width=32,height=19};
+        var anchored=new OcrWord{text="00:01:11:08",score=.99,x=104,y=109,width=74,height=14};
+        var background=new OcrWord{text="00:02:00:00",score=.99,x=184,y=6,width=62,height=14};
+        Check(ResolveFreezeWorkflow.DurationField(new OcrFrame{Words=new[]{durationLabel,anchored,background}})==anchored,"real Qt popup excludes background timeline timecodes by duration label row");
+        Reject(()=>ResolveFreezeWorkflow.DurationField(new OcrFrame{Words=new[]{durationLabel,background}}));
+        Reject(()=>ResolveFreezeWorkflow.DurationField(new OcrFrame{Words=new[]{durationLabel,anchored,anchored,background}}));
+        Check(ResolveFreezeWorkflow.PendingMessage("freeze_ready").Contains("冻结状态")&&ResolveFreezeWorkflow.PendingMessage("paste_ready").Contains("新增视频")&&ResolveFreezeWorkflow.PendingMessage("duration_ready").Contains("目标时长"),"timeouts identify the actual pending stage");
         var local=ResolveShortcuts.Read(ResolveShortcuts.DefaultDirectory);foreach(string action in ResolveShortcuts.Actions){local.Need(action);checks++;}Console.WriteLine("Read-only Resolve profile: "+local.Name+"; freeze="+local.Describe("clipFreezeFrame"));
         foreach(string profile in JianyingShortcuts.Profiles(JianyingShortcuts.DefaultRoot)){Check(JianyingShortcuts.Read(JianyingShortcuts.DefaultRoot,profile).Bindings.Count==5,"local Jianying scheme readable");}
         Check(MainForm.FreezeSeconds(Data.Map())==2m,"new project defaults to two seconds");Check(MainForm.FreezeSeconds(Data.Map("freezeSeconds",3.5m))==3.5m,"per project custom seconds");Check(MainForm.FreezeSeconds(Data.Map("freezeSeconds",-1))==2m,"invalid saved seconds recover");
@@ -91,6 +126,18 @@ internal static class FreezeShortcutSpec {
             Reject(()=>owner.SaveFreezeConfiguration("fixture-b",5m,(Keys)owner.Preferences.ImportShortcut,ResolveShortcuts.DefaultDirectory));Check(owner.ApplyImportShortcut(Keys.Control|Keys.Alt|Keys.F)!="","reverse hotkey conflict rejected");
             using(var locked=new FileStream(Settings.FilePath,FileMode.Open,FileAccess.Read,FileShare.None))Check(owner.ClearFreezePendingAfterFailure("fixture-b").Contains("保存失败"),"settings failure in error handler is reported, never an unhandled UI exception");
             Check(owner.ClearFreezePendingAfterFailure("fixture-b")==""&&!Data.Bool(Settings.Load().Project("fixture-b"),"freezePending"),"no-paste failure clears pending after settings become writable");
+            owner.Preferences.Projects["fixture-b"]=Data.Map("freezePending",true,"freezePendingToken","review-one","freezeSeconds",5m);
+            owner.Preferences.Projects["fixture-a"]=Data.Map("freezePending",true,"freezePendingToken","other-project");owner.Preferences.Save();
+            Func<Task<object>> sameProject=()=>Task.FromResult((object)Data.Map("projectId","fixture-b"));
+            Reject(()=>owner.AcknowledgeFreezePending("fixture-b","review-one",()=>Task.FromResult((object)Data.Map("projectId","fixture-a"))).GetAwaiter().GetResult());
+            Check(Data.Bool(owner.Preferences.Project("fixture-b"),"freezePending"),"different live project never clears the paused project");
+            Reject(()=>owner.AcknowledgeFreezePending("fixture-b","stale-notice",sameProject).GetAwaiter().GetResult());
+            using(var locked=new FileStream(Settings.FilePath,FileMode.Open,FileAccess.Read,FileShare.None))Reject(()=>owner.AcknowledgeFreezePending("fixture-b","review-one",sameProject).GetAwaiter().GetResult());
+            Check(Data.Bool(owner.Preferences.Project("fixture-b"),"freezePending")&&Data.Text(owner.Preferences.Project("fixture-b"),"freezePendingToken")=="review-one","failed save rolls back in-memory pause and token");
+            owner.AcknowledgeFreezePending("fixture-b","review-one",sameProject).GetAwaiter().GetResult();
+            Check(!Data.Bool(Settings.Load().Project("fixture-b"),"freezePending")&&Data.Bool(Settings.Load().Project("fixture-a"),"freezePending"),"notice acknowledgement persists only its project pause, without editing Resolve");
+            Reject(()=>owner.AcknowledgeFreezePending("fixture-b","review-one",sameProject).GetAwaiter().GetResult());
+            if(args.Contains("--render-workbench")){owner.PrepareMediaFixture();owner.Presets=new[]{"对白","音乐","音效"};owner.CurrentPalette=Palette.Find(args.Contains("--dark")?"曜石黑":"浅樱粉");using(var form=owner.CreateRenderDialog()){form.ShowInTaskbar=true;form.Shown+=(s,e)=>WindowChrome.ShowWindow(form.Handle,5);Application.Run(form);}return 0;}
             if(args.Contains("--workbench")){owner.CurrentPalette=Palette.Find(args.Contains("--dark")?"曜石黑":"浅樱粉");using(var form=owner.CreateFreezeFrameDialog()){form.Size=form.MinimumSize;form.ShowInTaskbar=true;form.Shown+=(s,e)=>WindowChrome.ShowWindow(form.Handle,5);Application.Run(form);}return 0;}
             if(args.Contains("--jianying-workbench")){owner.Size=owner.MinimumSize;owner.Navigate("剪映");owner.Shown+=(s,e)=>WindowChrome.ShowWindow(owner.Handle,5);Application.Run(owner);return 0;}
             owner.Size=owner.MinimumSize;owner.Show();foreach(string page in new[]{"达芬奇","剪映"}){owner.Navigate(page);Application.DoEvents();foreach(var button in Descendants(owner).OfType<SoftButton>().Where(c=>c.Visible&&(c.Text=="当前帧接片尾"||c.Text=="读取本机快捷键")))Check(button.Right<=button.Parent.ClientSize.Width&&button.Bottom<=button.Parent.ClientSize.Height,"new main controls fit minimum window");}owner.Hide();

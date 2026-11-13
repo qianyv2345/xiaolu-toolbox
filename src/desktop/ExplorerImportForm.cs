@@ -13,9 +13,9 @@ namespace Xiaolu.Desktop {
             if(initial!=null)QueueImport(initial,category);
             FormClosed+=(s,e)=>explorerImport.Dispose();
         }
-        void QueueImport(string path,string category=""){lock(explorerFiles)explorerFiles.Enqueue(Tuple.Create(path,ExplorerImport.Category(category)));}
+        void QueueImport(string path,string category=""){lock(explorerFiles){if(upgradeExitRequested||exiting)throw new InvalidOperationException("工具箱正在切换版本，请稍后重新导入。");explorerFiles.Enqueue(Tuple.Create(path,ExplorerImport.Category(category)));}}
         async Task ProcessExplorerImport(){
-            if(busy||polling||exiting)return;
+            if(busy||polling||exiting||upgradeExitRequested)return;
             Tuple<string,string> request;lock(explorerFiles){if(explorerFiles.Count==0)return;request=explorerFiles.Dequeue();}string path=request.Item1,category=request.Item2;busy=true;
             try{
                 ExplorerImport.Validate(path);
@@ -26,7 +26,7 @@ namespace Xiaolu.Desktop {
                 string message=Data.Text(result,"message");SetStatus(message);
                 Notify(category=="music"?"添加到达芬奇音乐":category=="sfx"?"添加到达芬奇音效":"添加到达芬奇",Path.GetFileName(path)+"\n"+message);
             }catch(Exception error){
-                string message="单素材导入未确认成功，请检查素材库后再重试："+error.Message;SetStatus(message);Restore();
+                string message="单素材导入未完成："+error.Message;SetStatus(message);Restore();
                 MessageBox.Show(this,Path.GetFileName(path)+"\n"+message,"添加到达芬奇",MessageBoxButtons.OK,MessageBoxIcon.Warning);
             }finally{busy=false;}
         }

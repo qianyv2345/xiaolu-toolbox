@@ -99,6 +99,13 @@ for _,kind in ipairs({'video','audio','subtitle'}) do local trackKind=kind;reque
     check(#a.switchLog==2 and a.switchLog[1]==t2 and a.switchLog[2]==t1,'track state restores once at batch end for '..trackKind);a.switchLog={}
 end) end
 request('track_set',{ids=ids,kind='video',indices='1-2',enabled=false},function(r) check(r.ok and t1.states.video1==false and t2.states.video2==false,'track toggle') end)
+request('track_set_mixed',{ids=ids,kind='video',enableIndices='1',disableIndices='2'},function(r)
+    check(r.ok and r.data.failed==0 and t1.states.video1==true and t1.states.video2==false and t2.states.video1==true and t2.states.video2==false,'mixed track request applies both targets to selected timelines')
+    check(a.current==t1,'mixed track request restores original timeline')
+end)
+request('track_set_mixed',{ids=ids,kind='video',enableIndices='1',disableIndices='1-2'},function(r)
+    check(not r.ok and t1.states.video1==true and t1.states.video2==false,'overlapping mixed request rejects without mutations')
+end)
 request('track_add',{ids=ids,kind='video',count=2,audioType='stereo',placement=1,anchor=1},function(r) check(r.ok and t1.counts.video==4 and t2.counts.video==4,'track insertion') end)
 request('snapshot',{},function(r) a.switchLog={} end)
 request('render',{ids=ids,configs={{preset='成片',target=root},{preset='无字幕',target=root}}},function(r)
@@ -126,6 +133,24 @@ request('render',{ids={ids[2]},configs={{preset='成片',target=root}},autoStart
     check(r.ok and r.data.added==1 and r.data.failed==0 and not r.data.renderStarted and r.data.restoreWarning~='' and a.startCalls==2,'restore warning preserves job IDs and prevents automatic rendering')
     a.failRestoreTo=nil;a.current=t1
 end)
+request('snapshot',{},function()
+    a.jobs[#a.jobs+1]={JobId='rename-complete'};a.jobs[#a.jobs+1]={JobId='rename-pending'}
+    a.GetRenderJobStatus=function(_,jobId) return {JobStatus=jobId=='rename-complete' and 'Complete' or 'Rendering',CompletionPercentage=jobId=='rename-complete' and 100 or 50} end
+end)
+request('audio_stems_rename_check',{jobIds={'rename-complete','rename-pending','rename-missing'}},function(r)
+    check(r.ok and r.data.projectId==a.id and r.data.results[1].complete==true and r.data.results[2].complete==false and r.data.results[3].complete==false,'rename checks only completed existing render jobs')
+    a.IsRenderingInProgress=function() return true end
+end)
+request('audio_stems_rename_check',{jobIds={'rename-complete'}},function(r)
+    check(not r.ok,'rename checks reject active rendering');a.IsRenderingInProgress=function() return false end
+end)
+for _,state in ipairs({{name='完成',pct=100,done=true},{name='Complete',pct=100,done=true},{name='完成',pct=99,done=false},{name='失败',pct=100,done=false},{name='Rendering',pct=100,done=false},{name='未知',pct=100,done=false}}) do
+    request('snapshot',{},function() a.GetRenderJobStatus=function() return {JobStatus=state.name,CompletionPercentage=state.pct} end end)
+    request('audio_stems_rename_check',{jobIds={'rename-complete','rename-missing'}},function(r)
+        check(r.ok and r.data.results[1].complete==state.done and r.data.results[2].complete==false,'localized status '..state.name..' at '..state.pct)
+    end)
+end
+
 local realWorker=M.start_worker
 M.start_worker=function(plans,options,job) check(#plans==2 and plans[1].outputName=='293','export plans');assert(M.write_new(job..'\\finished.txt','done')) end
 request('export',{ids=ids,options={drt=false,srt=true,media=false,srtDir=root,track=1,keepBlank=false}},function(r) check(r.ok and M.exists(root..'\\293.srt'),'real SRT export') end)
@@ -241,8 +266,8 @@ request('import_media',{path=singlePath:lower()},function(r) check(r.ok and impo
 request('import_media',{path=''},function(r) check(not r.ok and imports==beforeSingle+1,'empty path rejected without import');active=b end)
 request('import_media',{path=singlePath},function(r) check(not r.ok and imports==beforeSingle+1,'changed project rejected before import');active=a end)
 local realImport
-request('snapshot',{},function(r) realImport=a:GetMediaPool().ImportMedia;a:GetMediaPool().ImportMedia=function() return {} end end)
-request('import_media',{path='D:\\unsupported.xyz'},function(r) check(not r.ok,'unsupported import reports failure');a:GetMediaPool().ImportMedia=realImport end)
+request('snapshot',{},function(r) realImport=a:GetMediaPool().ImportMedia;a:GetMediaPool().ImportMedia=function() return {__flags=0} end end)
+request('import_media',{path='D:\\unsupported.xyz'},function(r) check(not r.ok and r.error:find('达芬奇未导入该文件',1,true),'metadata-only return is rejected as unsupported, not missing target');a:GetMediaPool().ImportMedia=realImport end)
 local musicTarget=folder('音乐');local sfxTarget=folder('音效');a.root.children[#a.root.children+1]=musicTarget;a.root.children[#a.root.children+1]=sfxTarget
 local categorizedImports
 request('snapshot',{},function(r) categorizedImports=imports end)

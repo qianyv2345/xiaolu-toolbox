@@ -60,4 +60,14 @@ f=fixture(2);ok=pcall(f.run,{{preset='A'},{preset='missing'}})
 check(not ok and f.adds==0 and #f.switches==0,'all presets prevalidated before any mutation')
 f=fixture(2);results=M.queue_render(f.project,f.entries,'A','')
 check(#results==2 and f.current==f.original,'standalone queue_render still restores original timeline')
+f=fixture(3);local stop=false
+local stopped
+results,warnings,stopped=M.queue_configs(f.project,f.entries,{{preset='A'},{preset='B'}},function() stop=true end,f.check,function() return stop end)
+check(stopped and #results==1 and f.adds==1 and results[1].jobId=='job1','stop preserves confirmed job and prevents remaining entries and presets')
+check(f.current==f.original,'cancel restores original timeline')
+f=fixture(2);results,warnings,stopped=M.queue_configs(f.project,f.entries,{{preset='A'}},nil,f.check,function() return true end)
+check(stopped and #results==0 and f.adds==0 and f.current==f.original,'pre-cancel edits nothing')
+f=fixture(1);stop=false
+results,warnings,stopped=M.queue_configs(f.project,f.entries,{{preset='A'}},function() stop=true end,f.check,function() return stop end)
+check(stopped and #results==1,'stop after final addition still suppresses automatic rendering')
 print('PASS '..checks..' render batch checks')

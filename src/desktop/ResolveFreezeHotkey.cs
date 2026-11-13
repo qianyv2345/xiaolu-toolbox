@@ -17,7 +17,33 @@ namespace Xiaolu.Desktop {
             FormClosed+=(s,e)=>{if(freezeHotkey!=null)freezeHotkey.Dispose();};
         }
         internal static decimal FreezeSeconds(object project){decimal seconds;return Decimal.TryParse(Data.Text(project,"freezeSeconds"),NumberStyles.Number,CultureInfo.InvariantCulture,out seconds)&&seconds>=.1m&&seconds<=3600m?seconds:2m;}
-        void FreezePending(string projectId,bool pending){var project=Data.Obj(Preferences.Project(projectId));project["freezePending"]=pending;Preferences.Projects[projectId]=project;Preferences.Save();}
+        void FreezePending(string projectId,bool pending){
+            object old=Preferences.Project(projectId);bool existed=Preferences.Projects.ContainsKey(projectId);
+            var project=new System.Collections.Generic.Dictionary<string,object>(Data.Obj(old));project["freezePending"]=pending;project["freezePendingToken"]=pending?Guid.NewGuid().ToString("N"):"";Preferences.Projects[projectId]=project;
+            try{Preferences.Save();}catch{if(existed)Preferences.Projects[projectId]=old;else Preferences.Projects.Remove(projectId);throw;}
+        }
+        internal async Task AcknowledgeFreezePending(string projectId,string pendingToken,Func<Task<object>> readContext){
+            if(busy||jianyingRunning||exiting||editingFreezeKey)throw new InvalidOperationException("请等待当前任务结束，再解除暂停。");
+            busy=true;
+            try{
+                var state=await readContext();
+                if(String.IsNullOrEmpty(projectId)||Data.Text(state,"projectId")!=projectId)throw new InvalidOperationException("达芬奇项目已切换，请返回发生定格问题的项目后再解除暂停。");
+                var saved=Preferences.Project(projectId);
+                if(!Data.Bool(saved,"freezePending")||Data.Text(saved,"freezePendingToken")!=pendingToken)throw new InvalidOperationException("暂停状态已变化，请查看最新定格通知。");
+                FreezePending(projectId,false);
+            }finally{busy=false;}
+        }
+        void NotifyFreezeFailure(string projectId,string message){
+            var saved=Preferences.Project(projectId);
+            if(String.IsNullOrEmpty(projectId)||!Data.Bool(saved,"freezePending")){Notify("定格未完成",message);return;}
+            string pendingToken=Data.Text(saved,"freezePendingToken");
+            Notify("定格已暂停",message+"\r\n核对片尾副本后，可直接点下方按钮解除暂停。",15000,"已核对片尾，解除暂停",async()=>{
+                try{
+                    await AcknowledgeFreezePending(projectId,pendingToken,()=>Backend.Call("freeze_context",""));
+                    string result="暂停已解除。请重新选中源视频并定位播放头，再按定格快捷键。";SetStatus(result);Notify("暂停已解除",result);
+                }catch(Exception error){SetStatus(error.Message);NotifyFreezeFailure(projectId,error.Message);}
+            });
+        }
         internal string ClearFreezePendingAfterFailure(string projectId){try{FreezePending(projectId,false);return "";}catch(Exception error){return "\r\n暂停状态保存失败："+error.Message;}}
         internal static void ValidateFreezeTrigger(Keys trigger,ResolveShortcuts bindings){
             if(!ImportHotkey.Valid(trigger))throw new InvalidOperationException("触发键请使用Ctrl或Alt组合键，或F1至F24功能键。");
@@ -36,22 +62,24 @@ namespace Xiaolu.Desktop {
             if(editingFreezeKey&&freezeHotkey!=null)freezeHotkey.Clear();
         }
         async void RunFreezeHotkey(){
-            if(busy||jianyingRunning||exiting||editingFreezeKey||Preferences.FreezeShortcut==0)return;
+            if(busy||jianyingRunning||exiting||upgradeExitRequested||editingFreezeKey||Preferences.FreezeShortcut==0)return;
             IntPtr foreground=ImportHotkey.GetForegroundWindow();try{using(var p=Process.GetProcessById(NativeDesktop.ProcessId(foreground)))if(!p.ProcessName.Equals("Resolve",StringComparison.OrdinalIgnoreCase))return;}catch{return;}
-            busy=true;string projectId="";ResolveFreezeWorkflow workflow=null;
+            busy=true;string projectId="";ResolveFreezeWorkflow workflow=null;LocalOcr prepared=null;
             try{
+                SetStatus("已收到定格快捷键，正在核对当前片段…");Notify("正在准备片尾定格","已收到快捷键，正在核对当前片段，请保持达芬奇前台。",2500);
                 var bindings=ResolveShortcuts.Read(FreezeConfigPath);ValidateFreezeTrigger((Keys)Preferences.FreezeShortcut,bindings);
                 var workspace=ResolveWorkspaceWindows.Read(false,true);
                 await ResolveFreezeWorkflow.WaitModifiersReleased(CancellationToken.None);await ResolveFreezeWorkflow.WaitWorkspace(workspace,bindings,SetStatus,CancellationToken.None);
                 var state=await Backend.Call("freeze_context","");projectId=Data.Text(state,"projectId");if(projectId=="")throw new InvalidOperationException("请先打开达芬奇项目。");
-                var settings=Preferences.Project(projectId);if(Data.Bool(settings,"freezePending"))throw new InvalidOperationException("上次定格未确认完成。请打开“当前帧接片尾”，核对片尾后解除暂停。");
+                var settings=Preferences.Project(projectId);if(Data.Bool(settings,"freezePending"))throw new InvalidOperationException("上次定格未确认完成，请先核对片尾副本。");
                 string folder=Path.Combine(Settings.Folder,"resolve-freeze",DateTime.Now.ToString("yyyyMMdd-HHmmss")+"-"+Guid.NewGuid().ToString("N").Substring(0,8));Directory.CreateDirectory(folder);
+                prepared=new LocalOcr(LocalOcr.FindRuntime(),folder);var preparation=ResolveFreezeWorkflow.WarmOcr(prepared,CancellationToken.None);
                 var plan=await Backend.Call("freeze_preview",projectId,Data.Map("path",Path.Combine(folder,"核对.otio"),"seconds",FreezeSeconds(settings)));
                 string token=Data.Text(plan,"token");
                 workflow=new ResolveFreezeWorkflow(bindings,stage=>Backend.Call("freeze_step",projectId,Data.Map("token",token,"step",stage)),SetStatus,folder,CancellationToken.None,Data.Text(plan,"durationTimecode"),false,()=>FreezePending(projectId,true));
-                await workflow.Run();FreezePending(projectId,false);Notify("定格已完成","已按本项目时长追加片尾定格。");
-            }catch(Exception error){string message=error.Message;if(workflow!=null&&!workflow.NeedsReview)message+=ClearFreezePendingAfterFailure(projectId);SetStatus(message);Notify("定格未完成",message);}
-            finally{busy=false;}
+                await workflow.Run(prepared,preparation);FreezePending(projectId,false);Notify("定格已完成","已按本项目时长追加片尾定格。");
+            }catch(Exception error){string message=error.Message;if(workflow!=null&&!workflow.NeedsReview)message+=ClearFreezePendingAfterFailure(projectId);SetStatus(message);NotifyFreezeFailure(projectId,message);}
+            finally{if(prepared!=null)prepared.Dispose();busy=false;}
             // Clip edits do not change the timeline/folder catalog. Normal
             // polling still detects a project switch and refreshes when needed.
         }

@@ -52,24 +52,29 @@ namespace Xiaolu.Desktop {
         // At the empty tail only the verified new video remains. Selecting at
         // the playhead is sufficient; deselect-all can collide with screen tools.
         async Task Select(){await Key("viewActiveWindowSelectionTimeline");await Key("editSelectItemAtPlayhead");}
-        async Task WaitStep(string action){var active=Stopwatch.StartNew();long paused=0;do{long before=active.ElapsedMilliseconds;await Ready();paused+=active.ElapsedMilliseconds-before;if(Data.Bool(await step(action),"ready"))return;await Task.Delay(180,token);}while(active.ElapsedMilliseconds-paused<12000);throw new TimeoutException("等待达芬奇更新结果超时，请核对片尾副本；不会重复发送已发出的按键。");}
+        internal static string PendingMessage(string action){
+            if(action=="paste_ready")return "粘贴后未检测到新增视频，请核对片尾及粘贴快捷键；不会再次粘贴。";
+            if(action=="freeze_ready")return "片尾副本尚未检测到冻结状态，请核对冻结帧快捷键及副本选择；不会重复发送冻结键，以免取消冻结。";
+            return "片尾副本尚未达到目标时长，请核对时长窗口是否已提交；不会再次提交。";
+        }
+        async Task WaitStep(string action){var active=Stopwatch.StartNew();long paused=0;do{long before=active.ElapsedMilliseconds;await Ready();paused+=active.ElapsedMilliseconds-before;if(Data.Bool(await step(action),"ready"))return;await Task.Delay(180,token);}while(active.ElapsedMilliseconds-paused<12000);throw new TimeoutException(PendingMessage(action));}
         static DataObject ClipboardSnapshot(){var source=Clipboard.GetDataObject();if(source==null)return null;var result=new DataObject();foreach(string format in source.GetFormats(false)){object value=source.GetData(format,false);var stream=value as MemoryStream;if(stream!=null)value=new MemoryStream(stream.ToArray());result.SetData(format,false,value);}return result;}
         internal static uint ClipboardOwnership(uint before,uint after,int ownerProcess,int resolveProcess){
             if(after==before)return 0;
             if(ownerProcess!=resolveProcess)throw new InvalidOperationException("复制期间系统剪贴板被其他程序修改，尚未粘贴。");
             return after;
         }
-        static async Task<Exception> WarmOcr(LocalOcr ocr,CancellationToken token){try{await ocr.Start(token);return null;}catch(Exception error){return error;}}
-        internal async Task Run(){
+        internal static async Task<Exception> WarmOcr(LocalOcr ocr,CancellationToken token){try{await ocr.Start(token);return null;}catch(Exception error){return error;}}
+        internal async Task Run(LocalOcr prepared=null,Task<Exception> preparation=null){
             if(!LocalOcr.Available(LocalOcr.FindRuntime()))throw new InvalidOperationException("当前包缺少本地识别运行库，请使用完整包。");
             foreach(string action in ResolveShortcuts.Actions)keys.Need(action);
             workspace=ResolveWorkspaceWindows.Read(activate,true);window=workspace.Initial;
             DataObject previous=null;uint owned=0;
-            var ocr=new LocalOcr(LocalOcr.FindRuntime(),folder);
+            var ocr=prepared??new LocalOcr(LocalOcr.FindRuntime(),folder);
             try{
                 // Load OCR while the read checks and internal copy run. Await
                 // readiness before the first paste, so startup failure edits nothing.
-                var ocrReady=WarmOcr(ocr,token);
+                var ocrReady=preparation??WarmOcr(ocr,token);
                 previous=ClipboardSnapshot();if(activate&&NativeDesktop.ProcessId(NativeDesktop.GetForegroundWindow())!=workspace.ProcessId){NativeDesktop.Activate(window.Handle);await Task.Delay(250,token);}await Ready();await WaitModifiersReleased(token);await Ready();
                 await Step("before_copy");report("正在复制你手动选中的视频片段");await Key("viewActiveWindowSelectionTimeline");uint before=GetClipboardSequenceNumber();await Key("editCopy");
                 // Resolve timeline copy uses its own clipboard and may leave the
@@ -90,42 +95,83 @@ namespace Xiaolu.Desktop {
         }
         static bool DurationTitle(string title){return title.IndexOf("时长",StringComparison.OrdinalIgnoreCase)>=0||title.IndexOf("Duration",StringComparison.OrdinalIgnoreCase)>=0;}
         internal static OcrWord DurationField(OcrFrame frame){
-            var fields=frame.Words.Where(w=>w.score>=0.65&&Regex.IsMatch(OcrFrame.Normal(w.text),@"^\d{2}:\d{2}:\d{2}:\d{2}$")).ToArray();
+            var fields=frame.Words.Where(w=>w.score>=0.65&&Regex.IsMatch(DurationValue(w.text),@"^\d{2}:\d{2}:\d{2}:\d{2}$")).ToArray();
+            var labels=frame.Words.Where(w=>w.score>=0.65&&(OcrFrame.Normal(w.text)=="时长"||OcrFrame.Normal(w.text)=="duration")).ToArray();
+            if(labels.Length>1)throw new InvalidOperationException("未唯一识别时长标签，已停止，请手动核对弹窗。");
+            // Qt popup captures may include timecodes from the timeline behind it.
+            // Use the label's row and right-hand value, never the first timecode.
+            if(labels.Length==1){var label=labels[0];fields=fields.Where(w=>w.x>=label.x+label.width&&Math.Abs(w.Center.Y-label.Center.Y)<=Math.Max(label.height,w.height)*0.6).ToArray();}
             if(fields.Length!=1)throw new InvalidOperationException("未唯一识别时长输入框，已停止，请手动取消弹窗。");return fields[0];
         }
+        // The focus border/caret may be recognized as a bracket beside the
+        // timecode. Strip only those edge marks, never guess missing digits.
+        internal static string DurationValue(string text){return OcrFrame.Normal(text).Trim('[',']','|','(',')','（','）');}
         internal static OcrWord DurationApply(OcrFrame frame){
             var buttons=frame.Words.Where(w=>w.score>=0.65&&(OcrFrame.Normal(w.text)=="更改"||OcrFrame.Normal(w.text)=="change")).ToArray();
             if(buttons.Length!=1)throw new InvalidOperationException("未唯一识别时长窗口的更改按钮，尚未提交。");return buttons[0];
         }
+        DesktopWindow FindDurationDialog(){
+            var matches=NativeDesktop.Windows(workspace.ProcessId).Where(w=>DurationTitle(w.Title)).ToArray();
+            if(matches.Length>1)throw new InvalidOperationException("存在多个时长弹窗，已停止。");return matches.FirstOrDefault();
+        }
+        async Task<DesktopWindow> DurationTarget(){
+            DesktopWindow current=null;
+            // A hidden/destroyed Qt popup is not a busy input target forever.
+            // Follow the current popup, or wait for the original workspace.
+            while(await ResolveBusyWait.Ready(()=>{current=FindDurationDialog();return workspace.InputState(current==null?IntPtr.Zero:current.Handle);},CheckCancellation,report,token))await ResumeCheck();
+            return FindDurationDialog();
+        }
+        async Task RequireDurationDialog(DesktopWindow expected){
+            var current=await DurationTarget();
+            if(current==null||current.Handle!=expected.Handle)throw new DurationDialogLostException();
+        }
+        async Task<DesktopWindow> AcquireDurationDialog(){
+            // Allow a delayed popup to appear before sending another open key.
+            for(int i=0;i<8;i++){var current=await DurationTarget();if(current!=null)return current;await Task.Delay(100,token);}return await DurationTarget();
+        }
+        async Task ReopenDurationDialog(){
+            await ResumeCheck();await step("before_duration");
+            // Re-select the verified copy at its playhead before reopening. All
+            // three keys are safe selection/dialog actions, never paste/freeze.
+            foreach(string action in new[]{"viewActiveWindowSelectionTimeline","editSelectItemAtPlayhead","clipChangeClipDuration"}){
+                if(await DurationTarget()!=null)return;
+                await step("before_duration");
+                if(await DurationTarget()!=null)return;
+                var foreground=NativeDesktop.GetForegroundWindow();
+                window=workspace.Windows.FirstOrDefault(w=>w.Handle==foreground);
+                if(window==null){int process=NativeDesktop.ProcessId(foreground);if(process!=0&&process!=workspace.ProcessId)throw new ForegroundChangedException("前台已切换到其他程序，定格操作已停止。",process);throw new DurationDialogLostException();}
+                try{Send(window.Handle,ResolveShortcuts.ToKeys(keys.Need(action)));}
+                catch(ForegroundChangedException error){if(error.ProcessId!=0&&error.ProcessId!=workspace.ProcessId)throw;throw new DurationDialogLostException();}
+                await Task.Delay(160,token);CheckCancellation();
+            }
+        }
+        async Task FillDuration(LocalOcr ocr,DesktopWindow dialog){
+            bool submitting=false;
+            try{
+                await RequireDurationDialog(dialog);int generation=resumeGeneration;
+                var frame=await ocr.Observe(dialog.Handle,token);var field=DurationField(frame);
+                await RequireDurationDialog(dialog);if(generation!=resumeGeneration)throw new DurationDialogLostException();
+                NativeDesktop.Click(frame,field);NativeDesktop.Key(dialog.Handle,65,17);NativeDesktop.Text(dialog.Handle,durationTimecode);NativeDesktop.Key(dialog.Handle,9);await Task.Delay(160,token);
+                await RequireDurationDialog(dialog);if(generation!=resumeGeneration)throw new DurationDialogLostException();
+                frame=await ocr.Observe(dialog.Handle,token);if(DurationValue(DurationField(frame).text)!=durationTimecode)throw new InvalidOperationException("目标时长未回读一致，尚未提交。");
+                var apply=DurationApply(frame);await RequireDurationDialog(dialog);await step("before_duration");await RequireDurationDialog(dialog);
+                if(generation!=resumeGeneration)throw new DurationDialogLostException();
+                // Once a click may have been sent, only final read-side checks
+                // may continue. A successful click must never enter the retry.
+                submitting=true;NativeDesktop.Click(frame,apply);
+            }catch(ForegroundChangedException error){
+                // This exception is thrown only before mouse/key input is sent.
+                if(error.ProcessId!=0&&error.ProcessId!=workspace.ProcessId)throw;throw new DurationDialogLostException();
+            }catch(Exception error){
+                if(error is OperationCanceledException||submitting)throw;
+                IntPtr foreground=NativeDesktop.GetForegroundWindow();
+                if((foreground==IntPtr.Zero||NativeDesktop.ProcessId(foreground)==workspace.ProcessId)&&
+                   (FindDurationDialog()==null||workspace.InputState(dialog.Handle)==ResolveInputState.Busy))throw new DurationDialogLostException();
+                throw;
+            }
+        }
         async Task SetDuration(LocalOcr ocr){
-            DesktopWindow dialog=null;var active=Stopwatch.StartNew();long paused=0;
-            Func<DesktopWindow> find=()=>{var matches=NativeDesktop.Windows(workspace.ProcessId).Where(w=>DurationTitle(w.Title)).ToArray();if(matches.Length>1)throw new InvalidOperationException("存在多个时长弹窗，已停止。");return matches.FirstOrDefault();};
-            while(active.ElapsedMilliseconds-paused<6000){
-                long before=active.ElapsedMilliseconds;
-                bool waited=await ResolveBusyWait.Ready(()=>{dialog=find();return workspace.InputState(dialog==null?IntPtr.Zero:dialog.Handle);},CheckCancellation,report,token);
-                paused+=active.ElapsedMilliseconds-before;if(waited)await ResumeCheck();
-                dialog=find();if(dialog!=null)break;await Task.Delay(120,token);
-            }
-            if(dialog==null)throw new InvalidOperationException("未找到修改片段时长窗口，已停止。");
-            // Only the dialog's editable value can be re-entered. Never replay
-            // paste, freeze, or a submitted Change click after a backup.
-            for(int attempt=0;;attempt++){
-                if(attempt>=8)throw new TimeoutException("时长输入连续受到打断，尚未提交，请核对弹窗。");
-                try{
-                    await Ready(dialog);int generation=resumeGeneration;
-                    var frame=await ocr.Observe(dialog.Handle,token);var field=DurationField(frame);
-                    await Ready(dialog);if(generation!=resumeGeneration)continue;
-                    NativeDesktop.Click(frame,field);NativeDesktop.Key(dialog.Handle,65,17);NativeDesktop.Text(dialog.Handle,durationTimecode);NativeDesktop.Key(dialog.Handle,9);await Task.Delay(160,token);
-                    await Ready(dialog);generation=resumeGeneration;
-                    frame=await ocr.Observe(dialog.Handle,token);if(OcrFrame.Normal(DurationField(frame).text)!=durationTimecode)throw new InvalidOperationException("目标时长未回读一致，尚未提交。");
-                    var apply=DurationApply(frame);await Step("before_duration",dialog);await Ready(dialog);
-                    if(generation!=resumeGeneration)continue;
-                    NativeDesktop.Click(frame,apply);break;
-                }catch(ForegroundChangedException error){
-                    if(error.ProcessId!=0&&error.ProcessId!=workspace.ProcessId)throw;
-                }
-                await Ready(dialog);await ResumeCheck();
-            }
+            await ResolveDurationRecovery.Run(AcquireDurationDialog,ReopenDurationDialog,dialog=>FillDuration(ocr,dialog),CheckCancellation,report);
             // Tab commits the timecode but may focus a duration preset. Enter
             // would then choose that preset instead of submitting the dialog.
             await Task.Delay(100,token);await Ready();

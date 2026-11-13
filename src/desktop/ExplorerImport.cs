@@ -20,6 +20,12 @@ namespace Xiaolu.Desktop {
             if(String.IsNullOrWhiteSpace(path)||!Path.IsPathRooted(path))throw new ArgumentException("请选择一个素材文件。");
             path=Path.GetFullPath(path);
             if(!File.Exists(path)||Directory.Exists(path))throw new ArgumentException("素材文件不存在或无法访问："+path);
+            if(String.Equals(Path.GetExtension(path),".mp3",StringComparison.OrdinalIgnoreCase)){
+                var header=new byte[12];int count;
+                using(var input=new FileStream(path,FileMode.Open,FileAccess.Read,FileShare.ReadWrite|FileShare.Delete))count=input.Read(header,0,header.Length);
+                if(count==12&&System.Text.Encoding.ASCII.GetString(header,4,4)=="ftyp"&&System.Text.Encoding.ASCII.GetString(header,8,4)=="M4A ")
+                    throw new ArgumentException("文件扩展名为 .mp3，实际格式是 M4A。请将文件副本的扩展名改为 .m4a 后再导入；无需重复导入原文件。");
+            }
             return path;
         }
         internal static void Register(string executable,string verb=Verb){

@@ -45,6 +45,16 @@ namespace Xiaolu.Desktop {
             foreach(var palette in Palette.All){CurrentPalette=palette;ApplyTheme();
                 using(var notification=new ToolboxNotification(palette,"添加到达芬奇音乐","浪漫15（柔和）.MP3\n已添加：模拟项目 / 音乐",5000)){
                     notification.Show();Application.DoEvents();Check(!notification.ShowInTaskbar&&notification.TopMost,"notification lifetime and taskbar behavior");CaptureWindow(notification,Path.Combine(folder,"notification-"+palette.Name+".png"));notification.Close();}
+                string longError="片尾副本尚未检测到冻结状态，请核对冻结帧快捷键及副本选择；不会重复发送冻结键，以免取消冻结。\r\n请检查片尾已经生成的副本；本次不会自动重试。";
+                using(var notification=new ToolboxNotification(palette,"定格未完成",longError,5000)){
+                    notification.Show();Application.DoEvents();Check(notification.Height>148,"long notification grows to fit complete error");CaptureWindow(notification,Path.Combine(folder,"notification-long-"+palette.Name+".png"));notification.Close();}
+                int acknowledgements=0;
+                using(var notification=new ToolboxNotification(palette,"定格已暂停",longError,15000,"已核对片尾，解除暂停",()=>acknowledgements++)){
+                    notification.Show();Application.DoEvents();var action=notification.Controls.OfType<SoftButton>().Single();
+                    Check(notification.ClientRectangle.Contains(action.Bounds)&&action.Height>=38,"notice action remains inside window at readable height");
+                    CaptureWindow(notification,Path.Combine(folder,"notification-action-"+palette.Name+".png"));action.PerformClick();Check(acknowledgements==1&&!notification.Visible,"review button invokes only acknowledgement once and closes notification");}
+                using(var notification=new ToolboxNotification(palette,"长详情",String.Concat(Enumerable.Repeat(longError+"\r\n",40)),5000)){
+                    notification.Show();Application.DoEvents();Check(notification.Controls.OfType<RoundedTextArea>().Any(area=>area.Editor.ReadOnly),"very long notification has scrollable read-only details");Check(Screen.FromControl(notification).WorkingArea.Contains(notification.Bounds),"notification remains inside working area");notification.Close();}
                 using(var dialog=CreateImportTargetsDialog()){dialog.Show(this);CaptureWindow(dialog,Path.Combine(folder,"targets-"+palette.Name+".png"));dialog.Close();}
                 using(var dialog=CreateVideoOverlayDialog()){dialog.Show(this);CaptureWindow(dialog,Path.Combine(folder,"overlay-"+palette.Name+".png"));((SoftCheckBox)dialog.Controls.Find("OverlayImage",true)[0]).Checked=true;CaptureWindow(dialog,Path.Combine(folder,"mixed-overlay-"+palette.Name+".png"));dialog.Close();}
                 using(var dialog=CreateOverlayRateConfirmation(rateFixture)){dialog.Show(this);CaptureWindow(dialog,Path.Combine(folder,"rate-confirmation-"+palette.Name+".png"));Check(dialog.CancelButton!=null,"rate dialog has explicit cancellation");dialog.Close();}

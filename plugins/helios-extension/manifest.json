@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Helios 功能扩展",
-  "version": "1.5.0",
+  "version": "1.6.0",
   "description": "素材引用、批量素材与多穿搭上传、分镜复制、视频下载与图片资产分类导出。",
   "permissions": ["storage", "activeTab"],
   "host_permissions": ["http://127.0.0.1:18797/*"],
@@ -9,7 +9,7 @@
   "action": {"default_popup": "popup.html"},
   "icons": {"16":"icons/16.png","32":"icons/32.png","48":"icons/48.png","128":"icons/128.png"},
   "content_scripts": [
-    {"matches":["https://helios-web.crazytalkai.com/*"],"js":["project.js","reference/bridge.js","copy/core.js","copy/ui.js","copy/upload.js","copy/references.js","copy/site.js","copy/cache.js","copy/content.js","download/watch.js","assets-core.js","assets-page.js","material-page.js"],"world":"MAIN","run_at":"document_idle"},
+    {"matches":["https://helios-web.crazytalkai.com/*"],"js":["project.js","reference/bridge.js","reference/select.js","copy/core.js","copy/ui.js","copy/upload.js","copy/references.js","copy/site.js","copy/cache.js","copy/content.js","download/watch.js","assets-core.js","assets-page.js","material-page.js"],"world":"MAIN","run_at":"document_idle"},
     {"matches":["https://helios-web.crazytalkai.com/*"],"js":["download/bridge.js","reference/panel.js","download-ui.js","assets-core-isolated.js","assets-export.js","assets-ui.js","material-core.js","material-engine.js","material-ui.js","control.js"],"run_at":"document_idle"}
   ]
 }

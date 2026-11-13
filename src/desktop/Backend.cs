@@ -59,7 +59,7 @@ namespace Xiaolu.Desktop {
         internal ResolveBackend(Settings preferences){settings=preferences;recovery=new SyncRecovery(Send,()=>generation,WriteLog);}
         internal static void Extract(){
             Directory.CreateDirectory(Payload);Directory.CreateDirectory(Logs);
-            foreach(string name in new[]{"bootstrap.lua","bridge.lua","core.lua","json.lua","video_overlay.lua","freeze_frame.lua","BatchMediaCopy.ps1","toolbox-icon.ico"}){
+            foreach(string name in new[]{"bootstrap.lua","bridge.lua","core.lua","json.lua","video_overlay.lua","freeze_frame.lua","audio_stems.lua","BatchMediaCopy.ps1","toolbox-icon.ico"}){
                 using(var input=Assembly.GetExecutingAssembly().GetManifestResourceStream("Payload."+name)){
                     if(input==null)throw new IOException("缺少程序组件："+name);
                     byte[] bytes;using(var ms=new MemoryStream()){input.CopyTo(ms);bytes=ms.ToArray();}
@@ -129,7 +129,7 @@ namespace Xiaolu.Desktop {
                 var completion=new TaskCompletionSource<object>();lock(pending)pending[id]=completion;
                 WriteLog("REQUEST "+Data.Serialize(Data.Map("action",action,"id",id,"projectId",projectId??"","args",args??Data.Map(),"generation",generation,"origin",action=="tick"?"background_poll":action=="sync_saved"?"recording_saved":action=="sync_now"?"manual_sync":action=="sync_stop"?"manual_stop":action=="sync_start"?"start_or_recovery":"ui_or_refresh")));
                 input.WriteLine(Data.Serialize(Data.Map("id",id,"action",action,"projectId",projectId??"","args",args??Data.Map())));
-                int timeout=(action=="tick"||action=="snapshot")?120000:30*60*1000;
+                int timeout=(action=="tick"||action=="snapshot"||action=="audio_stems_rename_check")?120000:30*60*1000;
                 var finished=await Task.WhenAny(completion.Task,Task.Delay(timeout));
                 if(finished!=completion.Task){StopProcess("timeout action="+action+" id="+id+" elapsedMs="+elapsed.ElapsedMilliseconds);throw new TimeoutException("达芬奇连接超时，正在重新连接；本次运行的自动同步将在原项目恢复。");}
                 var result=await completion.Task;

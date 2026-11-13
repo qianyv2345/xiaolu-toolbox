@@ -25,6 +25,7 @@ def run_case(name, issues, exports=None, missing=False, expected='review'):
     proc = subprocess.run(['powershell.exe', '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File',
         str(root/'src/connectors/resolve/BatchMediaCopy.ps1'), '-Manifest', str(manifest), '-NoNotify'],
         capture_output=True)
+    assert (job / 'worker-ended.txt').is_file(), (name, proc.stderr)
     notice = json.loads(next(job.glob('导出结果窗口_*.json')).read_text(encoding='utf-8-sig'))
     result = json.loads(next(job.glob('结果_最终_*.json')).read_text(encoding='utf-8-sig'))[0]
     assert result['status'] == expected, (name, result, proc.stdout, proc.stderr)
@@ -45,6 +46,9 @@ run_case('no-source', [dict(clip='调整片段',track='video 2',reason='无独�
 run_case('old-manifest', [dict(clip='纯色',track='video 3',reason='无源文件入口')])
 run_case('missing-media', [], missing=True, expected='failed')
 run_case('drt-failure', [], exports=dict(drt=dict(status='failed',message='DRT失败')), expected='failed')
+run_case('no-subtitles', [], exports=dict(drt=dict(status='ok',message='已导出'),
+    srt=dict(status='skipped',path='',message='时间线没有字幕轨，已跳过 SRT 导出')), expected='complete')
+run_case('missing-subtitle-track', [], exports=dict(srt=dict(status='failed',message='所选字幕轨不存在')), expected='failed')
 run_case('api-failure', [dict(clip='错误',track='video 1',reason='读取失败',severity='error')], expected='failed')
 run_case('mixed', [dict(clip='复合',track='video 2',reason='嵌套未展开',severity='review')], missing=True, expected='failed')
 print(f'PASS {checks} export-result checks; {workspace}')

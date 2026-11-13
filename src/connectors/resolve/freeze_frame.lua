@@ -27,10 +27,15 @@ return function(M,decode,guard,getResolve)
         for _,lane in ipairs(document.tracks.children or {}) do if lane.kind=='Video' then index=index+1;if index==track then
             local cursor=origin
             for _,child in ipairs(lane.children or {}) do
-                local schema=child.OTIO_SCHEMA or '';assert(schema:match('^Clip%.') or schema:match('^Gap%.'),'该视频轨含转场或嵌套结构，暂不支持自动定格')
+                local schema=child.OTIO_SCHEMA or ''
+                -- Transitions overlap adjacent clips; they do not advance the
+                -- track cursor. An unrelated transition must not block a clip.
+                if not schema:match('^Transition%.') then
+                assert(schema:match('^Clip%.') or schema:match('^Gap%.'),'该视频轨含嵌套结构，暂不支持自动定格')
                 local range=assert(child.source_range,'无法读取片段范围');local length=rational(range.duration,fps)
                 if math.abs(cursor-start)<0.01 and math.abs(length-duration)<0.01 and schema:match('^Clip%.') then return child end
                 cursor=cursor+length
+                end
             end
         end end end
         error('导出核对文件与当前片段位置不一致，请重新预览')
@@ -111,9 +116,9 @@ return function(M,decode,guard,getResolve)
             local copy=videos[1];local matches={}
             -- GetCurrentVideoItem is the visible upper item, NOT UI selection.
             -- Preserve native selection and identify the copied clip against the
-            -- full baseline. Even identical duplicates outside the playhead make
-            -- this ambiguous; never choose the top track as a fallback.
-            for _,entry in pairs(s.baseline) do if entry.kind=='video' and entry.media~='' and copy.media==entry.media and copy.name==entry.name and copy.sourceStart==entry.sourceStart and copy.sourceEnd==entry.sourceEnd and copy.finish-copy.start==entry.finish-entry.start then matches[#matches+1]=entry end end
+            -- baseline at the original playhead. Identical clips elsewhere are
+            -- irrelevant; overlapping matches remain ambiguous.
+            for _,entry in pairs(s.baseline) do if entry.kind=='video' and s.position>=entry.start and s.position<entry.finish and entry.media~='' and copy.media==entry.media and copy.name==entry.name and copy.sourceStart==entry.sourceStart and copy.sourceEnd==entry.sourceEnd and copy.finish-copy.start==entry.finish-entry.start then matches[#matches+1]=entry end end
             assert(#matches==1,'复制内容无法唯一对应原片段（存在相同片段或不是单个视频），已停止，请核对片尾副本')
             local old=matches[1];assert(s.position>=old.start and s.position<old.finish,'你选中的视频片段没有覆盖播放头，已停止，请核对副本')
             assert(copy.start==s.finish,'副本没有粘贴到原片尾，已停止')

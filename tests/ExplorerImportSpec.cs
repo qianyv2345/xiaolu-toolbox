@@ -8,6 +8,8 @@ class ExplorerImportSpec {
  static int Main(){
   string directory=Path.GetFullPath("work/explorer-spec");Directory.CreateDirectory(directory);string path=Path.Combine(directory,"音效 打雷 & 02.WAV");File.WriteAllText(path,"fixture");
   Check(ExplorerImport.Validate(path)==path,"Chinese and spaced path preserved");
+  string mislabeled=Path.Combine(directory,"实际为M4A.mp3");File.WriteAllBytes(mislabeled,new byte[]{0,0,0,28,102,116,121,112,77,52,65,32});
+  bool mismatch=false;try{ExplorerImport.Validate(mislabeled);}catch(ArgumentException error){mismatch=error.Message.Contains(".m4a");}Check(mismatch,"M4A mislabeled as MP3 gives actionable format error without import");
   foreach(string invalid in new[]{directory,Path.Combine(directory,"missing.wav"),"relative.wav",""}){bool rejected=false;try{ExplorerImport.Validate(invalid);}catch(ArgumentException){rejected=true;}Check(rejected,"invalid file rejected");}
   string verb=@"Software\XiaoluToolboxTests\Explorer-"+Guid.NewGuid().ToString("N");
   try{

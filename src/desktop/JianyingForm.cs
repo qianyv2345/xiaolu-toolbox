@@ -85,7 +85,7 @@ namespace Xiaolu.Desktop {
             }catch(Exception error){jianyingJobs.Rows.Clear();jianyingPlan.Clear();jianyingStart.Enabled=false;jianyingMessage.Text=error.Message;}
         }
         async Task StartJianyingBatch(){
-            if(jianyingRunning||busy)return;
+            if(jianyingRunning||busy||upgradeExitRequested||exiting)return;
             bool keysReady=false;try{keysReady=confirmedJianyingShortcuts!=null&&confirmedJianyingShortcuts.Name==jianyingProfile.Text;if(keysReady)confirmedJianyingShortcuts.CheckUnchanged();}catch{keysReady=false;}
             if(!keysReady&&!ReadJianyingShortcuts())return;
             var selected=jianyingJobs.Rows.Cast<DataGridViewRow>().Where(r=>Convert.ToBoolean(r.Cells[0].Value)).Select(r=>(SubtitleJob)r.Tag).ToList();

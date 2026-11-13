@@ -22,7 +22,9 @@ namespace Xiaolu.Desktop {
         readonly Queue<Tuple<string,string>> queue=new Queue<Tuple<string,string>>();
         readonly HashSet<string> queued=new HashSet<string>();
         readonly Dictionary<string,object[]> numberingNotes=new Dictionary<string,object[]>();
-        TcpListener listener;bool working,disposed;HttpWebRequest activeRequest;
+        TcpListener listener;bool working,disposed,upgradePaused;int activeConnections;HttpWebRequest activeRequest;
+        internal bool TryPrepareUpgrade(){lock(gate){if(working||queue.Count>0||activeConnections>0)return false;upgradePaused=true;return true;}}
+        internal void CancelUpgrade(){lock(gate)upgradePaused=false;}
         internal event Action Changed;
         internal readonly HeliosReferenceStore References;
         internal sealed class PairRequest {
@@ -137,6 +139,7 @@ namespace Xiaolu.Desktop {
         static string Hash(string text){using(var sha=SHA256.Create())return BitConverter.ToString(sha.ComputeHash(Encoding.UTF8.GetBytes(text))).Replace("-","").ToLowerInvariant();}
         internal object Scan(object request){
             lock(gate){
+                if(upgradePaused)throw new InvalidOperationException("工具箱正在切换版本，请稍后重试。");
                 if(!Enabled)throw new InvalidOperationException("请先在工具箱启用下载接收。");
                 if(Data.Number(request,"namingVersion")!=2)throw new InvalidOperationException("请更新 Helios 视频下载扩展至 v1.1.1，并刷新网页，使用提示词编号下载。");
                 string project=Data.Text(request,"project");if(project==""||project!=Project)throw new InvalidOperationException("网页项目与工具箱绑定不一致。");
@@ -218,7 +221,9 @@ namespace Xiaolu.Desktop {
         internal void Start(int port=Port){try{listener=new TcpListener(IPAddress.Loopback,port);listener.Start();Task.Run((Action)Listen);}catch(Exception e){ListenerError="联动端口被占用："+e.Message;}}
         void Listen(){while(!disposed){try{var client=listener.AcceptTcpClient();Task.Run(()=>Serve(client));}catch(SocketException){if(disposed)return;}catch(ObjectDisposedException){return;}}}
         void Serve(TcpClient client){
+            bool registered=false;
             using(client){try{
+                lock(gate){if(disposed||upgradePaused)return;activeConnections++;registered=true;}
                 client.ReceiveTimeout=5000;client.SendTimeout=5000;
                 using(var stream=client.GetStream()){
                     var header=new List<byte>();int b;
@@ -248,7 +253,8 @@ namespace Xiaolu.Desktop {
                         Reply(stream,200,origin,result);
                     }catch(Exception e){Reply(stream,400,origin,Data.Map("ok",false,"error",e.Message));}
                 }
-            }catch(IOException){}catch(SocketException){}catch(ObjectDisposedException){}}
+            }catch(IOException){}catch(SocketException){}catch(ObjectDisposedException){}
+            finally{if(registered)lock(gate)activeConnections--;}}
         }
         static void Reply(Stream stream,int code,string origin,object result){byte[] body=Encoding.UTF8.GetBytes(Data.Serialize(result));string header="HTTP/1.1 "+code+" "+(code==200?"OK":"Error")+"\r\nContent-Type: application/json; charset=utf-8\r\nContent-Length: "+body.Length+"\r\nConnection: close\r\nCache-Control: no-store\r\n"+(origin==""?"":"Access-Control-Allow-Origin: "+origin+"\r\nVary: Origin\r\nAccess-Control-Allow-Methods: GET, POST, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type, X-Xiaolu-Token\r\n")+"\r\n";byte[] bytes=Encoding.ASCII.GetBytes(header);stream.Write(bytes,0,bytes.Length);stream.Write(body,0,body.Length);}
         public void Dispose(){lock(gate){disposed=true;if(activeRequest!=null)activeRequest.Abort();if(listener!=null)listener.Stop();}}

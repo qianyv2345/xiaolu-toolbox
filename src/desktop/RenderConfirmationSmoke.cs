@@ -63,6 +63,30 @@ namespace Xiaolu.Desktop {
                 Check(shown,"adding tasks always opens second confirmation even with remembered directories; message="+((Label)render.Controls.Find("RenderMessage",true)[0]).Text+"; enabled="+render.Enabled+"; visible="+render.Visible);
                 Check(((Label)render.Controls.Find("RenderMessage",true)[0]).Text.Contains("尚未添加"),"cancel returns without submitting render tasks");render.Close();
             }
+            CheckRenderStop(folder);
+        }
+        void CheckRenderStop(string folder){
+            bool started=false,requested=false,finished=false;string cancellation=null;
+            using(var render=CreateRenderDialog(async args=>{
+                cancellation=Data.Text(args,"cancelFile");started=true;
+                var elapsed=System.Diagnostics.Stopwatch.StartNew();
+                while(!File.Exists(cancellation)&&elapsed.ElapsedMilliseconds<4000)await System.Threading.Tasks.Task.Delay(20);
+                Check(File.Exists(cancellation),"close requests cancellation without waiting for backend gate");finished=true;
+                return Data.Map("added",1,"failed",0,"stopped",true,"message","已停止添加，已加入队列的任务保留");
+            }))using(var timer=new Timer{Interval=30}){
+                render.Show(this);var close=(Button)render.Controls.Find("RenderClose",true)[0];
+                timer.Tick+=(s,e)=>{
+                    var confirm=Application.OpenForms.Cast<Form>().FirstOrDefault(f=>f.Text=="确认添加渲染任务");
+                    if(confirm!=null){((Button)confirm.Controls.Find("RenderConfirm",true)[0]).PerformClick();return;}
+                    if(started&&!requested){requested=true;Check(close.Enabled&&close.Text=="停止添加","stop remains available during render queue submission");close.PerformClick();Check(!render.IsDisposed&&!close.Enabled&&close.Text=="正在停止","stop keeps result window open until current step ends");}
+                };
+                timer.Start();((Button)render.Controls.Find("RenderQueue",true)[0]).PerformClick();
+                var wait=System.Diagnostics.Stopwatch.StartNew();
+                while(!finished&&wait.ElapsedMilliseconds<5000){Application.DoEvents();System.Threading.Thread.Sleep(10);}Application.DoEvents();timer.Stop();
+                Check(finished&&requested&&!render.IsDisposed&&close.Enabled&&close.Text=="关闭","cancelled submission restores close button without auto-closing");
+                Check(!((Button)render.Controls.Find("RenderQueue",true)[0]).Enabled,"partial cancellation cannot submit duplicate jobs");
+                Check(cancellation!=null&&!File.Exists(cancellation),"cancel signal is cleaned after confirmed result");render.Close();
+            }
         }
     }
 }
