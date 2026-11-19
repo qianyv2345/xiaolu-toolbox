@@ -1,33 +1,41 @@
 # 小鹿的妙妙工具箱
 
-Windows 工具箱，整合达芬奇、Helios、录屏、剪映字幕批处理和文件工具，支持七套主题。
+面向短剧与影视后期剪辑的 Windows 桌面效率工具箱。把达芬奇批量操作、星酱声幕联动、Helios 扩展协同、高质量录屏、剪映批量字幕与文件整理集中在一个界面里，支持七套主题与关闭窗口托盘驻留。
 
-当前源码版本 **v6.5.0**：优化达芬奇模块顶部栏与时间线筛选、多页响应式布局、图标按钮居中排版、紧凑状态徽章与滚动条横向拖动命中区，整合星酱声幕联动与设置程序路径入口，修复回导素材箱 `folderId` 匹配和连接状态显示问题。最近一次 GitHub Releases 发行包为 **v6.4.49**，历史变更和验证范围见[项目状态](docs/PROJECT_STATUS.md)。
+## 核心功能
 
-## 下载与使用
+- **达芬奇工具箱**（需 Resolve Studio）：时间线批量改名／复制、按拆集表处理、轨道开关分组、批量渲染（含分轨 WAV）、批量导出（DRT／SRT／素材）、素材上轨、当前帧接片尾及多目录自动同步。
+- **星酱联动**：与星酱声幕同步当前达芬奇项目，支持渲染完成后自动推送粗剪，并将导出的字幕与音频导回指定素材箱；可在设置中指定星酱声幕程序路径（留空自动检测）。
+- **Helios 协同**（随包扩展 **v1.6.1**）：配套浏览器扩展提供素材上传、跨集引用复制、顺场表备份与视频自动下载入库；v1.6.1 保护未保存的列对应设置并修正面板版本显示。[插件说明](plugins/helios-extension/README.md)
+- **高质量录屏**：支持整个显示器、指定窗口与框选区域录制，支持系统声音／指定应用独立音频与麦克风采集、GPU 硬件加速及悬浮窗控制。
+- **剪映字幕批处理**（试验功能）：自动配对素材与文稿，批处理导出同名 SRT 字幕。默认保持剪映前台，按 Esc 停止；可选“识别时可切出”（仅识别／匹配等待可后台，勿最小化或锁屏）。[后台方案与边界](docs/JIANYING_BACKGROUND.md)
+- **文件工具与导入快捷键**：按编号范围或自定义列表批量新建文件夹；设置中可启用资源管理器“添加到达芬奇”菜单与全局导入快捷键。
 
-[下载最近发行包 v6.4.49](https://github.com/qianyv2345/xiaolu-toolbox/releases/tag/v6.4.49)（或按开发步骤构建 `v6.5.0`，本地最新验证目录为 `outputs/current/小鹿的妙妙工具箱_独立EXE_v6.5.0_更新版`）。解压整个文件夹，运行 `小鹿的妙妙工具箱.exe`，保留随包运行库。个人设置保留；从 v6.4.38 及以前升级，先从托盘退出旧版一次，此后支持新版自动交接。关闭窗口会继续在托盘运行。
+## 当前版本与下载
 
-分轨 WAV 使用保存好的“音频”预设，先添加分轨任务，到达芬奇完成渲染，再回工具箱点“整理文件名”。整理完成前保留队列任务；只处理确认完成的文件，占用或目标已存在时跳过、不覆盖。[分轨使用说明](docs/AUDIO_STEMS.md)。
+当前源码版本 **v6.5.0**：
 
-- 达芬奇：时间线、素材、渲染导出和文件夹同步，需要 Resolve Studio。
-- Helios：v6.4.49 随包扩展为 **v1.6.0**。包含素材上传、素材引用、分镜复制、视频下载、图片资产导出和顺场表备份；v1.6.0 另支持跨集引用复制与逐项选择。浏览器加载扩展，停用旧的三个插件并刷新网页，再连接工具箱。已有顺场表先在原扩展目录覆盖更新并同步备份，再切换固定目录。[插件说明](plugins/helios-extension/README.md)
-- 录屏：屏幕、窗口、区域及系统/应用声音。
-- 剪映字幕批处理为试验功能，默认运行时保持剪映前台，按 Esc 停止。可选“识别时可切出”：仅识别/匹配等待可后台，不能最小化或锁屏，完成后切回剪映核对并继续；导入、输入、导出和清理仍需前台。[后台方案与边界](docs/JIANYING_BACKGROUND.md)
-- 文件工具：批量新建目录；设置中可启用资源管理器素材导入菜单和快捷键。
+- 优化达芬奇顶部工具栏分层（连接状态移至顶栏右侧紧凑 `StatusBadge`，左侧页签与右侧工具对齐并支持窄窗自动折行）。
+- 优化全模块响应式布局与控件体验（筛选行／路径行按比例自适应、图标按钮居中排版、表头防截断、滚动条横向命中扩展到整条预留槽）。
+- 整合星酱联动与设置页程序路径入口，修复 `import_to_bin` 匹配 `folderId` 及连接状态同步问题；更新随包 Helios 扩展至 **v1.6.1**。
 
-达芬奇内插件保留 v5.7，可从历史 Releases 下载。
+最近一次 GitHub Releases 发行包为 **v6.4.49**：[下载完整 Windows 发行包 v6.4.49](https://github.com/qianyv2345/xiaolu-toolbox/releases/tag/v6.4.49)（或按下方“开发”命令构建 `v6.5.0` 整合包，本地最新验证目录为 `outputs/current/小鹿的妙妙工具箱_独立EXE_v6.5.0_更新版`）。历史变更与验证范围见[项目状态](docs/PROJECT_STATUS.md)。
 
-更多功能说明：[当前帧接片尾与快捷键](docs/FREEZE_FRAME_AND_SHORTCUTS.md) · [拆集表改名和复制](docs/EPISODE_SPLIT.md) · [素材上轨](docs/MEDIA_IMPORT_AND_OVERLAY.md)。
+### 使用说明
 
-独立扩展 **Helios v1.6.0**：引用复制支持跨集，并可逐项选择人物穿搭、场景、道具和站位图；安装包位于 `outputs/current/helios-extension-1.6.0.zip`，也随 v6.4.49 整合包提供。[操作与验证范围](plugins/helios-extension/README.md)。已发布的历史包未替换。
+- 解压整个文件夹，运行 `小鹿的妙妙工具箱.exe`，保留随包组件（`jianying-runtime`、`shell-extension`、`Helios功能扩展`）。个人设置自动保留；关闭窗口会隐藏到托盘继续运行，右键托盘可退出。
+- 从 v6.4.38 及以前升级请先从托盘退出旧版一次；v6.4.39 起支持打开新版自动交接。
+- **分轨 WAV**：使用已保存的“音频”预设（关闭导出视频、Wave / Linear PCM / 48 kHz / 24 bit / 立体声主总线），先添加分轨任务，在达芬奇完成渲染后再点“整理文件名”；整理完成前保留队列任务，遇到文件占用或目标已存在时跳过不覆盖。[分轨使用说明](docs/AUDIO_STEMS.md)
+- **Helios 扩展**：在浏览器加载随包 `Helios功能扩展`（或独立包 `outputs/current/helios-extension-1.6.1.zip`），停用旧插件并刷新网页后再连接工具箱；已有顺场表建议先同步备份再切换扩展目录。
+- 达芬奇内插件保留 **v5.7**，可从历史 Releases 下载。
 
-本地修复版 **Helios v1.6.1**：保护尚未保存的列对应设置，避免自动刷新和备份同步覆盖；修正面板版本显示。独立包 `outputs/current/helios-extension-1.6.1.zip`，更新方式见[插件说明](plugins/helios-extension/README.md)。未替换 v6.4.49 整合包或历史 Release。
+更多专题说明：[当前帧接片尾与快捷键](docs/FREEZE_FRAME_AND_SHORTCUTS.md) · [拆集表改名和复制](docs/EPISODE_SPLIT.md) · [素材上轨](docs/MEDIA_IMPORT_AND_OVERLAY.md) · [版本交接说明](docs/VERSION_HANDOFF.md)。
 
-## 开发
+## 开发与构建
 
-界面修改先读 [UI 开发规范](docs/UI_SPEC.md)。
+界面修改请先阅读 [UI 开发规范](docs/UI_SPEC.md)。
 
-Windows + Python 3：`python build/build_desktop.py`；仅构建扩展：`python build/build_helios_extension.py`。完整 EXE 构建需要先准备 OBS 和剪映运行库，相关脚本在 `build`。
+- **构建完整桌面包**（Windows + Python 3）：`python build/build_desktop.py`（完整构建需先通过 `build/` 脚本准备 OBS 与剪映运行库；快速跳过打 ZIP 可加 `--no-zip`）。
+- **仅构建 Helios 扩展**：`python build/build_helios_extension.py`。
 
-当前包在 `outputs/current`，旧包和清理备份在 `outputs/archive`，运行库在 `outputs`；这些目录不提交。源码在 `src`、`plugins`。详见[项目状态](docs/PROJECT_STATUS.md)和[分支安排](docs/BRANCHES.md)。
+`outputs/current`、`outputs/archive` 及运行库、`work` 目录不随 Git 提交；源码位于 `src` 与 `plugins`。详见[项目状态](docs/PROJECT_STATUS.md)与[分支安排](docs/BRANCHES.md)。
