@@ -7,7 +7,7 @@ using System;using System.IO;using System.Text;using System.Linq;using System.Co
             Padding=new Padding(8,8,8,8);MinimumSize=new Size(MenuWidth,0);Renderer=new RoundedTrayRenderer();
         }
         internal static System.Drawing.Drawing2D.GraphicsPath Shape(Rectangle rect,int radius){
-            var p=new System.Drawing.Drawing2D.GraphicsPath();int d=radius*2;
+            var p=new System.Drawing.Drawing2D.GraphicsPath();int d=Math.Max(2,Math.Min(radius*2,Math.Min(rect.Width,rect.Height)));
             p.AddArc(rect.Left,rect.Top,d,d,180,90);p.AddArc(rect.Right-d,rect.Top,d,d,270,90);
             p.AddArc(rect.Right-d,rect.Bottom-d,d,d,0,90);p.AddArc(rect.Left,rect.Bottom-d,d,d,90,90);p.CloseFigure();return p;
         }

@@ -249,7 +249,7 @@ local function tick()
             else s.desired=false;pause(s,clean(err));s.state='error' end
         end
     end
-    local status={connected=resolve~=nil,projectId=id or '',projectName=p and p:GetName() or '',sync=sync_status(s),paused=0,exportJob=exportJob or '',exportProgress=exportWarning or ''}
+    local status={connected=resolve~=nil,projectId=id or '',projectName=p and p:GetName() or '',rendering=(p and p:IsRenderingInProgress()==true) or false,sync=sync_status(s),paused=0,exportJob=exportJob or '',exportProgress=exportWarning or ''}
     for _,session in pairs(sessions) do if session.desired and session.projectId~=id then status.paused=status.paused+1 end end
     if exportJob then local ok,text=pcall(M.read_progress,exportJob);if ok then status.exportProgress=text end end
     return status
@@ -293,6 +293,42 @@ local function execute(req)
     end
     if action=='video_overlay_preview' then return overlay.preview(req) end
     if action=='video_overlay_apply' then return overlay.apply(req) end
+    if action=='import_to_bin' then
+        assert(not p:IsRenderingInProgress(),'达芬奇正在渲染，请等待渲染结束后再导入')
+        local pool=assert(p:GetMediaPool(),'无法读取媒体池')
+        local root=assert(pool:GetRootFolder(),'无法读取媒体池根目录')
+        local target=root
+        if a.targetId and a.targetId~='' then
+            target=folder_by_id(p,a.targetId).folder
+        elseif a.binName and a.binName~='' then
+            local sub=M.sync_child(pool,root,a.binName);if sub then target=sub end
+        end
+        local existing={}
+        for _,clip in pairs(target:GetClipList() or {}) do
+            local okp,cp=pcall(function() return clip:GetClipProperty('File Path') end)
+            if okp and type(cp)=='string' and cp~='' then existing[M.sync_key(cp)]=true end
+        end
+        local toImport={};local already=0
+        for _,fp in ipairs(a.files or {}) do
+            if type(fp)=='string' and fp~='' then
+                local ex,isdir=M.exists(fp);if ex and not isdir then
+                    if existing[M.sync_key(fp)] and not a.allowDuplicates then already=already+1 else toImport[#toImport+1]=fp end
+                end
+            end
+        end
+        local previous=pool:GetCurrentFolder();local importedCount=0
+        if #toImport>0 then
+            assert(pool:SetCurrentFolder(target)==true,'无法切换到目标素材箱')
+            local okImp,clips=pcall(function() return pool:ImportMedia(toImport) end)
+            if previous then pcall(function() pool:SetCurrentFolder(previous) end) end
+            assert(okImp,'导入媒体池失败：'..tostring(clips))
+            for index,clip in pairs(type(clips)=='table' and clips or {}) do
+                if type(index)=='number' and (type(clip)=='table' or type(clip)=='userdata') then importedCount=importedCount+1 end
+            end
+            assert(importedCount>0,'达芬奇未导入文件，请确认格式受支持且文件可访问')
+        end
+        return {imported=importedCount,already=already,bin=target:GetName(),message=('已导入 '..importedCount..' 个文件到素材箱「'..target:GetName()..'」'..(already>0 and ('（跳过 '..already..' 个已存在文件）') or ''))}
+    end
     if action=='import_media' then
         assert(type(a.path)=='string' and a.path~='' and not a.path:find('%z'),'请选择一个素材文件')
         local pool=assert(p:GetMediaPool(),'无法读取素材库')

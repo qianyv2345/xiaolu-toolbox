@@ -8,6 +8,8 @@
   let source=null,mappings=[],data=null,current=null,plan=[],selected=new Map(),targets=new Set(),running=false,preview=null,boundProject='',confirmed=null,nameMap={},planScene="";
   let remembered={scopes:{},clips:{},views:{}},saveQueue=Promise.resolve(),refreshing=false,planMode='',lastFresh=0;
   let refreshFinished=Promise.resolve();
+  let mappingDirty=false,libraryNeedsReload=false;
+  const selecting=()=>!!shadow.querySelector('.xl-select-button[aria-expanded="true"]');
   const pending=new Map();
   const localStorageApi=typeof chrome!=='undefined'&&chrome.storage?.local?chrome.storage.local:{get:async k=>({[k]:JSON.parse(localStorage.getItem('xiaolu-ref-demo:'+k)||'null')}),set:async v=>{for(const [k,value]of Object.entries(v))localStorage.setItem('xiaolu-ref-demo:'+k,JSON.stringify(value));}};
   function rpc(operation,payload){
@@ -58,6 +60,8 @@
   const storage=library?library.storage:localStorageApi;
   let libraryLast=0,libraryProject='',librarySyncing=false,libraryFlight=Promise.resolve();
   async function syncLibrary(next,{manual=false,force=false}={}){
+    if(!force&&mappingDirty){if(manual)throw Error('列对应尚未保存，请先点击“按以上列重新解析”');return false;}
+    if(!manual&&selecting())return false;
     if(!library){if(manual)throw Error('请在正式 Helios 网页中连接工具箱');return false;}
     if(librarySyncing){if(!manual)return false;await libraryFlight;}
     if(!manual&&libraryProject===next.project&&Date.now()-libraryLast<15000)return false;
@@ -66,15 +70,23 @@
     try{
       const result=await library.sync(next.project,next.projectName,force);
       await library.flush();
-      if(result.changed){
-        const key='xiaolu-ref-data:'+next.project,table=(await storage.get(key))[key];
+      libraryNeedsReload=libraryNeedsReload||result.changed;
+      // Editing may have started while the backup request was in flight.
+      if(!force&&(mappingDirty||selecting()))return false;
+      const reload=libraryNeedsReload;
+      if(reload){
+        const key='xiaolu-ref-data:'+next.project,namesKey='xiaolu-ref-names:'+next.project,selectionsKey='xiaolu-ref-selections:'+next.project;
+        const [tables,names,selections]=await Promise.all([storage.get(key),storage.get(namesKey),storage.get(selectionsKey)]);
+        if(!force&&(mappingDirty||selecting()))return false;
+        const table=tables[key];
         if(table?.boundProject===next.project){data=table.data;source=table.source||null;mappings=table.mapping?.mappings||[];boundProject=next.project;}
         else {data=null;source=null;mappings=[];boundProject='';}
-        nameMap=(await storage.get('xiaolu-ref-names:'+next.project))['xiaolu-ref-names:'+next.project]||{};
-        remembered=(await storage.get('xiaolu-ref-selections:'+next.project))['xiaolu-ref-selections:'+next.project]||{scopes:{},clips:{},views:{}};
+        nameMap=names[namesKey]||{};
+        remembered=selections[selectionsKey]||{scopes:{},clips:{},views:{}};
+        mappingDirty=false;libraryNeedsReload=false;
         invalidate();selected.clear();plan=[];planMode='';renderMappings();renderIssues();$('assets').textContent='已读取工具箱备份，请选择分镜重新分析。';
       }
-      return result.changed;
+      return reload;
     }catch(e){$('library-status').textContent='工具箱备份未完成：'+e.message+'（本页缓存保留）';if(manual)throw e;return false;}
     finally{librarySyncing=false;finish();}
   }
@@ -83,7 +95,7 @@
   function el(tag,value,cls){const n=document.createElement(tag);if(value!==undefined)n.textContent=value;if(cls)n.className=cls;return n;}
   function status(message,error=false){$('status').textContent=message;$('status').classList.toggle('error',error);}
   function invalidate(){confirmed=null;$('confirm').hidden=true;}
-  function mappingChanged(){data=null;plan=[];selected.clear();invalidate();$('assets').textContent='列对应已修改，请先重新解析。';}
+  function mappingChanged(){mappingDirty=true;data=null;plan=[];selected.clear();invalidate();$('assets').textContent='列对应已修改，请先重新解析。';status('列对应尚未保存，已暂停后台刷新覆盖。请点击“按以上列重新解析”。');}
   function busy(value){running=value;for(const button of ($('reference-view')||shadow).querySelectorAll('button'))if(!['open','close','stop'].includes(button.id))button.disabled=value;$('stop').disabled=!value;for(const input of ($('reference-view')||shadow).querySelectorAll('input,select'))input.disabled=value;}
   const typeNames={ignore:'忽略',continuity:'顺场表',character:'人物服装',location:'场景',item:'道具'};
   const fieldNames={name:'名称',outfit:'服装名称',scope:'适用集数／场次',episode:'集数',scene:'场次',main:'主场景／地点',sub:'次场景（可选）',characters:'出场人物',props:'道具（可选）'};
@@ -120,6 +132,7 @@
     const signature=JSON.stringify(source.sheets.map(s=>({name:s.name,headers:s.rows[mappings.find(m=>m.sheet===s.name)?.header||0]})));
     await storage.set({'xiaolu-ref-column-mapping':{signature,mappings},...(current?{['xiaolu-ref-mapping:'+current.project]:{signature,mappings}}:{})});
     if(current){boundProject=current.project;await persist();}
+    mappingDirty=false;libraryLast=0;
     refreshScenes();renderIssues();status('已解析 '+data.rules.length+' 条规则，'+data.issues.length+' 行待核对。'+(current?'已绑定当前项目。':'请刷新本集素材，确认表格所属项目。'));
   }
   async function persist(){if(current&&data){const key='xiaolu-ref-data:'+current.project,prior=(await storage.get(key))[key];await storage.set({[key]:{file:source?.name||prior?.file||'',data,boundProject:current.project,source,mapping:{mappings,signature:JSON.stringify(source?.sheets.map(s=>({name:s.name,headers:s.rows[mappings.find(m=>m.sheet===s.name)?.header||0]}))||[])},sourceRevision:prior?.sourceRevision||''}});$('library-status').textContent='已存本机缓存，等待工具箱备份';libraryLast=0;}}
@@ -149,19 +162,21 @@
     if(refreshing){await refreshFinished;return false;}refreshing=true;let finish;refreshFinished=new Promise(resolve=>{finish=resolve;});
     try{
       await saveQueue.catch(()=>{});const next=await rpc('snapshot',{fresh});if(fresh)lastFresh=Date.now();
+      if(automatic&&(mappingDirty||selecting()))return false;
       const old=current,delta=core.refreshDelta(old,next),oldClip=$('prompt-clip').value,oldScene=$('scene').value;
       const libraryChanged=await syncLibrary(next);
+      if(automatic&&(mappingDirty||selecting()))return false;
       if(automatic&&!delta.changed&&!libraryChanged)return false;
       const sourceBefore=old?.clips.find(c=>String(c.id)===oldClip);
       if(delta.changed)invalidate();
       if(delta.context){selected.clear();targets.clear();plan=[];planMode='';planScene='';$('assets').textContent='请选择分镜分析提示词。';}
-      if(boundProject&&boundProject!==next.project){data=null;source=null;mappings=[];boundProject='';renderMappings();renderIssues();}
+      if((boundProject&&boundProject!==next.project)||(old&&old.project!==next.project)){mappingDirty=false;data=null;source=null;mappings=[];boundProject='';renderMappings();renderIssues();}
       current=next;
       if(!old||old.project!==next.project){
         nameMap=(await storage.get('xiaolu-ref-names:'+next.project))['xiaolu-ref-names:'+next.project]||{};
         remembered=(await storage.get('xiaolu-ref-selections:'+next.project))['xiaolu-ref-selections:'+next.project]||{scopes:{},clips:{},views:{}};
       }
-      if(!data){const key='xiaolu-ref-data:'+next.project,saved=(await storage.get(key))[key];if(saved?.boundProject===next.project){data=saved.data;source=saved.source||null;mappings=saved.mapping?.mappings||[];boundProject=next.project;renderMappings();}}
+      if(!data&&!mappingDirty){const key='xiaolu-ref-data:'+next.project,saved=(await storage.get(key))[key];if(!mappingDirty&&saved?.boundProject===next.project){data=saved.data;source=saved.source||null;mappings=saved.mapping?.mappings||[];boundProject=next.project;renderMappings();}}
       const view=remembered.views[next.chapter]||{},choice=delta.context?view.clip:oldClip;
       $('prompt-clip').replaceChildren(new Option('选择分镜',''));for(const c of next.clips){const o=el('option','#'+c.number+(c.prompt?'':'（暂无提示词）'));o.value=String(c.id);$('prompt-clip').append(o);}
       $('prompt-clip').value=choice||'';
@@ -175,7 +190,7 @@
       if(plan.length&&JSON.stringify(old?.catalog)!==JSON.stringify(next.catalog))renderAssets();
       $('context').textContent=(demo?'离线演示 · ':'')+next.projectName+' · 第'+next.episode+'集 · '+next.catalog.filter(c=>c.usable).length+' 项有图素材 · 项目ID：'+next.project;
       renderClips();renderIssues();
-      if(!automatic||delta.changed)status(next.uncertain?'上一项保存结果待确认，请刷新网站后再操作':delta.changed&&!delta.context?'分镜数据已刷新，手动选择已保留；原确认预览已失效，请重新预览。':data?'本集素材已读取，已恢复本机记住的场次与分镜。':'本集素材已读取，请导入当前项目表格。');
+      if(!automatic||delta.changed)status(mappingDirty?'列对应尚未保存，当前设置已保留。请点击“按以上列重新解析”。':next.uncertain?'上一项保存结果待确认，请刷新网站后再操作':delta.changed&&!delta.context?'分镜数据已刷新，手动选择已保留；原确认预览已失效，请重新预览。':data?'本集素材已读取，已恢复本机记住的场次与分镜。':'本集素材已读取，请导入当前项目表格。');
       if(delta.context&&sourceAfter?.prompt.trim()&&data)buildPromptPlan(sourceAfter);
       return delta.changed;
     }finally{refreshing=false;finish();}
@@ -270,7 +285,7 @@
   $('forget-scene').onclick=()=>{const key=scope();if(!key)return;delete remembered.scopes[key];rememberWrite();invalidate();memoryStatus('已忘记当前范围的选择，下次重新匹配。');};
   $('auto-refresh').onchange=()=>storage.set({'xiaolu-ref-auto-refresh':$('auto-refresh').checked}).catch(e=>status(e.message,true));
   storage.get('xiaolu-ref-auto-refresh').then(v=>{$('auto-refresh').checked=v['xiaolu-ref-auto-refresh']!==false;});
-  async function automaticRefresh(){if(running||refreshing||$('panel').hidden||!$('auto-refresh').checked||document.visibilityState==='hidden')return;try{await refresh({automatic:true,fresh:Date.now()-lastFresh>=15000});}catch(e){$('context').textContent='自动刷新暂不可用：'+e.message;}}
+  async function automaticRefresh(){if(running||refreshing||mappingDirty||selecting()||$('panel').hidden||!$('auto-refresh').checked||document.visibilityState==='hidden')return;try{await refresh({automatic:true,fresh:Date.now()-lastFresh>=15000});}catch(e){$('context').textContent='自动刷新暂不可用：'+e.message;}}
   setInterval(automaticRefresh,3000);document.addEventListener('visibilitychange',()=>{if(document.visibilityState!=='hidden')automaticRefresh();});
   $('export').onclick=()=>guard(async()=>{if(!data)throw Error('请先解析表格');const blob=new Blob([JSON.stringify({file:source?.name||'',data},null,2)],{type:'application/json'}),url=URL.createObjectURL(blob),a=el('a');a.href=url;a.download='Helios表格解析规则.json';a.click();setTimeout(()=>URL.revokeObjectURL(url),5000);});
   if(demo){panelMotion.set(true);$('open').setAttribute('aria-expanded','true');$('open').setAttribute('aria-label','收起表格引用悬浮球');status('离线演示：可导入真实Excel并预览，确认按钮只模拟保存，不连接Helios。');}

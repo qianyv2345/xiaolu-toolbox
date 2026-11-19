@@ -302,6 +302,21 @@ request('sync_stop',{},function(r) check(r.ok,'stop before same-name routes') en
 request('sync_now',{sources={source,root..'\\alias\\SyncInput'},targetId='unique:'..a.root.id,mappings={{source=root..'\\alias\\SyncInput',targetId='unique:'..sfxTarget.id}}},function(r) check(r.ok,'same-name roots allowed at different targets') end)
 for i=1,4 do request('tick',{},function(r) check(r.ok,'same-name mapped roots finish') end) end
 request('sync_now',{sources={source,root..'\\alias\\SyncInput'},targetId='unique:'..a.root.id,mappings={{source=root..'\\alias\\SyncInput',targetId='unique:'..a.root.id}}},function(r) check(not r.ok,'same-name collision rejects explicit target equal to default') end)
+local xjFile=root..'\\xj_out.srt'
+request('snapshot',{},function() assert(M.write_new(xjFile,'1\r\n00:00:00,000 --> 00:00:01,000\r\nhi\r\n')) end)
+request('import_to_bin',{targetId='unique:'..musicTarget.id,files={xjFile}},function(r)
+    check(r.ok and r.data.imported==1 and r.data.bin=='音乐','import_to_bin routes to selected targetId folder')
+    check(a:GetMediaPool():GetCurrentFolder()==a.root,'import_to_bin restores original bin')
+end)
+request('import_to_bin',{targetId='unique:'..musicTarget.id,files={xjFile}},function(r)
+    check(r.ok and r.data.imported==0 and r.data.already==1,'import_to_bin skips already imported files')
+end)
+request('import_to_bin',{targetId='',binName='智能修正输出',files={xjFile}},function(r)
+    check(r.ok and r.data.imported==1 and r.data.bin=='智能修正输出','import_to_bin auto-creates named child bin under Master')
+end)
+request('import_to_bin',{targetId='missing-bin',files={xjFile}},function(r)
+    check(not r.ok,'import_to_bin rejects missing explicit targetId')
+end)
 request('exit',{},function(r) check(r.ok,'graceful exit') end)
 local index=0;local oldLines=io.lines
 io.lines=function()

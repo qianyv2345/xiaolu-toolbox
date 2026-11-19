@@ -1,5 +1,23 @@
 # 当前状态
 
+## 工具箱 v6.5.0 界面拥挤优化、星酱联动整合与问题修正（2026-11-19，本地更新）
+
+对应用户反馈独立 EXE 达芬奇模块顶部工具栏拥挤并升级至 v6.5.0：
+- 顶栏与达芬奇子导航分层：`connectionBadge`（复用 `StatusBadge`）移至主窗口顶部栏右侧，与左侧当前项目标题对称；达芬奇模块顶部改为 `SplitToolbarPanel`，左侧放「时间线工具」「文件夹同步」「星酱联动」三个页签（132/132/120 px），右侧对齐「连接达芬奇」「选择运行库」「音乐／音效目录」，底部加 1 px 弱分隔线并在窄宽度或高缩放下自动换行。
+- 控件与响应式布局优化：`SoftButton` 对带图标操作按钮将图标与文案作为一个整体居中、统一加 `NoPrefix` / `EndEllipsis` 并接入 `NavigationEffects.Enabled` 动效开关；`RoundCardPanel` 接入 `NavigationEffects.Enabled`；`ModernHomeCard` 按高度自适应描述区；`StatusBadge` 增加 `AutoFit` 按文本实测宽度自动收紧左右边距并同步适配 DPI；`GridScrollThumb` / `TextScrollThumb` 将横向拖动命中区扩展至整条 16 px 预留槽（视觉仍保持 6 px 圆角滑块）；`UI.FlexRow` 与 `UI.WrapRow` 应用于达芬奇时间线筛选、文件夹同步、星酱联动、Helios、剪映、录屏、文件工具、设置及时间线管理／批量导出弹窗，消除 `MinimumSize (1100 × 720)` 下的右侧按钮裁切、下拉文本省略与“编号”列头截断。
+- 星酱联动与代码修正：星酱联动页移除彩色 emoji（改用 `StatusBadge`）、统一内边距并修复 `XingJiangBridge` 为空时不更新项目摘要、`AppendXingJiangLog` 截断行中间、桥接回调窗体未就绪挂起与 `RunCommand` 返回空时误报成功的缺陷；设置页新增可选“星酱声幕程序”配置行（留空自动检测）；修复 `src/connectors/resolve/bridge.lua` 中 `import_to_bin` 使用 `item.id` 而非 `folder_by_id`（`item.folderId`）导致指定素材箱回退到根目录及未统计实际导入对象数的问题。
+- 版本升级：程序集版本升为 `6.5.0.0`，打包脚本与使用说明同步为 `v6.5.0`，随包 Helios 扩展为 `v1.6.1`。
+
+验证：因原构建目录 `outputs/current/小鹿的妙妙工具箱_独立EXE_v6.5.0_整合版` 正在运行中，本次将最终紧凑状态徽章版构建于独立目录 `outputs/current/小鹿的妙妙工具箱_独立EXE_v6.5.0_更新版`（`小鹿的妙妙工具箱.exe` 62,983,168 字节 + `jianying-runtime` + `shell-extension` + `Helios功能扩展` v1.6.1）。7 套 EXE 界面自检（`--ui-smoke-test` 与 `--audio-stems-self-test` 因当前非桌面屏捕获限制跳过 `CopyFromScreen`，使用 `--skip-screen-capture` 完成全部断言与 `DrawToBitmap` 截图；`--xingjiang-self-test`、`--navigation-smoke-test`、`--folder-batch-smoke-test`、`--media-self-test`、`--input-self-test` 全部通过）、9 组 Lua 后端模拟（含新增 `import_to_bin` 4 项检查的 203 项桥接检查、98 项渲染、664 项轨道、442 项分轨、103 项拆集、75 项定格、91 项素材上轨、22 项 SRT、8 项媒体导出）及 14 组 Python/C# 单元测试通过，并已实际查看 `DrawToBitmap` 生成的 1360×880 与 1100×720 最小窗口截图。未覆盖范围：未在当前非交互屏下进行物理屏幕 `CopyFromScreen` 实窗截图、多 DPI（125%/150%/200%）实机缩放、真实达芬奇/星酱联机导出；保留旧版发行包、运行中进程及本地未提交的剪映探索文档/探针。
+
+产物：`outputs/current/小鹿的妙妙工具箱_独立EXE_v6.5.0_更新版`。
+
+## Helios v1.6.1 列设置编辑保护与版本显示（2026-11-16，本地修复）
+
+用户报告 v1.6.0 的列对应选择在自动刷新时消失，面板误显示 v1.5.0。原因是列修改令 data=null，后台快照重新从缓存恢复旧映射；工具箱同步也会重载界面。现增加未保存编辑保护，自动快照/备份暂停覆盖，手动刷新不恢复旧映射，解析并保存成功后解除保护；下拉展开期间暂停后台刷新，在途快照和远端备份完成时再次检查编辑状态并延后重载。面板从 chrome.runtime.getManifest().version 读取版本，清单升级至 1.6.1。
+
+构建独立目录及 ZIP：outputs/current/helios-extension-1.6.1，旧版保留。隔离 Edge 使用打包后的真实面板/下拉与模拟接口，覆盖未保存列、自动/手动刷新、在途快照、在途远端表格更新、键盘、保存后恢复、390px 窄布局与减少动态效果，无网页脚本错误；已查看窄布局截图。22项选择记忆/刷新、40项规则/模拟保存、28项提示词/清空、21项跨集引用以及持久库和打包入口回归通过；ZIP CRC/源码一致性检查通过。未安装到用户浏览器、未操作真实 Helios 项目，未提交、推送或发布，未更改 EXE 或 Resolve 插件。
+
 ## v6.4.49 发行（2026-11-13）
 
 按用户要求将当前整合版源码推送至GitHub并发布完整Windows ZIP、独立Helios v1.6.0 ZIP和SHA256校验文件。发布前发现仓库已变为公开；用户明确选择“改回私有后发布”，已通过GitHub接口恢复私有并回读确认。历史版本及Resolve内插件v5.7保留，outputs/work、个人设置、日志、工程快照和测试截图不提交。

@@ -10,8 +10,8 @@ namespace Xiaolu.Desktop {
         object[] captureAudioApps=new object[0];string captureAudioApplication="";
         bool captureAppsBusy,captureAppsFilling;string captureAppsError="";
         void BuildCaptureApplicationAudio(TableLayoutPanel layout){
-            captureAudioMode=UI.Combo(160,"系统声音","指定应用声音");captureAudioApp=UI.Combo(450);
-            layout.Controls.Add(UI.Row(UI.Label("声音来源",90),captureAudioMode,UI.Label("声音应用",80),captureAudioApp),0,6);
+            captureAudioMode=UI.Combo(160,"系统声音","指定应用声音");captureAudioApp=UI.Combo(300);
+            layout.Controls.Add(UI.FlexRow(new Control[]{UI.Label("声音来源",90),captureAudioMode,UI.Label("声音应用",80),captureAudioApp},0,0,0,100),0,6);
             captureInputs.Add(captureAudioMode);captureInputs.Add(captureAudioApp);
             captureAudioMode.SelectedIndexChanged+=async(s,e)=>{UpdateCaptureUi();if(captureLoadingPreferences)return;SaveCapturePreferences();if(captureAudioMode.SelectedIndex==1)await RefreshCaptureApplications();};
             captureAudioApp.SelectedIndexChanged+=(s,e)=>{if(captureAppsFilling||captureLoadingPreferences)return;int i=captureAudioApp.SelectedIndex;if(i>=0){captureAudioApplication=Data.Text(captureAudioApps[i],"itemValue");captureNotice="";}SaveCapturePreferences();UpdateCaptureUi();};

@@ -30,6 +30,8 @@ namespace Xiaolu.Desktop {
         internal int FreezeShortcut;
         internal string FreezeConfigDirectory="";
         internal string Theme="浅樱粉",LastDirectory="",RuntimePath="";
+        internal string XingJiangProjectsRoot=@"D:\2233bf",XingJiangTemplateDir=@"D:\2233bf\1模版",XingJiangExePath="",XingJiangTargetBin="智能修正输出";
+        internal bool XingJiangAutoPushRender=true,XingJiangAutoImportOutputs=true,XingJiangAutoStartBatch=false;
         internal Dictionary<string,object> Projects=new Dictionary<string,object>();
         internal static string Folder=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments),"小鹿的妙妙工具箱");
         internal static string FilePath=Path.Combine(Folder,"设置.json");
@@ -37,13 +39,20 @@ namespace Xiaolu.Desktop {
             var settings=new Settings();try{
                 if(File.Exists(FilePath)){
                     var data=Data.Parse(File.ReadAllText(FilePath,Encoding.UTF8));settings.AlwaysOnTop=Data.Bool(data,"alwaysOnTop");if(Data.Get(data,"importShortcut")!=null)settings.ImportShortcut=Data.Number(data,"importShortcut");settings.FreezeShortcut=Data.Number(data,"freezeShortcut");settings.FreezeConfigDirectory=Data.Text(data,"freezeConfigDirectory");settings.Theme=Data.Text(data,"theme");settings.LastDirectory=Data.Text(data,"lastDirectory");settings.RuntimePath=Data.Text(data,"runtime");settings.Projects=Data.Obj(Data.Get(data,"projects"));
+                    if(Data.Get(data,"xingJiangProjectsRoot")!=null)settings.XingJiangProjectsRoot=Data.Text(data,"xingJiangProjectsRoot");
+                    if(Data.Get(data,"xingJiangTemplateDir")!=null)settings.XingJiangTemplateDir=Data.Text(data,"xingJiangTemplateDir");
+                    if(Data.Get(data,"xingJiangExePath")!=null)settings.XingJiangExePath=Data.Text(data,"xingJiangExePath");
+                    if(Data.Get(data,"xingJiangTargetBin")!=null)settings.XingJiangTargetBin=Data.Text(data,"xingJiangTargetBin");
+                    if(Data.Get(data,"xingJiangAutoPushRender")!=null)settings.XingJiangAutoPushRender=Data.Bool(data,"xingJiangAutoPushRender");
+                    if(Data.Get(data,"xingJiangAutoImportOutputs")!=null)settings.XingJiangAutoImportOutputs=Data.Bool(data,"xingJiangAutoImportOutputs");
+                    if(Data.Get(data,"xingJiangAutoStartBatch")!=null)settings.XingJiangAutoStartBatch=Data.Bool(data,"xingJiangAutoStartBatch");
                 }else{
                     string previous=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"ResolveBatchExeTest","0.9.7","payload","BatchTimelineExport.theme.txt");
                     if(File.Exists(previous)){string key=File.ReadAllText(previous).Trim();string[] ids={"black","white","graphite","blue","pink","green","resolve"},names={"曜石黑","纯净白","石墨灰","雾霭蓝","浅樱粉","浅薄荷","香草暖咖"};int number=Array.IndexOf(ids,key);if(number>=0)settings.Theme=names[number];}
                 }
             }catch{}return settings;
         }
-        internal void Save(){SettingsFile.Write(FilePath,Data.Serialize(Data.Map("theme",Theme,"alwaysOnTop",AlwaysOnTop,"importShortcut",ImportShortcut,"freezeShortcut",FreezeShortcut,"freezeConfigDirectory",FreezeConfigDirectory,"lastDirectory",LastDirectory,"runtime",RuntimePath,"projects",Projects)));}
+        internal void Save(){SettingsFile.Write(FilePath,Data.Serialize(Data.Map("theme",Theme,"alwaysOnTop",AlwaysOnTop,"importShortcut",ImportShortcut,"freezeShortcut",FreezeShortcut,"freezeConfigDirectory",FreezeConfigDirectory,"lastDirectory",LastDirectory,"runtime",RuntimePath,"projects",Projects,"xingJiangProjectsRoot",XingJiangProjectsRoot,"xingJiangTemplateDir",XingJiangTemplateDir,"xingJiangExePath",XingJiangExePath,"xingJiangTargetBin",XingJiangTargetBin,"xingJiangAutoPushRender",XingJiangAutoPushRender,"xingJiangAutoImportOutputs",XingJiangAutoImportOutputs,"xingJiangAutoStartBatch",XingJiangAutoStartBatch)));}
         internal object Project(string id){object value;return Projects.TryGetValue(id,out value)?value:Data.Map();}
     }
     internal sealed class BackendCommandException:InvalidOperationException {

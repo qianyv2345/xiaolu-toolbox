@@ -199,15 +199,16 @@ namespace Xiaolu.Desktop {
         readonly RoundedGrid grid;internal VScrollBar Native;bool dragging,hover;int grab;
         internal GridScrollThumb(RoundedGrid owner){grid=owner;TabStop=false;SetStyle(ControlStyles.UserPaint|ControlStyles.AllPaintingInWmPaint|ControlStyles.OptimizedDoubleBuffer,true);}
         int Limit {get{return Native==null?0:Math.Max(Native.Minimum,Native.Maximum-Native.LargeChange+1);}}
+        int ThumbWidth {get{return Math.Max(6,(int)Math.Round(6*DeviceDpi/96.0));}}
         Rectangle Thumb {
-            get{int track=Math.Max(1,Height-12);int size=Native==null?track:Math.Min(track,Math.Max(28,(int)((long)track*Native.LargeChange/Math.Max(1,Native.Maximum-Native.Minimum+1))));
+            get{int track=Math.Max(1,Height-12),w=Math.Min(Width-2,ThumbWidth);int size=Native==null?track:Math.Min(track,Math.Max(28,(int)((long)track*Native.LargeChange/Math.Max(1,Native.Maximum-Native.Minimum+1))));
                 int top=6+(Native==null||Limit<=Native.Minimum?0:(int)((long)(track-size)*(Native.Value-Native.Minimum)/(Limit-Native.Minimum)));
-                return new Rectangle(Math.Max(1,(Width-6)/2),top,6,size);}
+                return new Rectangle(Math.Max(1,(Width-w)/2),top,w,size);}
         }
         protected override void OnPaint(PaintEventArgs e){
             var p=grid.Tag as Palette??Palette.Find("浅樱粉");e.Graphics.Clear(p.Background);e.Graphics.SmoothingMode=SmoothingMode.AntiAlias;
             Color ink=dragging?p.Accent:hover?Mix(p.Line,p.Accent,.55f):Mix(p.Line,p.Muted,.24f);
-            using(var shape=RoundedTrayMenu.Shape(Thumb,3))using(var brush=new SolidBrush(ink))e.Graphics.FillPath(brush,shape);
+            var thumb=Thumb;using(var shape=RoundedTrayMenu.Shape(thumb,Math.Max(3,thumb.Width/2)))using(var brush=new SolidBrush(ink))e.Graphics.FillPath(brush,shape);
         }
         static Color Mix(Color a,Color b,float amount){return Color.FromArgb((int)(a.R+(b.R-a.R)*amount),(int)(a.G+(b.G-a.G)*amount),(int)(a.B+(b.B-a.B)*amount));}
         void MoveTo(int value){
@@ -216,7 +217,7 @@ namespace Xiaolu.Desktop {
             if(grid.Rows.Count>0)grid.FirstDisplayedScrollingRowIndex=target;Invalidate();
         }
         protected override void OnMouseDown(MouseEventArgs e){base.OnMouseDown(e);if(e.Button!=MouseButtons.Left||Native==null)return;
-            Rectangle rect=Thumb;if(rect.Contains(e.Location)){dragging=true;grab=e.Y-rect.Top;Capture=true;}
+            Rectangle rect=Thumb;Rectangle hit=new Rectangle(0,rect.Top,Width,rect.Height);if(hit.Contains(e.Location)){dragging=true;grab=e.Y-rect.Top;Capture=true;}
             else MoveTo(Native.Value+(e.Y<rect.Top?-Native.LargeChange:Native.LargeChange));Invalidate();
         }
         protected override void OnMouseMove(MouseEventArgs e){base.OnMouseMove(e);if(!dragging||Native==null)return;int travel=Height-12-Thumb.Height;if(travel>0)MoveTo(Native.Minimum+(int)((long)Math.Max(0,Math.Min(travel,e.Y-6-grab))*(Limit-Native.Minimum)/travel));}

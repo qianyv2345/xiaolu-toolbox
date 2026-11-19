@@ -2,11 +2,11 @@
 
 Windows 工具箱，整合达芬奇、Helios、录屏、剪映字幕批处理和文件工具，支持七套主题。
 
-当前版本 **v6.4.49**：分轨 WAV 按对白、音乐、音效分别导出，渲染后整理为原集名；修复中文“完成”状态误判和重开窗口后的批次记录查找。整合轨道开关分组、片尾定格恢复、新版自动交接及 Helios v1.6.0 跨集引用复制。历史变更和验证范围见[项目状态](docs/PROJECT_STATUS.md)。
+当前源码版本 **v6.5.0**：优化达芬奇模块顶部栏与时间线筛选、多页响应式布局、图标按钮居中排版、紧凑状态徽章与滚动条横向拖动命中区，整合星酱声幕联动与设置程序路径入口，修复回导素材箱 `folderId` 匹配和连接状态显示问题。最近一次 GitHub Releases 发行包为 **v6.4.49**，历史变更和验证范围见[项目状态](docs/PROJECT_STATUS.md)。
 
 ## 下载与使用
 
-[下载完整 Windows 发行包 v6.4.49](https://github.com/qianyv2345/xiaolu-toolbox/releases/tag/v6.4.49)。解压整个文件夹，运行 `小鹿的妙妙工具箱.exe`，保留随包运行库。个人设置保留；从 v6.4.38 及以前升级，先从托盘退出旧版一次，此后支持新版自动交接。关闭窗口会继续在托盘运行。
+[下载最近发行包 v6.4.49](https://github.com/qianyv2345/xiaolu-toolbox/releases/tag/v6.4.49)（或按开发步骤构建 `v6.5.0`，本地最新验证目录为 `outputs/current/小鹿的妙妙工具箱_独立EXE_v6.5.0_更新版`）。解压整个文件夹，运行 `小鹿的妙妙工具箱.exe`，保留随包运行库。个人设置保留；从 v6.4.38 及以前升级，先从托盘退出旧版一次，此后支持新版自动交接。关闭窗口会继续在托盘运行。
 
 分轨 WAV 使用保存好的“音频”预设，先添加分轨任务，到达芬奇完成渲染，再回工具箱点“整理文件名”。整理完成前保留队列任务；只处理确认完成的文件，占用或目标已存在时跳过、不覆盖。[分轨使用说明](docs/AUDIO_STEMS.md)。
 
@@ -21,6 +21,8 @@ Windows 工具箱，整合达芬奇、Helios、录屏、剪映字幕批处理和
 更多功能说明：[当前帧接片尾与快捷键](docs/FREEZE_FRAME_AND_SHORTCUTS.md) · [拆集表改名和复制](docs/EPISODE_SPLIT.md) · [素材上轨](docs/MEDIA_IMPORT_AND_OVERLAY.md)。
 
 独立扩展 **Helios v1.6.0**：引用复制支持跨集，并可逐项选择人物穿搭、场景、道具和站位图；安装包位于 `outputs/current/helios-extension-1.6.0.zip`，也随 v6.4.49 整合包提供。[操作与验证范围](plugins/helios-extension/README.md)。已发布的历史包未替换。
+
+本地修复版 **Helios v1.6.1**：保护尚未保存的列对应设置，避免自动刷新和备份同步覆盖；修正面板版本显示。独立包 `outputs/current/helios-extension-1.6.1.zip`，更新方式见[插件说明](plugins/helios-extension/README.md)。未替换 v6.4.49 整合包或历史 Release。
 
 ## 开发
 

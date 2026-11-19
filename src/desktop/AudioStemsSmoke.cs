@@ -7,7 +7,7 @@ using System.Threading.Tasks;
 
 namespace Xiaolu.Desktop {
     internal sealed partial class MainForm {
-        internal void RunAudioStemsSmoke(string folder){
+        internal void RunAudioStemsSmoke(string folder,bool skipScreenCapture=false){
             PrepareMediaFixture();
             int requests=0;
             using(var retry=CreateAudioStemsDialog(args=>{
@@ -50,7 +50,7 @@ namespace Xiaolu.Desktop {
                     }
                     Check(path.Width>=200&&status.Height>=60,"minimum layout preserves input and readable result");
                     CaptureWindow(dialog,Path.Combine(folder,"stems-min-"+palette.Name+".png"));
-                    if(palette.Name=="浅樱粉"||palette.Name=="曜石黑"||palette.Name=="纯净白"){
+                    if(!skipScreenCapture&&(palette.Name=="浅樱粉"||palette.Name=="曜石黑"||palette.Name=="纯净白")){
                         dialog.TopMost=true;dialog.BringToFront();dialog.Activate();Application.DoEvents();dialog.Refresh();
                         using(var bitmap=new Bitmap(dialog.Width,dialog.Height)){
                             using(var graphics=Graphics.FromImage(bitmap))graphics.CopyFromScreen(dialog.Location,Point.Empty,dialog.Size);

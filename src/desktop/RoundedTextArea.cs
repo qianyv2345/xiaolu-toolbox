@@ -38,18 +38,18 @@ namespace Xiaolu.Desktop {
             readonly RoundedTextArea owner;bool dragging,hover;int grab;
             internal TextScrollThumb(RoundedTextArea area){owner=area;TabStop=false;SetStyle(ControlStyles.UserPaint|ControlStyles.AllPaintingInWmPaint|ControlStyles.OptimizedDoubleBuffer,true);}
             internal Rectangle Thumb {
-                get{int track=Math.Max(1,Height-12),size=Math.Min(track,Math.Max(20,(int)((long)track*owner.Editor.VisibleLines/Math.Max(1,owner.Editor.LineCount))));
+                get{int track=Math.Max(1,Height-12),w=Math.Min(Width-2,Math.Max(6,(int)Math.Round(6*DeviceDpi/96.0))),size=Math.Min(track,Math.Max(20,(int)((long)track*owner.Editor.VisibleLines/Math.Max(1,owner.Editor.LineCount))));
                     int top=6+(owner.Editor.ScrollLimit==0?0:(int)((long)(track-size)*Math.Min(owner.Editor.ScrollLimit,owner.Editor.FirstLine)/owner.Editor.ScrollLimit));
-                    return new Rectangle((Width-6)/2,top,6,size);}
+                    return new Rectangle(Math.Max(1,(Width-w)/2),top,w,size);}
             }
             protected override void OnPaint(PaintEventArgs e){
                 var p=owner.Palette??Xiaolu.Desktop.Palette.Find("浅樱粉");e.Graphics.Clear(p.Surface);e.Graphics.SmoothingMode=SmoothingMode.AntiAlias;
                 Color ink=dragging?p.Accent:hover?ModernUI.ColorLerp(p.Line,p.Accent,.55f):ModernUI.ColorLerp(p.Line,p.Muted,.24f);
-                using(var shape=RoundedTrayMenu.Shape(Thumb,3))using(var brush=new SolidBrush(ink))e.Graphics.FillPath(brush,shape);
+                var thumb=Thumb;using(var shape=RoundedTrayMenu.Shape(thumb,Math.Max(3,thumb.Width/2)))using(var brush=new SolidBrush(ink))e.Graphics.FillPath(brush,shape);
             }
             protected override void OnMouseDown(MouseEventArgs e){
-                base.OnMouseDown(e);if(e.Button!=MouseButtons.Left)return;Rectangle rect=Thumb;
-                if(rect.Contains(e.Location)){dragging=true;grab=e.Y-rect.Top;Capture=true;}
+                base.OnMouseDown(e);if(e.Button!=MouseButtons.Left)return;Rectangle rect=Thumb;Rectangle hit=new Rectangle(0,rect.Top,Width,rect.Height);
+                if(hit.Contains(e.Location)){dragging=true;grab=e.Y-rect.Top;Capture=true;}
                 else owner.Editor.ScrollToLine(owner.Editor.FirstLine+(e.Y<rect.Top?-owner.Editor.VisibleLines:owner.Editor.VisibleLines));Invalidate();
             }
             protected override void OnMouseMove(MouseEventArgs e){base.OnMouseMove(e);if(!dragging)return;int travel=Height-12-Thumb.Height;if(travel>0)owner.Editor.ScrollToLine((int)((long)Math.Max(0,Math.Min(travel,e.Y-6-grab))*owner.Editor.ScrollLimit/travel));}

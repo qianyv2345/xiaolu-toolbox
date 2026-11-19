@@ -9,7 +9,7 @@ namespace Xiaolu.Desktop {
     internal sealed partial class MainForm {
         static void Check(bool condition,string message){if(!condition)throw new Exception(message);}
         static void CaptureWindow(Form form,string path){Application.DoEvents();form.Refresh();using(var image=new Bitmap(form.Width,form.Height)){form.DrawToBitmap(image,new Rectangle(Point.Empty,form.Size));image.Save(path,System.Drawing.Imaging.ImageFormat.Png);}}
-        internal void RunUiSmoke(string folder){
+        internal void RunUiSmoke(string folder,bool skipScreenCapture=false){
             WindowChrome.ShowWindow(Handle,5);Activate();Application.DoEvents();
             CheckThemedInputs(folder);
 #if RECORDING
@@ -25,7 +25,7 @@ namespace Xiaolu.Desktop {
                 CurrentPalette=palette;ApplyTheme();Check(TopMost&&captionPin.Palette==palette,"pin remains enabled across themes");
                 CaptureWindow(this,Path.Combine(folder,"pin-"+palette.Name+".png"));
                 Check(captionPin.Visible&&captionPin.Bottom<=PointToScreen(Point.Empty).Y,"pin is above client content in caption");
-                using(var image=new Bitmap(Width,Math.Min(100,Height))){using(var graphics=Graphics.FromImage(image))graphics.CopyFromScreen(Location,Point.Empty,image.Size);image.Save(Path.Combine(folder,"caption-"+palette.Name+".png"));}
+                if(!skipScreenCapture)using(var image=new Bitmap(Width,Math.Min(100,Height))){using(var graphics=Graphics.FromImage(image))graphics.CopyFromScreen(Location,Point.Empty,image.Size);image.Save(Path.Combine(folder,"caption-"+palette.Name+".png"));}
             }
             Hide();Check(!captionPin.Visible,"caption hides with owner");Restore();Application.DoEvents();Check(TopMost&&Visible&&captionPin.Visible,"pin survives tray hide and restore");
             var pinOffset=captionPin.Location- (Size)Location;var originalLocation=Location;Location=new Point(Location.X+10,Location.Y+10);Application.DoEvents();Check(captionPin.Location-(Size)Location==pinOffset,"caption follows window movement");Location=originalLocation;
@@ -122,9 +122,47 @@ namespace Xiaolu.Desktop {
             TimelineGrid.Refresh();((RoundedGrid)TimelineGrid).UpdateThumb();var scroll=TimelineGrid.Controls.OfType<GridScrollThumb>().Single();Check(scroll.Visible,"themed scrollbar visible for many rows: rows="+TimelineGrid.Rows.Count+", size="+TimelineGrid.Size+", controls="+String.Join(";",TimelineGrid.Controls.Cast<Control>().Select(c=>c.GetType().Name+":"+c.Visible+":"+c.Bounds)));scroll.VerifyScroll();
             foreach(var p in Palette.All){CurrentPalette=p;ApplyTheme();CaptureWindow(this,Path.Combine(folder,"scroll-"+p.Name+".png"));}
             CurrentPalette=Palette.Find("浅樱粉");ApplyTheme();
+            CheckMinimumNoOverflow(folder);
             var changed=Data.Obj(state);changed["projectId"]="different-project";changed["projectName"]="另一个项目";changed["timelines"]=new object[0];ApplySnapshot(changed);Check(Timelines.Count==0&&CurrentId=="different-project","project switch refresh");
             Close();Check(!IsDisposed&&!Visible&&timer.Enabled,"close hides while dispatcher remains alive");Restore();Check(Visible,"restore hidden standalone window");
             testMode=false;WindowState=FormWindowState.Minimized;Check(Visible&&ShowInTaskbar&&WindowState==FormWindowState.Minimized&&timer.Enabled,"minimize stays on taskbar");Restore();testMode=true;
+        }
+        void CheckMinimumNoOverflow(string folder){
+            var prevSize=Size;
+            try{
+                Size=MinimumSize;Application.DoEvents();
+                Check(connectionBadge!=null&&connectionBadge.Visible&&connectionBadge.Right<=connectionBadge.Parent.ClientSize.Width,"header connection badge fits minimum window");
+                foreach(var view in new[]{"时间线","文件夹同步","星酱联动"}){
+                    Navigate("达芬奇");SelectResolveView(view);resolveContent.Finish();Application.DoEvents();
+                    foreach(var ctl in Descendants(pages["达芬奇"])){
+                        if(!ctl.Visible||ctl.Parent==null||ctl.Parent is RoundedInputFrame||ctl.Parent is RoundedTextArea)continue;
+                        if(ctl is SoftButton||ctl is RoundedInputFrame||ctl is StatusBadge){
+                            Check(ctl.Right<=ctl.Parent.ClientSize.Width+1,"no overflow in Resolve/"+view+": "+ctl.GetType().Name+" ("+ctl.Text+")");
+                        }
+                    }
+                    CaptureWindow(this,Path.Combine(folder,"resolve-min-"+view+".png"));
+                }
+                foreach(var tab in new[]{"Helios","设置","文件工具"}){
+                    Navigate(tab);content.Finish();Application.DoEvents();
+                    foreach(var ctl in Descendants(pages[tab])){
+                        if(!ctl.Visible||ctl.Parent==null||ctl.Parent is RoundedInputFrame||ctl.Parent is RoundedTextArea)continue;
+                        if(ctl is SoftButton||ctl is RoundedInputFrame||ctl is StatusBadge){
+                            Check(ctl.Right<=ctl.Parent.ClientSize.Width+1,"no overflow in "+tab+": "+ctl.GetType().Name+" ("+ctl.Text+")");
+                        }
+                    }
+                }
+#if RECORDING
+                Navigate("录屏");content.Finish();Application.DoEvents();
+                foreach(var ctl in Descendants(pages["录屏"])){
+                    if(!ctl.Visible||ctl.Parent==null||ctl.Parent is RoundedInputFrame||ctl.Parent is RoundedTextArea)continue;
+                    if(ctl is SoftButton||ctl is RoundedInputFrame){
+                        Check(ctl.Right<=ctl.Parent.ClientSize.Width+1,"no overflow in 录屏: "+ctl.GetType().Name+" ("+ctl.Text+")");
+                    }
+                }
+                CaptureWindow(this,Path.Combine(folder,"recording-min.png"));
+#endif
+                Navigate("达芬奇");SelectResolveView("时间线");resolveContent.Finish();
+            }finally{Size=prevSize;Application.DoEvents();}
         }
         static void CheckSoftCheckBoxPalette(Palette palette){
             using(var check=new SoftCheckBox{Text="主题选项",Checked=true,Size=new Size(180,32)}){

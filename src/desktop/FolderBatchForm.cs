@@ -25,10 +25,10 @@ namespace Xiaolu.Desktop {
             header.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));header.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute,280));
             header.Controls.Add(new Label{Text="文件工具 · 批量新建文件夹",Dock=DockStyle.Fill,Font=new Font(Font.FontFamily,18,FontStyle.Bold)},0,0);
             header.Controls.Add(UI.Row(batchMode),1,0);layout.Controls.Add(header,0,0);
-            batchParent=UI.Text(570);
+            batchParent=UI.Text(300);
             var browse=UI.Button("选择目录",(s,e)=>{string path=FolderPicker.Choose(this,"选择新文件夹的存放目录",batchParent.Text);if(path!=null)batchParent.Text=path;},120);
             browse.Icon=Icons.Folder;
-            layout.Controls.Add(UI.Row(UI.Label("目标目录",100),batchParent,browse),0,1);
+            layout.Controls.Add(UI.FlexRow(new Control[]{UI.Label("目标目录",100),batchParent,browse},0,100,0),0,1);
             // A multiline field needs its own tall frame; ordinary input rows are single-line.
             var inputCard=new RoundedTextArea{Margin=new Padding(0,4,8,4)};batchInput=inputCard.Editor;batchInput.Text="1-3,6-8";
             var inputRow=new TableLayoutPanel{Dock=DockStyle.Fill,ColumnCount=2,RowCount=1,Margin=Padding.Empty};
@@ -43,12 +43,12 @@ namespace Xiaolu.Desktop {
             batchCreate=UI.Button("创建勾选文件夹",async(s,e)=>await CreateFolderBatchAsync(),160,true);batchCreate.Enabled=false;
             var select=UI.Button("勾选可创建",(s,e)=>SelectFolderBatch(true),120);
             var clear=UI.Button("取消勾选",(s,e)=>SelectFolderBatch(false),100);
-            layout.Controls.Add(UI.Row(batchCreate,select,clear,UI.Button("打开目标目录",(s,e)=>{if(Directory.Exists(batchParent.Text))OpenFolder(batchParent.Text);else batchMessage.Text="目标目录不存在，请先选择已有文件夹。";},140)),0,5);
+            layout.Controls.Add(UI.WrapRow(48,batchCreate,select,clear,UI.Button("打开目标目录",(s,e)=>{if(Directory.Exists(batchParent.Text))OpenFolder(batchParent.Text);else batchMessage.Text="目标目录不存在，请先选择已有文件夹。";},140)),0,5);
             batchGrid=UI.Grid();UI.CheckColumn(batchGrid);UI.Column(batchGrid,"name","文件夹名称",180);UI.Column(batchGrid,"path","完整路径",420);UI.Column(batchGrid,"state","状态",180);
             batchGrid.CellMouseDown+=(s,e)=>{if(!batchRunning&&e.RowIndex>=0&&e.ColumnIndex==0){var row=batchGrid.Rows[e.RowIndex];if(((FolderBatchItem)row.Tag).Ready)row.Cells[0].Value=!Convert.ToBoolean(row.Cells[0].Value);}};
             batchGrid.ColumnHeaderMouseClick+=(s,e)=>{if(!batchRunning&&e.ColumnIndex==0)SelectFolderBatch(batchGrid.Rows.Cast<DataGridViewRow>().Any(r=>((FolderBatchItem)r.Tag).Ready&&!Convert.ToBoolean(r.Cells[0].Value)));};
             layout.Controls.Add(batchGrid,0,6);
-            batchMessage=new Label{Text="",Dock=DockStyle.Fill,Padding=new Padding(0,8,0,0)};
+            batchMessage=new Label{Text="",Dock=DockStyle.Fill,Padding=new Padding(0,8,0,0),UseMnemonic=false,AutoEllipsis=true};
             layout.Controls.Add(batchMessage,0,7);
             batchInputs.AddRange(new Control[]{batchParent,batchMode,batchInput,batchPrefix,batchSuffix,batchDigits,browse,select,clear});
             batchPreviewTimer=new System.Windows.Forms.Timer{Interval=300};

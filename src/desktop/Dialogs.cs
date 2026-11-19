@@ -21,18 +21,18 @@ namespace Xiaolu.Desktop {
         }
         internal static string NumberName(string prefix,string suffix,int start,int digits,int index){return prefix+(start+index).ToString("D"+Math.Max(1,digits))+suffix;}
         internal Form CreateManagementDialog(){
-            var initial=Chosen();string projectId=CurrentId;var dialog=UI.Dialog(this,"小鹿的妙妙工具箱 · 时间线管理",1180,760);
-            var layout=UI.Stack(dialog,46,46,46,46,46,0,52,50);
-            var operation=UI.Combo(190,"批量改名","批量复制");var scope=UI.Combo(190,"已勾选时间线","当前显示列表","全部时间线");var mode=UI.Combo(190,"直接改名","前缀 / 后缀","查找替换","顺序连续编号");mode.SelectedIndex=3;var sorting=UI.Combo(195,"原名称升序（数字顺序）","原名称降序（数字顺序）","按编号","手动顺序");
-            layout.Controls.Add(UI.Row(UI.Label("操作",44),operation,UI.Label("范围",44),scope,UI.Label("方式",44),mode,sorting),0,0);
-            var prefix=UI.Text(200);var suffix=UI.Text(200);var start=UI.Number(1);start.Name="RenameStart";var digits=UI.Number(0,0,10,85);var count=UI.Number(10,1,999,85);operation.Name="ManagementOperation";
-            layout.Controls.Add(UI.Row(UI.Label("前缀",44),prefix,UI.Label("后缀",44),suffix,UI.Label("起始编号",78),start,UI.Label("编号位数",78),digits),0,1);
-            var name=UI.Text(230);var find=UI.Text(200);var replacement=UI.Text(200);
-            layout.Controls.Add(UI.Row(UI.Label("新名称",70),name,UI.Label("查找",44),find,UI.Label("替换为",70),replacement),0,2);
-            var source=UI.Combo(360);source.Items.AddRange(Timelines.OrderBy(t=>t.Name,new NaturalComparer()).ToArray());source.SelectedItem=initial[0];var target=UI.Combo(330);target.Items.Add(new MediaFolder{Id="",Path="源时间线所在文件夹"});target.Items.AddRange(Folders.ToArray());target.SelectedIndex=0;
-            var copyRow=UI.Row(UI.Label("源时间线",78),source,UI.Label("复制数量",78),count,UI.Label("存放位置",78),target);layout.Controls.Add(copyRow,0,3);
-            var insert=UI.Combo(330);insert.Items.AddRange(Timelines.OrderBy(t=>t.Name,new NaturalComparer()).ToArray());if(insert.Items.Count>0)insert.SelectedIndex=0;
-            var add=UI.Button("插入到选中行后",null,170);var up=UI.Button("上移",null,80);var down=UI.Button("下移",null,80);var remove=UI.Button("移出列表",null,110);var manualRow=UI.Row(insert,add,up,down,remove);layout.Controls.Add(manualRow,0,4);
+            var initial=Chosen();string projectId=CurrentId;var dialog=UI.Dialog(this,"小鹿的妙妙工具箱 · 时间线管理",1180,760);dialog.MinimumSize=new Size(900,620);
+            var layout=UI.Stack(dialog,48,48,48,48,48,0,52,50);
+            var operation=UI.Combo(148,"批量改名","批量复制");var scope=UI.Combo(162,"已勾选时间线","当前显示列表","全部时间线");var mode=UI.Combo(172,"直接改名","前缀 / 后缀","查找替换","顺序连续编号");mode.SelectedIndex=3;var sorting=UI.Combo(224,"原名称升序（数字顺序）","原名称降序（数字顺序）","按编号","手动顺序");
+            layout.Controls.Add(UI.WrapRow(48,UI.Label("操作",44),operation,UI.Label("范围",44),scope,UI.Label("方式",44),mode,sorting),0,0);
+            var prefix=UI.Text(180);var suffix=UI.Text(180);var start=UI.Number(1);start.Name="RenameStart";var digits=UI.Number(0,0,10,85);var count=UI.Number(10,1,999,85);operation.Name="ManagementOperation";
+            layout.Controls.Add(UI.WrapRow(48,UI.Label("前缀",44),prefix,UI.Label("后缀",44),suffix,UI.Label("起始编号",78),start,UI.Label("编号位数",78),digits),0,1);
+            var name=UI.Text(200);var find=UI.Text(180);var replacement=UI.Text(180);
+            layout.Controls.Add(UI.FlexRow(new Control[]{UI.Label("新名称",70),name,UI.Label("查找",44),find,UI.Label("替换为",70),replacement},0,36,0,32,0,32),0,2);
+            var source=UI.Combo(260);source.Items.AddRange(Timelines.OrderBy(t=>t.Name,new NaturalComparer()).ToArray());source.SelectedItem=initial[0];var target=UI.Combo(240);target.Items.Add(new MediaFolder{Id="",Path="源时间线所在文件夹"});target.Items.AddRange(Folders.ToArray());target.SelectedIndex=0;
+            var copyRow=UI.FlexRow(new Control[]{UI.Label("源时间线",78),source,UI.Label("复制数量",78),count,UI.Label("存放位置",78),target},0,52,0,0,0,48);layout.Controls.Add(copyRow,0,3);
+            var insert=UI.Combo(300);insert.Items.AddRange(Timelines.OrderBy(t=>t.Name,new NaturalComparer()).ToArray());if(insert.Items.Count>0)insert.SelectedIndex=0;
+            var add=UI.Button("插入到选中行后",null,170);var up=UI.Button("上移",null,80);var down=UI.Button("下移",null,80);var remove=UI.Button("移出列表",null,110);var manualRow=UI.WrapRow(48,insert,add,up,down,remove);layout.Controls.Add(manualRow,0,4);
             var grid=UI.Grid();grid.Name="RenamePreview";UI.Column(grid,"index","编号",45);UI.Column(grid,"folder","所在文件夹",180);UI.Column(grid,"old","原名称",120);UI.Column(grid,"new","新名称",120);layout.Controls.Add(grid,0,5);
             var message=new Label{Dock=DockStyle.Fill,Text="",Padding=new Padding(0,8,0,0)};layout.Controls.Add(message,0,6);
             var apply=UI.Button("应用改名",null,200,true);var split=UI.Button("按拆集表处理",null,170);var close=UI.Button("关闭",(s,e)=>dialog.Close(),120);var bar=new SoftProgressBar{Width=190,Height=28,Visible=false,Margin=new Padding(8,6,8,0)};layout.Controls.Add(UI.Row(apply,split,bar,close),0,7);BindOperation(dialog,message,bar);
@@ -130,7 +130,7 @@ namespace Xiaolu.Desktop {
                     cancelFile=Path.Combine(Path.GetTempPath(),"xiaolu-render-"+Guid.NewGuid().ToString("N")+".stop");close.Enabled=true;close.Text="停止添加";grid.Enabled=false;choose.Enabled=false;clone.Enabled=false;remove.Enabled=false;refresh.Enabled=false;stems.Enabled=false;
                     var args=Data.Map("ids",selected.Select(t=>t.Id).ToArray(),"configs",configs,"autoStart",autoStart,"cancelFile",cancelFile);
                     var result=submit==null?await RunCommand("render",args,false):await submit(args);
-                    if(result!=null){queuedAny=Data.Number(result,"added")>0;message.Text=Data.Text(result,"message");if(!Data.Bool(result,"stopped")&&Data.Number(result,"failed")==0&&String.IsNullOrEmpty(Data.Text(result,"restoreWarning"))&&(!autoStart||Data.Bool(result,"renderStarted"))){working=false;dialog.Close();}else if(queuedAny){queue.Text="已有任务加入队列";message.Text+="\r\n请到达芬奇渲染队列检查；本窗口已禁止重复添加。";}}
+                    if(result!=null){queuedAny=Data.Number(result,"added")>0;if(queuedAny&&submit==null)NotifyRenderQueued(projectId,configs);message.Text=Data.Text(result,"message");if(!Data.Bool(result,"stopped")&&Data.Number(result,"failed")==0&&String.IsNullOrEmpty(Data.Text(result,"restoreWarning"))&&(!autoStart||Data.Bool(result,"renderStarted"))){working=false;dialog.Close();}else if(queuedAny){queue.Text="已有任务加入队列";message.Text+="\r\n请到达芬奇渲染队列检查；本窗口已禁止重复添加。";}}
                     else{queuedAny=true;queue.Text="请先核对队列";message.Text+="\r\n添加结果未确认，请核对达芬奇队列后再重新打开，避免重复添加。";}
                 }catch(Exception error){message.Text=error.Message;}finally{working=false;if(cancelFile!=null){try{File.Delete(cancelFile);}catch{}cancelFile=null;}if(!dialog.IsDisposed){queue.Enabled=!queuedAny;close.Enabled=true;close.Text="关闭";grid.Enabled=!queuedAny;choose.Enabled=!queuedAny;clone.Enabled=!queuedAny;remove.Enabled=!queuedAny;refresh.Enabled=!queuedAny;stems.Enabled=!queuedAny;}}
             };
@@ -141,7 +141,7 @@ namespace Xiaolu.Desktop {
             layout.Controls.Add(UI.Label("已勾选 "+selected.Count+" 条时间线",800),0,0);
             var checks=new List<CheckBox>();var paths=new List<TextBox>();var saved=Preferences.Project(projectId);
             string[] keys={"drt","srt","media"},titles={"时间线 DRT","字幕 SRT","素材文件"};
-            for(int i=0;i<3;i++){var check=new SoftCheckBox{Text=titles[i],Checked=true,Width=130,Height=36};var path=UI.Text(620);path.Text=Data.Text(saved,keys[i]+"Dir");checks.Add(check);paths.Add(path);TextBox field=path;string title=titles[i];layout.Controls.Add(UI.Row(check,path,UI.Button("选择目录",(s,e)=>Pick(field,"选择"+title+"输出目录"),120)),0,i+1);}
+            for(int i=0;i<3;i++){var check=new SoftCheckBox{Text=titles[i],Checked=true,Width=130,Height=36};var path=UI.Text(300);path.Text=Data.Text(saved,keys[i]+"Dir");checks.Add(check);paths.Add(path);TextBox field=path;string title=titles[i];layout.Controls.Add(UI.FlexRow(new Control[]{check,path,UI.Button("选择目录",(s,e)=>Pick(field,"选择"+title+"输出目录"),120)},0,100,0),0,i+1);}
             var track=UI.Number(1,1,Math.Max(1,Timelines.Max(t=>t.Tracks)),90);var blank=UI.Combo(220,"去除空字幕占位","保留空字幕占位");layout.Controls.Add(UI.Row(UI.Label("字幕轨道",90),track,UI.Label("空字幕处理",110),blank),0,4);
             var message=new Label{Dock=DockStyle.Fill,Padding=new Padding(0,12,0,0)};layout.Controls.Add(message,0,5);var apply=UI.Button("导出勾选内容",null,240,true);var close=UI.Button("关闭",(s,e)=>dialog.Close());var bar=new SoftProgressBar{Width=250,Visible=false,Margin=new Padding(8,5,8,0)};layout.Controls.Add(UI.Row(apply,bar,close),0,6);BindOperation(dialog,message,bar);
             bool working=false;apply.Click+=async(s,e)=>{if(working)return;try{CheckContext(projectId);working=true;apply.Enabled=false;close.Enabled=false;

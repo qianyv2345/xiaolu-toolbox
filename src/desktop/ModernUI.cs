@@ -76,6 +76,12 @@ namespace Xiaolu.Desktop {
         void UpdateHover(bool enter) {
             if (!HoverEffect) return;
             targetHover = enter ? 1f : 0f;
+            if (!NavigationEffects.Enabled) {
+                hoverRatio = targetHover;
+                if (animTimer != null) animTimer.Stop();
+                Invalidate();
+                return;
+            }
             if (animTimer == null) {
                 animTimer = new Timer { Interval = 16 };
                 animTimer.Tick += (s, e) => {
@@ -118,10 +124,26 @@ namespace Xiaolu.Desktop {
         BadgeTone tone = BadgeTone.Neutral;
         internal BadgeTone Tone { get { return tone; } set { tone = value; Invalidate(); } }
         internal bool Pulse = false;
+        internal bool AutoFit = true;
         public StatusBadge() {
             SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer, true);
-            Height = 28; Width = 110; Font = new Font("Microsoft YaHei UI", 9);
+            Height = 28; Width = 96; Font = new Font("Microsoft YaHei UI", 9);
         }
+        internal void FitWidth() {
+            if (!AutoFit) return;
+            float scale = DeviceDpi / 96f;
+            int dotSize = Math.Max(6, (int)Math.Round(6 * scale));
+            int dotX = Math.Max(8, (int)Math.Round(10 * scale));
+            int gap = Math.Max(5, (int)Math.Round(6 * scale));
+            int rightPad = Math.Max(8, (int)Math.Round(11 * scale));
+            int textW = String.IsNullOrEmpty(Text) ? 0 : TextRenderer.MeasureText(Text, Font, Size.Empty, TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix).Width;
+            int target = Math.Max((int)Math.Round(60 * scale), dotX + dotSize + gap + textW + rightPad);
+            if (Width != target) Width = target;
+        }
+        protected override void OnTextChanged(EventArgs e) { base.OnTextChanged(e); FitWidth(); Invalidate(); }
+        protected override void OnFontChanged(EventArgs e) { base.OnFontChanged(e); FitWidth(); Invalidate(); }
+        protected override void OnHandleCreated(EventArgs e) { base.OnHandleCreated(e); FitWidth(); }
+        protected override void ScaleControl(SizeF factor, BoundsSpecified specified) { base.ScaleControl(factor, specified); FitWidth(); }
         protected override void OnPaint(PaintEventArgs e) {
             var p = Palette ?? Xiaolu.Desktop.Palette.Find("浅樱粉");
             e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
@@ -144,11 +166,18 @@ namespace Xiaolu.Desktop {
                 dotColor = p.Muted; textColor = p.Text; bgColor = p.Selection;
             }
             Rectangle rect = new Rectangle(0, 0, Width - 1, Height - 1);
-            using (var path = RoundedTrayMenu.Shape(rect, Height / 2)) {
+            if (rect.Width < 4 || rect.Height < 4) return;
+            float scale = DeviceDpi / 96f;
+            int radius = Math.Max(4, Math.Min((Height - 2) / 2, (int)Math.Round((Height - 1) / 2f)));
+            using (var path = RoundedTrayMenu.Shape(rect, radius)) {
                 using (var brush = new SolidBrush(bgColor)) e.Graphics.FillPath(brush, path);
                 using (var pen = new Pen(p.Line, 1f)) e.Graphics.DrawPath(pen, path);
             }
-            int dotSize = 6, dotX = 10, dotY = (Height - dotSize) / 2;
+            int dotSize = Math.Max(6, (int)Math.Round(6 * scale));
+            int dotX = Math.Max(8, (int)Math.Round(10 * scale));
+            int dotY = (Height - dotSize) / 2;
+            int gap = Math.Max(5, (int)Math.Round(6 * scale));
+            int rightPad = Math.Max(8, (int)Math.Round(11 * scale));
             if (Pulse) {
                 double wave = (DateTime.UtcNow.Ticks / 10000 % 1600) / 1600.0;
                 float alpha = 0.4f + 0.6f * (float)Math.Sin(wave * Math.PI);
@@ -159,7 +188,8 @@ namespace Xiaolu.Desktop {
                 }
             }
             using (var dotBrush = new SolidBrush(dotColor)) e.Graphics.FillEllipse(dotBrush, dotX, dotY, dotSize, dotSize);
-            TextRenderer.DrawText(e.Graphics, Text, Font, new Rectangle(dotX + dotSize + 6, 0, Width - (dotX + dotSize + 10), Height), textColor, TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis);
+            int textX = dotX + dotSize + gap;
+            TextRenderer.DrawText(e.Graphics, Text, Font, new Rectangle(textX, 0, Math.Max(1, Width - textX - rightPad), Height), textColor, TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
         }
     }
 
@@ -206,14 +236,15 @@ namespace Xiaolu.Desktop {
             Color titleColor = ModernUI.ColorLerp(p.Text, p.Accent, hoverRatio * 0.6f);
             if(titleFont==null)titleFont=new Font(Font.FontFamily,12.5f,FontStyle.Bold);
             {
-                TextRenderer.DrawText(e.Graphics, CardTitle ?? "", titleFont, new Rectangle(textX, Padding.Top + 6, textWidth, 28), titleColor, TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis);
+                TextRenderer.DrawText(e.Graphics, CardTitle ?? "", titleFont, new Rectangle(textX, Padding.Top + 6, textWidth, 28), titleColor, TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
             }
 
-            // 3. 绘制副描述（高度给足 62px，多行完整展示不被裁剪截断）
+            // 3. 绘制副描述（按卡片高度自适应，避免 DPI 放大时被裁切）
             if(descriptionFont==null)descriptionFont=new Font(Font.FontFamily,9.5f);
             {
                 var descFont=descriptionFont;
-                TextRenderer.DrawText(e.Graphics, CardDescription ?? "", descFont, new Rectangle(textX, Padding.Top + 36, textWidth, 62), p.Muted, TextFormatFlags.Top | TextFormatFlags.WordBreak);
+                int descHeight = Math.Max(40, Height - (Padding.Top + 36) - Padding.Bottom + 4);
+                TextRenderer.DrawText(e.Graphics, CardDescription ?? "", descFont, new Rectangle(textX, Padding.Top + 36, textWidth, descHeight), p.Muted, TextFormatFlags.Top | TextFormatFlags.WordBreak | TextFormatFlags.NoPrefix);
             }
             if(Focused&&ShowFocusCues)ModernUI.DrawKeyboardFocus(e.Graphics,ClientRectangle,p.Accent,7);
         }

@@ -8,7 +8,7 @@ using System.Runtime.InteropServices;
 
 [assembly:AssemblyTitle("小鹿的妙妙工具箱")]
 [assembly:AssemblyProduct("小鹿的妙妙工具箱")]
-[assembly:AssemblyVersion("6.4.49.0")]
+[assembly:AssemblyVersion("6.5.0.0")]
 namespace Xiaolu.Desktop {
     internal static class Program {
         [DllImport("user32.dll")]static extern bool SetProcessDPIAware();
@@ -20,7 +20,7 @@ namespace Xiaolu.Desktop {
                     File.Delete(Path.Combine(folder,"result.txt"));File.Delete(Path.Combine(folder,"error.txt"));
                     using(var form=new MainForm(null,true)){form.Shown+=(s,e)=>{
                         if(args[0]=="--audio-stems-workbench"){form.PrepareMediaFixture();var dialog=form.CreateAudioStemsDialog();dialog.Show(form);return;}
-                        try{form.RunAudioStemsSmoke(folder);}catch(Exception error){File.WriteAllText(Path.Combine(folder,"error.txt"),error.ToString());}finally{form.TestClose();}
+                        try{form.RunAudioStemsSmoke(folder,args.Length>2&&args[2]=="--skip-screen-capture");}catch(Exception error){File.WriteAllText(Path.Combine(folder,"error.txt"),error.ToString());}finally{form.TestClose();}
                     };Application.Run(form);}return args[0]=="--audio-stems-workbench"||File.Exists(Path.Combine(folder,"result.txt"))?0:1;
                 }
                 if(args.Length>1&&(args[0]=="--input-workbench"||args[0]=="--input-self-test")){
@@ -78,6 +78,15 @@ namespace Xiaolu.Desktop {
                     }
                     return File.Exists(Path.Combine(output,"result.txt"))?0:1;
                 }
+                if(args.Length>1&&args[0]=="--xingjiang-self-test"){
+                    string output=Path.GetFullPath(args[1]);Directory.CreateDirectory(output);Settings.Folder=Path.Combine(output,"settings");Settings.FilePath=Path.Combine(Settings.Folder,"设置.json");
+                    File.Delete(Path.Combine(output,"result.txt"));File.Delete(Path.Combine(output,"error.txt"));
+                    using(var form=new MainForm(null,true)){
+                        form.Shown+=async(s,e)=>{try{await form.RunXingJiangSmoke(output);}catch(Exception error){File.WriteAllText(Path.Combine(output,"error.txt"),error.ToString());}finally{form.TestClose();}};
+                        Application.Run(form);
+                    }
+                    return File.Exists(Path.Combine(output,"result.txt"))?0:1;
+                }
                 if(args.Length>1&&args[0]=="--navigation-smoke-test"){
                     string output=Path.GetFullPath(args[1]);Directory.CreateDirectory(output);Settings.Folder=Path.Combine(output,"settings");Settings.FilePath=Path.Combine(Settings.Folder,"设置.json");
                     File.Delete(Path.Combine(output,"result.txt"));File.Delete(Path.Combine(output,"error.txt"));
@@ -91,7 +100,7 @@ namespace Xiaolu.Desktop {
                     string output=Path.GetFullPath(args[1]);Directory.CreateDirectory(output);Settings.Folder=Path.Combine(output,"settings");Settings.FilePath=Path.Combine(Settings.Folder,"设置.json");
                     File.Delete(Path.Combine(output,"result.txt"));File.Delete(Path.Combine(output,"error.txt"));
                     using(var form=new MainForm(null,true)){
-                        form.Shown+=(s,e)=>{try{form.RunUiSmoke(output);File.WriteAllText(Path.Combine(output,"result.txt"),"PASS: standalone pages, seven themes, checkbox state, numeric sort, rename/copy live preview, management dialogs, project refresh and settings persistence");}catch(Exception error){File.WriteAllText(Path.Combine(output,"error.txt"),error.ToString());}finally{form.TestClose();}};
+                        form.Shown+=(s,e)=>{try{form.RunUiSmoke(output,args.Length>2&&args[2]=="--skip-screen-capture");File.WriteAllText(Path.Combine(output,"result.txt"),"PASS: standalone pages, seven themes, checkbox state, numeric sort, rename/copy live preview, management dialogs, project refresh and settings persistence");}catch(Exception error){File.WriteAllText(Path.Combine(output,"error.txt"),error.ToString());}finally{form.TestClose();}};
                         Application.Run(form);
                     }
                     return File.Exists(Path.Combine(output,"result.txt"))?0:1;

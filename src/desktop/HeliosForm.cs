@@ -12,22 +12,22 @@ namespace Xiaolu.Desktop {
             var layout=UI.Stack(Page("Helios"),56,50,48,48,0,52);
             layout.Controls.Add(new Label{Text="Helios · 下载与顺场表",Dock=DockStyle.Fill,Font=new Font(Font.FontFamily,18,FontStyle.Bold)},0,0);
             heliosDownloads=new HeliosDownloads(Settings.Folder);
-            heliosRoot=UI.Text(560);heliosRoot.ReadOnly=true;heliosRoot.Text=heliosDownloads.Root;
-            layout.Controls.Add(UI.Row(UI.Label("保存目录",90),heliosRoot,UI.Button("选择目录",(s,e)=>{
+            heliosRoot=UI.Text(300);heliosRoot.ReadOnly=true;heliosRoot.Text=heliosDownloads.Root;
+            layout.Controls.Add(UI.FlexRow(new Control[]{UI.Label("保存目录",90),heliosRoot,UI.Button("选择目录",(s,e)=>{
                 string path=FolderPicker.Choose(this,"选择 Helios 视频保存目录",heliosRoot.Text);if(path==null)return;
                 try{heliosDownloads.Configure(path,heliosDownloads.Enabled);heliosRoot.Text=path;RefreshHelios();}catch(Exception error){SetStatus(error.Message);}
-            },120)),0,1);
-            layout.Controls.Add(UI.Row(UI.Button("启用接收",(s,e)=>ConfigureHelios(true),120,true),UI.Button("暂停接收",(s,e)=>ConfigureHelios(false),120),
+            },120)},0,100,0),0,1);
+            layout.Controls.Add(UI.WrapRow(48,UI.Button("启用接收",(s,e)=>ConfigureHelios(true),120,true),UI.Button("暂停接收",(s,e)=>ConfigureHelios(false),120),
                 UI.Button("解除项目绑定",(s,e)=>{try{heliosDownloads.Unbind();RefreshHelios();}catch(Exception error){SetStatus(error.Message);}},140),
                 UI.Button("刷新状态",(s,e)=>RefreshHelios(),110)),0,2);
-            layout.Controls.Add(UI.Row(UI.Button("设置达芬奇同步",(s,e)=>{
+            layout.Controls.Add(UI.WrapRow(48,UI.Button("设置达芬奇同步",(s,e)=>{
                 if(!Directory.Exists(heliosDownloads.Root)||heliosDownloads.Project==""){SetStatus("先选择下载目录，并在扩展中绑定 Helios 项目。");return;}
                 string projectFolder=heliosDownloads.Root;
                 SetSyncSources(syncSources.Concat(new[]{projectFolder}).Distinct(StringComparer.OrdinalIgnoreCase).ToArray());
                 Navigate("达芬奇");SelectResolveView("文件夹同步");SetStatus("已添加当前 Helios 项目目录；选择媒体池父文件夹并开始自动同步，后续成片会自动导入。");
             },170),UI.Button("打开下载目录",(s,e)=>{if(Directory.Exists(heliosRoot.Text))OpenFolder(heliosRoot.Text);},150),UI.Button("顺场表管理",(s,e)=>ShowHeliosReferences(),140),UI.Button("清理已跳过",(s,e)=>ClearHeliosRecords(true),120),UI.Button("清理历史记录",(s,e)=>ClearHeliosRecords(false),130)),0,3);
             heliosGrid=UI.Grid();UI.Column(heliosGrid,"episode","集数",55);UI.Column(heliosGrid,"clip","分镜 ID",90);UI.Column(heliosGrid,"name","视频文件名",270);UI.Column(heliosGrid,"status","下载状态",100);UI.Column(heliosGrid,"error","说明",300);layout.Controls.Add(heliosGrid,0,4);
-            heliosState=new Label{Dock=DockStyle.Fill,Padding=new Padding(0,10,0,0)};layout.Controls.Add(heliosState,0,5);
+            heliosState=new Label{Dock=DockStyle.Fill,Padding=new Padding(0,10,0,0),UseMnemonic=false,AutoEllipsis=true};layout.Controls.Add(heliosState,0,5);
             heliosDownloads.Changed+=()=>Dispatch(RefreshHelios);
             heliosDownloads.PairRequested+=pair=>Dispatch(()=>ConfirmHeliosPair(pair));
             if(!testMode)heliosDownloads.Start();RefreshHelios();
