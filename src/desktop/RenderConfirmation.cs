@@ -6,7 +6,7 @@ using System.Windows.Forms;
 
 namespace Xiaolu.Desktop {
     internal sealed partial class MainForm {
-        internal Form CreateRenderConfirmation(Form owner,string projectName,string[] timelines,object[] configs,bool autoStart,Action<int,string> directoryChanged=null,Func<Form,string,string,string> directoryPicker=null){
+        internal Form CreateRenderConfirmation(Form owner,string projectName,string[] timelines,object[] configs,bool autoStart,Action<int,string> directoryChanged=null,Func<Form,string,string,string> directoryPicker=null,Func<Form,string[],bool> deliveryConfirm=null){
             var dialog=UI.Dialog(owner,"确认添加渲染任务",1000,660);
             dialog.KeyPreview=true;dialog.KeyDown+=(s,e)=>{if(e.KeyCode==Keys.Escape){e.Handled=true;dialog.DialogResult=DialogResult.Cancel;dialog.Close();}};
             var layout=UI.Stack(dialog,36,70,0,48,42,50);
@@ -21,7 +21,8 @@ namespace Xiaolu.Desktop {
                 if(e.RowIndex<0||e.ColumnIndex!=1)return;
                 try{
                     string old=Data.Text(configs[e.RowIndex],"target"),title="为【"+Data.Text(configs[e.RowIndex],"preset")+"】重新选择渲染目录";
-                    string path=directoryPicker==null?FolderPicker.Choose(dialog,title,old):directoryPicker(dialog,title,old);
+                    string startDir=directoryPicker==null?ExportDirectoryMatcher.ExistingPickerStart(old,Preferences.LastDirectory):old;
+                    string path=directoryPicker==null?FolderPicker.Choose(dialog,title,startDir):directoryPicker(dialog,title,old);
                     if(path==null)return;path=Path.GetFullPath(path);
                     if(!Directory.Exists(path))throw new InvalidOperationException("渲染目录不存在："+path);
                     if(directoryChanged!=null)directoryChanged(e.RowIndex,path);
@@ -29,7 +30,14 @@ namespace Xiaolu.Desktop {
                     hint.Text="目录已更新并记住；请核对后确认添加。双击其他目录可继续修改。";
                 }catch(Exception error){hint.Text=error.Message;}
             };
-            var confirm=UI.Button("确认添加",(s,e)=>{dialog.DialogResult=DialogResult.OK;dialog.Close();},180,true);confirm.Name="RenderConfirm";
+            var confirm=UI.Button("确认添加",(s,e)=>{
+                string[] deliveryTargets=DeliveryGuard.CollectDeliveryPaths(configs.Select(c=>Data.Text(c,"target")));
+                if(deliveryTargets.Length>0){
+                    bool accepted=deliveryConfirm==null?ConfirmDeliveryIfNeeded(dialog,deliveryTargets,"好哒，确认添加"):deliveryConfirm(dialog,deliveryTargets);
+                    if(!accepted)return;
+                }
+                dialog.DialogResult=DialogResult.OK;dialog.Close();
+            },180,true);confirm.Name="RenderConfirm";
             var cancel=UI.Button("返回修改",(s,e)=>{dialog.DialogResult=DialogResult.Cancel;dialog.Close();},130);cancel.Name="RenderCancel";
             dialog.AcceptButton=confirm;dialog.CancelButton=cancel;
             dialog.Shown+=(s,e)=>{names.Editor.SelectionLength=0;start.Focus();};

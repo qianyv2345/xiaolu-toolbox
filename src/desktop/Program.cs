@@ -8,7 +8,7 @@ using System.Runtime.InteropServices;
 
 [assembly:AssemblyTitle("小鹿的妙妙工具箱")]
 [assembly:AssemblyProduct("小鹿的妙妙工具箱")]
-[assembly:AssemblyVersion("6.5.0.0")]
+[assembly:AssemblyVersion("6.6.1.0")]
 namespace Xiaolu.Desktop {
     internal static class Program {
         [DllImport("user32.dll")]static extern bool SetProcessDPIAware();
@@ -26,7 +26,7 @@ namespace Xiaolu.Desktop {
                 if(args.Length>1&&(args[0]=="--input-workbench"||args[0]=="--input-self-test")){
                     string folder=Path.GetFullPath(args[1]);Directory.CreateDirectory(folder);Settings.Folder=Path.Combine(folder,"settings");Settings.FilePath=Path.Combine(Settings.Folder,"设置.json");
                     if(args[0]=="--input-self-test"){File.Delete(Path.Combine(folder,"result.txt"));File.Delete(Path.Combine(folder,"error.txt"));}
-                    using(var form=new MainForm(null,true)){form.Shown+=(s,e)=>{if(args[0]=="--input-workbench"){form.PrepareInputWorkbench();return;}try{form.CheckThemedInputs(folder);File.WriteAllText(Path.Combine(folder,"result.txt"),"PASS: seven themes, multiline scroll, caret, selection, read-only, resize and short content");}catch(Exception error){File.WriteAllText(Path.Combine(folder,"error.txt"),error.ToString());}finally{form.TestClose();}};Application.Run(form);}return args[0]=="--input-workbench"||File.Exists(Path.Combine(folder,"result.txt"))?0:1;
+                    using(var form=new MainForm(null,true)){form.Shown+=(s,e)=>{if(args[0]=="--input-workbench"){form.PrepareInputWorkbench();return;}try{form.CheckThemedInputs(folder);File.WriteAllText(Path.Combine(folder,"result.txt"),"PASS: five themes, multiline scroll, caret, selection, read-only, resize and short content");}catch(Exception error){File.WriteAllText(Path.Combine(folder,"error.txt"),error.ToString());}finally{form.TestClose();}};Application.Run(form);}return args[0]=="--input-workbench"||File.Exists(Path.Combine(folder,"result.txt"))?0:1;
                 }
                 if(args.Length==2&&args[0]=="--export-result"){
                     string path=Path.GetFullPath(args[1]);if(new FileInfo(path).Length>1048576)throw new IOException("导出结果文件过大。");
@@ -100,7 +100,7 @@ namespace Xiaolu.Desktop {
                     string output=Path.GetFullPath(args[1]);Directory.CreateDirectory(output);Settings.Folder=Path.Combine(output,"settings");Settings.FilePath=Path.Combine(Settings.Folder,"设置.json");
                     File.Delete(Path.Combine(output,"result.txt"));File.Delete(Path.Combine(output,"error.txt"));
                     using(var form=new MainForm(null,true)){
-                        form.Shown+=(s,e)=>{try{form.RunUiSmoke(output,args.Length>2&&args[2]=="--skip-screen-capture");File.WriteAllText(Path.Combine(output,"result.txt"),"PASS: standalone pages, seven themes, checkbox state, numeric sort, rename/copy live preview, management dialogs, project refresh and settings persistence");}catch(Exception error){File.WriteAllText(Path.Combine(output,"error.txt"),error.ToString());}finally{form.TestClose();}};
+                        form.Shown+=(s,e)=>{try{form.RunUiSmoke(output,args.Length>2&&args[2]=="--skip-screen-capture");File.WriteAllText(Path.Combine(output,"result.txt"),"PASS: standalone pages, five themes, checkbox state, numeric sort, rename/copy live preview, management dialogs, project refresh and settings persistence");}catch(Exception error){File.WriteAllText(Path.Combine(output,"error.txt"),error.ToString());}finally{form.TestClose();}};
                         Application.Run(form);
                     }
                     return File.Exists(Path.Combine(output,"result.txt"))?0:1;

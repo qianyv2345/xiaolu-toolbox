@@ -71,7 +71,7 @@ internal static class InstanceHandoffSpec {
                 }
                 dialog.Close();
             }
-            Console.WriteLine("PASS "+checks+" instance policy, UI task gates and seven-theme wait dialog checks");return 0;
+            Console.WriteLine("PASS "+checks+" instance policy, UI task gates and five-theme wait dialog checks");return 0;
         }catch(Exception error){Console.Error.WriteLine(error);return 1;}
     }
 }

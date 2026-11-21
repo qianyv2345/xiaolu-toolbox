@@ -61,7 +61,7 @@ namespace Xiaolu.Desktop {
                     dialog.Close();
                 }
             }
-            File.WriteAllText(Path.Combine(folder,"result.txt"),"PASS: seven themes, fixed grouping, shared controls, invalid path, default/minimum layout; simulated fixture, no Resolve calls");
+            File.WriteAllText(Path.Combine(folder,"result.txt"),"PASS: five themes, fixed grouping, shared controls, invalid path, default/minimum layout; simulated fixture, no Resolve calls");
         }
         void CheckAudioStemsRetry(string folder){
             int submits=0;bool returned=false;string retryFile=null;

@@ -62,7 +62,7 @@ namespace Xiaolu.Desktop {
                 using(var dialog=ExportResultForm.Create(Data.Map("schema",2,"total",10,"complete",0,"review",10,"failed",0,"summary","文件处理无失败；10 条时间线有无独立源文件或未展开内容，依赖待核对","reportPath",@"D:\导出结果\导出报告_依赖核对.txt"),palette)){dialog.Size=dialog.MinimumSize;dialog.Show(this);Check(dialog.Controls[0].Controls.OfType<System.Windows.Forms.Label>().Any(label=>label.Text=="文件处理无失败，部分依赖待核对"),"review-only export is not reported as failure");CaptureWindow(dialog,Path.Combine(folder,"export-review-"+palette.Name+".png"));dialog.Close();}
             }
             Size=MinimumSize;SetStatus("正在复制时间线 5 / 9：57\n素材路径：D:\\长目录\\超清素材\\视频.mov\n详细结果：D:\\导出结果\\导出报告.txt");Application.DoEvents();Check(statusLabel.Height>=Font.Height*3,"footer reserves three complete lines at minimum window size");CaptureWindow(this,Path.Combine(folder,"main-footer.png"));
-            File.WriteAllText(Path.Combine(folder,"result.txt"),"PASS: matching, ambiguity, unique audio folders, seven-theme notification/target/overlay drawing; simulated data, no Resolve calls");
+            File.WriteAllText(Path.Combine(folder,"result.txt"),"PASS: matching, ambiguity, unique audio folders, five-theme notification/target/overlay drawing; simulated data, no Resolve calls");
         }
     }
 }

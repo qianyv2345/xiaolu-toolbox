@@ -12,12 +12,19 @@ using Xiaolu.Jianying;
 namespace Xiaolu.Desktop {
     internal sealed class ResolveFreezeWorkflow {
         readonly ResolveShortcuts keys;readonly Func<string,Task<object>> step;readonly Action<string> report;readonly CancellationToken token;
-        readonly string folder,durationTimecode;readonly bool activate;readonly Action markPending;DesktopWindow window;ResolveWorkspaceWindows workspace;int resumeGeneration;
+        readonly string folder,durationTimecode,mode;readonly bool activate,templateHasAudio;readonly Action markPending;DesktopWindow window;ResolveWorkspaceWindows workspace;int resumeGeneration;
+        bool hasAnyPaste;
         internal bool NeedsReview {get;private set;}
+        internal bool FreezeCompleted {get;private set;}
+        internal bool TemplateCompleted {get;private set;}
+        internal string WrittenSummary {get;private set;}
         [DllImport("user32.dll")]static extern uint GetClipboardSequenceNumber();
         [DllImport("user32.dll")]static extern IntPtr GetClipboardOwner();
         [DllImport("user32.dll")]static extern short GetAsyncKeyState(int key);
-        internal ResolveFreezeWorkflow(ResolveShortcuts bindings,Func<string,Task<object>> backend,Action<string> progress,string directory,CancellationToken cancellation,string targetDuration="00:00:02:00",bool activateWindow=true,Action beforePaste=null){keys=bindings;step=backend;report=progress;folder=directory;token=cancellation;durationTimecode=targetDuration;activate=activateWindow;markPending=beforePaste;}
+        internal ResolveFreezeWorkflow(ResolveShortcuts bindings,Func<string,Task<object>> backend,Action<string> progress,string directory,CancellationToken cancellation,string targetDuration="00:00:02:00",bool activateWindow=true,Action beforePaste=null,string workflowMode="plain",bool hasAudio=false){
+            keys=bindings;step=backend;report=progress;folder=directory;token=cancellation;durationTimecode=targetDuration;activate=activateWindow;markPending=beforePaste;
+            mode=String.IsNullOrEmpty(workflowMode)?"plain":workflowMode;templateHasAudio=hasAudio;WrittenSummary="尚未修改时间线";
+        }
         internal static async Task WaitModifiersReleased(CancellationToken token){DateTime until=DateTime.UtcNow.AddSeconds(4);while(new[]{16,17,18}.Any(key=>(GetAsyncKeyState(key)&0x8000)!=0)){if(DateTime.UtcNow>=until)throw new InvalidOperationException("请松开快捷键的Ctrl、Alt或Shift后重试。");await Task.Delay(50,token);}}
         void CheckCancellation(){token.ThrowIfCancellationRequested();NativeDesktop.CheckEscape();keys.CheckUnchanged();}
         internal static async Task WaitWorkspace(ResolveWorkspaceWindows target,ResolveShortcuts bindings,Action<string> progress,CancellationToken cancellation){await ResolveBusyWait.Ready(()=>target.InputState(IntPtr.Zero),()=>{NativeDesktop.CheckEscape();bindings.CheckUnchanged();},progress,cancellation);}
@@ -36,12 +43,14 @@ namespace Xiaolu.Desktop {
                 if(attempt>=8)throw new TimeoutException("达芬奇输入连续受到打断，尚未发送当前按键。");
                 await Ready();
                 try{
-                    if(paste){if(markPending!=null)markPending();NeedsReview=true;}
-                    Send(window.Handle,ResolveShortcuts.ToKeys(keys.Need(action)));break;
+                    if(paste&&!hasAnyPaste){if(markPending!=null)markPending();NeedsReview=true;WrittenSummary="片尾可能已生成副本";}
+                    Send(window.Handle,ResolveShortcuts.ToKeys(keys.Need(action)));
+                    if(paste)hasAnyPaste=true;
+                    break;
                 }catch(ForegroundChangedException error){
                     // NativeDesktop.Key checks foreground BEFORE SendInput.
-                    // Only this exception proves the key has not been sent.
-                    if(paste)NeedsReview=false;
+                    // Only clear NeedsReview if nothing has been pasted yet.
+                    if(paste&&!hasAnyPaste){NeedsReview=false;WrittenSummary="尚未修改时间线";}
                     if(error.ProcessId!=0&&error.ProcessId!=workspace.ProcessId)throw;
                 }
                 await Ready();await ResumeCheck();
@@ -55,7 +64,20 @@ namespace Xiaolu.Desktop {
         internal static string PendingMessage(string action){
             if(action=="paste_ready")return "粘贴后未检测到新增视频，请核对片尾及粘贴快捷键；不会再次粘贴。";
             if(action=="freeze_ready")return "片尾副本尚未检测到冻结状态，请核对冻结帧快捷键及副本选择；不会重复发送冻结键，以免取消冻结。";
+            if(action=="move_track_ready")return "定格片段跨轨移动尚未确认到位，请核对目标视频轨；不会重复移动。";
+            if(action=="template_video_ready")return "片尾模板视频层粘贴未确认到位，请核对时间线；不会重复粘贴。";
+            if(action=="template_audio_ready")return "片尾模板音效粘贴未确认到位，请核对目标音轨；不会重复粘贴。";
             return "片尾副本尚未达到目标时长，请核对时长窗口是否已提交；不会再次提交。";
+        }
+        internal static string FormatFailure(string rawMessage,bool needsReview,bool freezeCompleted,bool templateCompleted,string writtenSummary,bool cancelled){
+            string clean=(rawMessage??"").Replace("剪映","达芬奇");
+            if(freezeCompleted&&!templateCompleted){
+                return "定格成功、模板未完成："+clean+"\r\n已写入内容："+(String.IsNullOrEmpty(writtenSummary)?"定格画面":writtenSummary)+"。请核对片尾后解除暂停，不要直接重复触发。";
+            }
+            if(cancelled&&needsReview){
+                return clean+"\r\n已停止操作；已写入内容："+(String.IsNullOrEmpty(writtenSummary)?"片尾可能已生成副本":writtenSummary)+"。请人工核对时间线后解除暂停。";
+            }
+            return clean+"\r\n"+(needsReview?"请检查片尾已经生成的副本；本次不会自动重试。":"尚未粘贴，本次未新增片段，可重新触发。");
         }
         async Task WaitStep(string action){var active=Stopwatch.StartNew();long paused=0;do{long before=active.ElapsedMilliseconds;await Ready();paused+=active.ElapsedMilliseconds-before;if(Data.Bool(await step(action),"ready"))return;await Task.Delay(180,token);}while(active.ElapsedMilliseconds-paused<12000);throw new TimeoutException(PendingMessage(action));}
         static DataObject ClipboardSnapshot(){var source=Clipboard.GetDataObject();if(source==null)return null;var result=new DataObject();foreach(string format in source.GetFormats(false)){object value=source.GetData(format,false);var stream=value as MemoryStream;if(stream!=null)value=new MemoryStream(stream.ToArray());result.SetData(format,false,value);}return result;}
@@ -68,9 +90,11 @@ namespace Xiaolu.Desktop {
         internal async Task Run(LocalOcr prepared=null,Task<Exception> preparation=null){
             if(!LocalOcr.Available(LocalOcr.FindRuntime()))throw new InvalidOperationException("当前包缺少本地识别运行库，请使用完整包。");
             foreach(string action in ResolveShortcuts.Actions)keys.Need(action);
+            if(mode=="full")keys.Need("editSelectAll");
             workspace=ResolveWorkspaceWindows.Read(activate,true);window=workspace.Initial;
             DataObject previous=null;uint owned=0;
             var ocr=prepared??new LocalOcr(LocalOcr.FindRuntime(),folder);
+            Exception caught=null;
             try{
                 // Load OCR while the read checks and internal copy run. Await
                 // readiness before the first paste, so startup failure edits nothing.
@@ -85,13 +109,62 @@ namespace Xiaolu.Desktop {
                 await Step("before_paste");report("正在将完整副本放到片尾并核对内容");await Key("editPaste");await WaitStep("paste_ready");
                 object copy=await Step("after_paste");await Select();await Step("before_freeze");
                 if(!Data.Bool(copy,"frozen")){report("正在冻结副本中的指定帧");await Key("clipFreezeFrame");}
-                await WaitStep("freeze_ready");report("已核对冻结帧，正在设置项目要求的时长："+durationTimecode);
+                await WaitStep("freeze_ready");report("已核对冻结帧，正在设置目标时长："+durationTimecode);
                 // after_freeze has just verified the baseline. Check again
                 // before submitting the duration dialog, after OCR/input.
                 await Key("clipChangeClipDuration",true);await SetDuration(ocr);await WaitStep("duration_ready");
-                object result=await Step("finish");if(!Data.Bool(result,"verified"))throw new InvalidOperationException("未收到最终定格核对结果。");NeedsReview=false;report(Data.Text(result,"message"));
-            }catch(Exception error){try{File.AppendAllText(Path.Combine(folder,"freeze-error.log"),DateTime.Now.ToString("O")+" "+error+Environment.NewLine);}catch{}throw new InvalidOperationException(error.Message.Replace("剪映","达芬奇")+"\r\n"+(NeedsReview?"请检查片尾已经生成的副本；本次不会自动重试。":"尚未粘贴，本次未新增片段，可重新触发。"),error);}
-            finally{ocr.Dispose();try{if(owned!=0&&GetClipboardSequenceNumber()==owned){if(previous==null)Clipboard.Clear();else Clipboard.SetDataObject(previous,true,5,50);}}catch{report("剪贴板恢复未完成；请核对片尾处理结果。");}}
+                object verify=await Step("verify_freeze");
+                if(Data.Bool(verify,"needsMove")){
+                    int delta=Data.Number(verify,"delta");
+                    string moveAction=delta<0?"editMoveClipsDown":"editMoveClipsUp";
+                    keys.Need(moveAction);
+                    report("正在将定格片段落位到目标轨 V"+Data.Text(verify,"targetTrack"));
+                    await Step("before_move_track");
+                    await Select();
+                    for(int i=0;i<Math.Abs(delta);i++)await Key(moveAction);
+                    await WaitStep("move_track_ready");
+                    await Step("after_move_track");
+                }
+                FreezeCompleted=true;
+                WrittenSummary="已生成并核对 V"+Data.Text(verify,"targetTrack")+" 定格画面";
+                if(mode=="full"){
+                    report("定格已完成，正在复制片尾模板视频层…");
+                    object vPrep=await Step("template_prepare_video");
+                    await Key("viewActiveWindowSelectionTimeline");await Key("editSelectAll");await Key("editCopy");
+                    await Step("template_before_paste_video");
+                    report("正在插入片尾模板视频层（"+Data.Text(vPrep,"pasteTimecode")+"）");
+                    await Key("viewActiveWindowSelectionTimeline");await Key("editPaste");
+                    await WaitStep("template_video_ready");
+                    await Step("template_after_paste_video");
+                    WrittenSummary="定格画面与片尾模板视频层已写入";
+                    if(templateHasAudio){
+                        report("正在写入片尾音效到目标音轨…");
+                        object aPrep=await Step("template_prepare_audio");
+                        if(!Data.Bool(aPrep,"applied")){
+                            await Key("viewActiveWindowSelectionTimeline");await Key("editSelectAll");await Key("editCopy");
+                            await Step("template_before_paste_audio");
+                            report("正在插入片尾音效到 A"+Data.Text(aPrep,"targetTrack")+"（"+Data.Text(aPrep,"pasteTimecode")+"）");
+                            await Key("viewActiveWindowSelectionTimeline");await Key("editPaste");
+                            await WaitStep("template_audio_ready");
+                        }else{
+                            report("已写入片尾音效到 A"+Data.Text(aPrep,"targetTrack")+"（"+Data.Text(aPrep,"pasteTimecode")+"），正在核对…");
+                        }
+                        await Step("template_after_paste_audio");
+                        WrittenSummary="定格画面、模板视频层及片尾音效已写入";
+                    }
+                }
+                object result=await Step("finish");if(!Data.Bool(result,"verified"))throw new InvalidOperationException("未收到最终定格核对结果。");
+                NeedsReview=false;TemplateCompleted=true;report(Data.Text(result,"message"));
+            }catch(Exception error){caught=error;}
+            if(caught!=null){
+                try{await step("abort_cleanup");}catch{}
+                try{File.AppendAllText(Path.Combine(folder,"freeze-error.log"),DateTime.Now.ToString("O")+" "+caught+Environment.NewLine);}catch{}
+                ocr.Dispose();
+                try{if(owned!=0&&GetClipboardSequenceNumber()==owned){if(previous==null)Clipboard.Clear();else Clipboard.SetDataObject(previous,true,5,50);}}catch{report("剪贴板恢复未完成；请核对片尾处理结果。");}
+                throw new InvalidOperationException(FormatFailure(caught.Message,NeedsReview,FreezeCompleted,TemplateCompleted,WrittenSummary,caught is OperationCanceledException),caught);
+            }
+            ocr.Dispose();
+            try{if(owned!=0&&GetClipboardSequenceNumber()==owned){if(previous==null)Clipboard.Clear();else Clipboard.SetDataObject(previous,true,5,50);}}catch{report("剪贴板恢复未完成；请核对片尾处理结果。");}
         }
         static bool DurationTitle(string title){return title.IndexOf("时长",StringComparison.OrdinalIgnoreCase)>=0||title.IndexOf("Duration",StringComparison.OrdinalIgnoreCase)>=0;}
         internal static OcrWord DurationField(OcrFrame frame){

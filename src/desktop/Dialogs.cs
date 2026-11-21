@@ -100,33 +100,55 @@ namespace Xiaolu.Desktop {
             };
             stateButton.Click+=async(s,e)=>await run("track_state",true);enable.Click+=async(s,e)=>await run("track_set",true);disable.Click+=async(s,e)=>await run("track_set",false);mixed.Click+=async(s,e)=>await run("track_set_mixed",true);add.Click+=async(s,e)=>await run("track_add",true);dialog.FormClosing+=(s,e)=>{if(working)e.Cancel=true;else try{storeRule();}catch(Exception error){e.Cancel=true;message.Text=error.Message;}};StyleDialog(dialog);return dialog;
         }
-        internal Form CreateRenderDialog(Func<object,Task<object>> submit=null){
+        internal Form CreateRenderDialog(Func<object,Task<object>> submit=null,Func<Form,string,string,string> directoryPicker=null){
             var selected=Chosen();string projectId=CurrentId;var dialog=UI.Dialog(this,"小鹿的妙妙工具箱 · 渲染预设与目录",1100,720);var layout=UI.Stack(dialog,48,0,66,50);
             var choose=UI.Button("选择渲染目录",null,160);var clone=UI.Button("复制配置",null,110);var remove=UI.Button("删除配置",null,110);var refresh=UI.Button("刷新预设",null,110);
             var stems=UI.Button("分轨 WAV",(s,e)=>{using(var child=CreateAudioStemsDialog())child.ShowDialog(dialog);},130);stems.Name="AudioStemsOpen";
-            layout.Controls.Add(UI.Row(choose,clone,remove,refresh,stems),0,0);
-            var grid=UI.Grid();grid.Name="RenderConfigGrid";grid.ReadOnly=false;UI.CheckColumn(grid);UI.Column(grid,"preset","渲染预设",130);UI.Column(grid,"directory","渲染目录",300);grid.Columns[1].ReadOnly=true;grid.Columns[0].ReadOnly=false;
+            layout.Controls.Add(UI.WrapRow(48,choose,clone,remove,refresh,stems),0,0);
+            var grid=UI.Grid();grid.Name="RenderConfigGrid";grid.ReadOnly=false;UI.CheckColumn(grid);UI.Column(grid,"preset","渲染预设",130);UI.Column(grid,"directory","渲染目录",300);grid.Columns[1].ReadOnly=true;grid.Columns[2].ReadOnly=true;grid.Columns[0].ReadOnly=false;
             var stored=Data.Items(Data.Get(Preferences.Project(projectId),"renderConfigs"));foreach(var config in stored)if(Presets.Contains(Data.Text(config,"preset")))grid.Rows.Add(Data.Bool(config,"checked"),Data.Text(config,"preset"),Data.Text(config,"target"));
             foreach(string preset in Presets)if(!grid.Rows.Cast<DataGridViewRow>().Any(row=>Convert.ToString(row.Cells[1].Value)==preset))grid.Rows.Add(false,preset,"");layout.Controls.Add(grid,0,1);
-            var message=new Label{Dock=DockStyle.Fill,Text="",Padding=new Padding(0,12,0,0)};layout.Controls.Add(message,0,2);var queue=UI.Button("添加任务",null,270,true);var close=UI.Button("关闭",(s,e)=>dialog.Close(),120);var bar=new SoftProgressBar{Width=260,Visible=false,Margin=new Padding(8,6,8,0)};layout.Controls.Add(UI.Row(queue,bar,close),0,3);BindOperation(dialog,message,bar);
+            var message=new Label{Dock=DockStyle.Fill,Text="双击“渲染目录”可直接设置或修改位置。",Padding=new Padding(0,12,0,0),UseMnemonic=false};layout.Controls.Add(message,0,2);var queue=UI.Button("添加任务",null,270,true);var close=UI.Button("关闭",(s,e)=>dialog.Close(),120);var bar=new SoftProgressBar{Width=260,Visible=false,Margin=new Padding(8,6,8,0)};layout.Controls.Add(UI.Row(queue,bar,close),0,3);BindOperation(dialog,message,bar);
             Func<DataGridViewRow[]> chosenRows=()=>grid.Rows.Cast<DataGridViewRow>().Where(r=>Convert.ToBoolean(r.Cells[0].Value??false)).ToArray();
             bool saving=false;Action save=()=>{if(saving)return;saving=true;try{grid.EndEdit();var saved=Data.Obj(Preferences.Project(projectId));saved["renderConfigs"]=grid.Rows.Cast<DataGridViewRow>().Select(row=>Data.Map("preset",Convert.ToString(row.Cells[1].Value),"target",Convert.ToString(row.Cells[2].Value),"checked",Convert.ToBoolean(row.Cells[0].Value??false))).ToArray();Preferences.Projects[projectId]=saved;Preferences.Save();queue.Text="添加任务（"+(chosenRows().Length*selected.Count)+" 个）";}finally{saving=false;}};
             grid.CurrentCellDirtyStateChanged+=(s,e)=>{if(grid.IsCurrentCellDirty)grid.CommitEdit(DataGridViewDataErrorContexts.Commit);};grid.CellValueChanged+=(s,e)=>save();grid.ColumnHeaderMouseClick+=(s,e)=>{if(e.ColumnIndex==0){bool all=grid.Rows.Cast<DataGridViewRow>().All(r=>Convert.ToBoolean(r.Cells[0].Value??false));foreach(DataGridViewRow row in grid.Rows)row.Cells[0].Value=!all;save();}};
-            choose.Click+=(s,e)=>{try{var rows=grid.SelectedRows.Cast<DataGridViewRow>().OrderBy(r=>r.Index).ToArray();if(rows.Length==0)rows=chosenRows();for(int i=0;i<rows.Length;i++){var row=rows[i];string old=Convert.ToString(row.Cells[2].Value);string path=FolderPicker.Choose(dialog,"为【"+row.Cells[1].Value+"】选择渲染目录（"+(i+1)+" / "+rows.Length+"）",Directory.Exists(old)?old:Preferences.LastDirectory);if(path==null)break;row.Cells[2].Value=path;Preferences.LastDirectory=path;}save();}catch(Exception error){message.Text=error.Message;}};
-            clone.Click+=(s,e)=>{var row=grid.CurrentRow;if(row!=null){grid.Rows.Add(false,row.Cells[1].Value,"");save();}};remove.Click+=(s,e)=>{foreach(var row in grid.SelectedRows.Cast<DataGridViewRow>().ToArray())grid.Rows.Remove(row);save();};refresh.Click+=async(s,e)=>{await RefreshCatalog(true);foreach(string preset in Presets)if(!grid.Rows.Cast<DataGridViewRow>().Any(row=>Convert.ToString(row.Cells[1].Value)==preset))grid.Rows.Add(false,preset,"");save();};
+            Func<string,string,string> pickDirectory=(title,initial)=>directoryPicker==null?FolderPicker.Choose(dialog,title,initial):directoryPicker(dialog,title,initial);
+            Func<DataGridViewRow,string,bool> pickForRow=(row,title)=>{
+                string old=Convert.ToString(row.Cells[2].Value).Trim();
+                string start=ExportDirectoryMatcher.ExistingPickerStart(old,Preferences.LastDirectory);
+                string path=pickDirectory(title,start);
+                if(path==null)return false;
+                path=Path.GetFullPath(path);
+                if(!Directory.Exists(path))throw new InvalidOperationException("渲染目录不存在："+path);
+                row.Cells[2].Value=path;Preferences.LastDirectory=path;return true;
+            };
+            bool working=false,queuedAny=false;
+            grid.CellDoubleClick+=(s,e)=>{if(working||queuedAny||e.RowIndex<0||e.ColumnIndex!=2)return;try{var row=grid.Rows[e.RowIndex];if(pickForRow(row,"为【"+row.Cells[1].Value+"】选择渲染目录")){save();message.Text="已设置【"+row.Cells[1].Value+"】渲染目录："+row.Cells[2].Value;}}catch(Exception error){message.Text=error.Message;}};
+            choose.Click+=(s,e)=>{if(working||queuedAny)return;try{var rows=grid.SelectedRows.Cast<DataGridViewRow>().OrderBy(r=>r.Index).ToArray();if(rows.Length==0)rows=chosenRows();if(rows.Length==0){message.Text="请先选中或勾选渲染预设，或直接双击“渲染目录”设置位置。";return;}int updated=0;for(int i=0;i<rows.Length;i++){if(!pickForRow(rows[i],"为【"+rows[i].Cells[1].Value+"】选择渲染目录（"+(i+1)+" / "+rows.Length+"）"))break;updated++;}save();if(updated>0)message.Text="已更新 "+updated+" 项渲染目录。";}catch(Exception error){message.Text=error.Message;}};
+            clone.Click+=(s,e)=>{if(working||queuedAny)return;var row=grid.CurrentRow;if(row!=null){grid.Rows.Add(false,row.Cells[1].Value,"");save();}};remove.Click+=(s,e)=>{if(working||queuedAny)return;foreach(var row in grid.SelectedRows.Cast<DataGridViewRow>().ToArray())grid.Rows.Remove(row);save();};refresh.Click+=async(s,e)=>{if(working||queuedAny)return;await RefreshCatalog(true);foreach(string preset in Presets)if(!grid.Rows.Cast<DataGridViewRow>().Any(row=>Convert.ToString(row.Cells[1].Value)==preset))grid.Rows.Add(false,preset,"");save();};
             queue.Name="RenderQueue";message.Name="RenderMessage";close.Name="RenderClose";
-            bool working=false,queuedAny=false;string cancelFile=null;Action requestStop=()=>{try{if(cancelFile==null)return;File.WriteAllText(cancelFile,"stop");close.Enabled=false;close.Text="正在停止";message.Text="已请求停止添加，等待当前任务结束；已加入队列的任务保留。";}catch(Exception error){message.Text="停止请求失败："+error.Message;}};
+            string cancelFile=null;Action requestStop=()=>{try{if(cancelFile==null)return;File.WriteAllText(cancelFile,"stop");close.Enabled=false;close.Text="正在停止";message.Text="已请求停止添加，等待当前任务结束；已加入队列的任务保留。";}catch(Exception error){message.Text="停止请求失败："+error.Message;}};
             // FormClosing turns the button and title-bar close into a stop request.
             queue.Click+=async(s,e)=>{
-                if(working||queuedAny)return;working=true;queue.Enabled=false;try{CheckContext(projectId);save();var rows=chosenRows();if(rows.Length==0)throw new InvalidOperationException("请勾选渲染预设。");
-                    foreach(var row in rows)if(String.IsNullOrWhiteSpace(Convert.ToString(row.Cells[2].Value))){string path=FolderPicker.Choose(dialog,"为【"+row.Cells[1].Value+"】选择渲染目录",Preferences.LastDirectory);if(path==null){message.Text="已取消，尚未添加渲染任务。";return;}row.Cells[2].Value=path;Preferences.LastDirectory=path;}save();
-                    foreach(var row in rows){string path=Path.GetFullPath(Convert.ToString(row.Cells[2].Value).Trim());if(!Directory.Exists(path))throw new InvalidOperationException("渲染目录不存在："+path);row.Cells[2].Value=path;}save();
+                if(working||queuedAny)return;working=true;queue.Enabled=false;try{CheckContext(projectId);if(submit==null&&busy)throw new InvalidOperationException("后台正在处理其他任务，请稍候再试。");save();var rows=chosenRows();if(rows.Length==0)throw new InvalidOperationException("请勾选渲染预设。");
+                    foreach(var row in rows){
+                        string raw=Convert.ToString(row.Cells[2].Value).Trim();
+                        bool empty=String.IsNullOrWhiteSpace(raw),missing=false;string full=null;
+                        if(!empty){try{full=Path.GetFullPath(raw);}catch{missing=true;}if(!missing&&!Directory.Exists(full))missing=true;}
+                        if(empty||missing){
+                            if(missing)message.Text="原渲染目录不存在，请重新选择："+raw;
+                            string title=missing?"原目录已不存在，请为【"+row.Cells[1].Value+"】重新选择渲染目录":"为【"+row.Cells[1].Value+"】选择渲染目录";
+                            if(!pickForRow(row,title)){message.Text=missing?"原渲染目录不存在，已取消添加；可双击“渲染目录”重新设置："+raw:"已取消，尚未添加渲染任务。";return;}
+                        }else row.Cells[2].Value=full;
+                    }
+                    save();
                     var configs=rows.Select(row=>Data.Map("preset",Convert.ToString(row.Cells[1].Value),"target",Convert.ToString(row.Cells[2].Value))).ToArray();bool autoStart;
-                    using(var confirmation=CreateRenderConfirmation(dialog,CurrentName,selected.Select(t=>t.Name).ToArray(),configs,Data.Bool(Preferences.Project(projectId),"renderAutoStart"),(index,path)=>{rows[index].Cells[2].Value=path;Preferences.LastDirectory=path;save();})){
+                    using(var confirmation=CreateRenderConfirmation(dialog,CurrentName,selected.Select(t=>t.Name).ToArray(),configs,Data.Bool(Preferences.Project(projectId),"renderAutoStart"),(index,path)=>{rows[index].Cells[2].Value=path;Preferences.LastDirectory=path;save();},directoryPicker)){
                         if(confirmation.ShowDialog(dialog)!=DialogResult.OK){message.Text="已取消，尚未添加渲染任务。";return;}
                         autoStart=((CheckBox)confirmation.Controls.Find("RenderAutoStart",true)[0]).Checked;
                     }
-                    CheckContext(projectId);var prefs=Data.Obj(Preferences.Project(projectId));prefs["renderAutoStart"]=autoStart;Preferences.Projects[projectId]=prefs;Preferences.Save();
+                    foreach(var config in configs){string target=Data.Text(config,"target");if(String.IsNullOrWhiteSpace(target)||!Directory.Exists(target))throw new InvalidOperationException("渲染目录不存在："+target);}
+                    CheckContext(projectId);if(submit==null&&busy)throw new InvalidOperationException("后台正在处理其他任务，请稍候再试。");var prefs=Data.Obj(Preferences.Project(projectId));prefs["renderAutoStart"]=autoStart;Preferences.Projects[projectId]=prefs;Preferences.Save();
                     cancelFile=Path.Combine(Path.GetTempPath(),"xiaolu-render-"+Guid.NewGuid().ToString("N")+".stop");close.Enabled=true;close.Text="停止添加";grid.Enabled=false;choose.Enabled=false;clone.Enabled=false;remove.Enabled=false;refresh.Enabled=false;stems.Enabled=false;
                     var args=Data.Map("ids",selected.Select(t=>t.Id).ToArray(),"configs",configs,"autoStart",autoStart,"cancelFile",cancelFile);
                     var result=submit==null?await RunCommand("render",args,false):await submit(args);
@@ -136,18 +158,70 @@ namespace Xiaolu.Desktop {
             };
             dialog.FormClosing+=(s,e)=>{if(working){e.Cancel=true;requestStop();}else save();};StyleDialog(dialog);save();return dialog;
         }
-        internal Form CreateExportDialog(){
+        internal Form CreateExportDialog(Func<string,object,Task<object>> submit=null,Func<Form,string,string,string> directoryPicker=null){
             var selected=Chosen();string projectId=CurrentId;var dialog=UI.Dialog(this,"小鹿的妙妙工具箱 · 批量导出",1050,520);var layout=UI.Stack(dialog,48,52,52,52,52,0,52);
-            layout.Controls.Add(UI.Label("已勾选 "+selected.Count+" 条时间线",800),0,0);
-            var checks=new List<CheckBox>();var paths=new List<TextBox>();var saved=Preferences.Project(projectId);
+            var autoMatch=UI.Button("选择父文件夹自动匹配",null,224);autoMatch.Name="ExportAutoMatch";autoMatch.Icon=Icons.Folder;
+            layout.Controls.Add(UI.FlexRow(new Control[]{UI.Label("已勾选 "+selected.Count+" 条时间线",240),autoMatch},100,0),0,0);
+            var checks=new List<CheckBox>();var paths=new List<TextBox>();var pickButtons=new List<Button>();var saved=Preferences.Project(projectId);
             string[] keys={"drt","srt","media"},titles={"时间线 DRT","字幕 SRT","素材文件"};
-            for(int i=0;i<3;i++){var check=new SoftCheckBox{Text=titles[i],Checked=true,Width=130,Height=36};var path=UI.Text(300);path.Text=Data.Text(saved,keys[i]+"Dir");checks.Add(check);paths.Add(path);TextBox field=path;string title=titles[i];layout.Controls.Add(UI.FlexRow(new Control[]{check,path,UI.Button("选择目录",(s,e)=>Pick(field,"选择"+title+"输出目录"),120)},0,100,0),0,i+1);}
+            Func<string,string,string> pickDirectory=(title,initial)=>directoryPicker==null?FolderPicker.Choose(dialog,title,initial):directoryPicker(dialog,title,initial);
+            for(int i=0;i<3;i++){
+                var check=new SoftCheckBox{Name="ExportCheck_"+keys[i],Text=titles[i],Checked=true,Width=130,Height=36};var path=UI.Text(300);path.Name="ExportDir_"+keys[i];path.Text=Data.Text(saved,keys[i]+"Dir");checks.Add(check);paths.Add(path);
+                TextBox field=path;string title=titles[i];
+                var pickButton=UI.Button("选择目录",(s,e)=>{try{string chosen=pickDirectory("选择"+title+"输出目录",ExportDirectoryMatcher.ExistingPickerStart(field.Text,Preferences.LastDirectory));if(chosen!=null){field.Text=chosen;Preferences.LastDirectory=chosen;Preferences.Save();}}catch(Exception error){SetStatus("无法打开文件夹选择器："+error.Message);}},120);
+                pickButtons.Add(pickButton);
+                layout.Controls.Add(UI.FlexRow(new Control[]{check,path,pickButton},0,100,0),0,i+1);
+            }
             var track=UI.Number(1,1,Math.Max(1,Timelines.Max(t=>t.Tracks)),90);var blank=UI.Combo(220,"去除空字幕占位","保留空字幕占位");layout.Controls.Add(UI.Row(UI.Label("字幕轨道",90),track,UI.Label("空字幕处理",110),blank),0,4);
-            var message=new Label{Dock=DockStyle.Fill,Padding=new Padding(0,12,0,0)};layout.Controls.Add(message,0,5);var apply=UI.Button("导出勾选内容",null,240,true);var close=UI.Button("关闭",(s,e)=>dialog.Close());var bar=new SoftProgressBar{Width=250,Visible=false,Margin=new Padding(8,5,8,0)};layout.Controls.Add(UI.Row(apply,bar,close),0,6);BindOperation(dialog,message,bar);
-            bool working=false;apply.Click+=async(s,e)=>{if(working)return;try{CheckContext(projectId);working=true;apply.Enabled=false;close.Enabled=false;
-                var options=Data.Obj(Data.Map("track",(int)track.Value,"keepBlank",blank.SelectedIndex==1));var preferences=Data.Obj(Preferences.Project(projectId));for(int i=0;i<3;i++){options[keys[i]]=checks[i].Checked;options[keys[i]+"Dir"]=paths[i].Text;preferences[keys[i]+"Dir"]=paths[i].Text;}Preferences.Projects[projectId]=preferences;Preferences.Save();
-                var result=await RunCommand("export",Data.Map("ids",selected.Select(t=>t.Id).ToArray(),"options",options),false);if(result!=null){working=false;dialog.Close();}
-            }catch(Exception error){message.Text=error.Message;}finally{working=false;if(!dialog.IsDisposed){apply.Enabled=true;close.Enabled=true;}}};dialog.FormClosing+=(s,e)=>{if(working)e.Cancel=true;};StyleDialog(dialog);return dialog;
+            var message=new Label{Name="ExportMessage",Dock=DockStyle.Fill,Text="可点击右上角“选择父文件夹自动匹配”，一次匹配时间线、字幕与素材目录。",Padding=new Padding(0,12,0,0),UseMnemonic=false};layout.Controls.Add(message,0,5);
+            var apply=UI.Button("导出勾选内容",null,240,true);apply.Name="ExportApply";var close=UI.Button("关闭",(s,e)=>dialog.Close());close.Name="ExportClose";var bar=new SoftProgressBar{Width=250,Visible=false,Margin=new Padding(8,5,8,0)};layout.Controls.Add(UI.Row(apply,bar,close),0,6);BindOperation(dialog,message,bar);
+            bool working=false;
+            autoMatch.Click+=(s,e)=>{
+                if(working)return;
+                try{
+                    string start=ExportDirectoryMatcher.CommonExistingParent(paths.Select(p=>p.Text));
+                    if(start=="")start=ExportDirectoryMatcher.ExistingPickerStart(paths.Select(p=>p.Text).FirstOrDefault(t=>!String.IsNullOrWhiteSpace(t)),Preferences.LastDirectory);
+                    string root=pickDirectory("选择父文件夹（自动匹配时间线 / 字幕 / 素材目录）",start);
+                    if(root==null)return;
+                    root=Path.GetFullPath(root);
+                    if(!Directory.Exists(root))throw new InvalidOperationException("所选文件夹不存在："+root);
+                    var matched=ExportDirectoryMatcher.Match(root);
+                    string folderLabel=Path.GetFileName(root.TrimEnd('\\','/'));if(String.IsNullOrEmpty(folderLabel))folderLabel=root;
+                    if(matched.MatchedCount==0){message.Text="未在“"+folderLabel+"”下找到匹配的“时间线 / 字幕 / 素材”子目录，原目录保留。";return;}
+                    var hitNames=new List<string>();var missNames=new List<string>();
+                    for(int i=0;i<3;i++){
+                        string found=matched.Get(keys[i]);
+                        if(found!=""){paths[i].Text=found;hitNames.Add(titles[i]);}
+                        else{
+                            if(!String.IsNullOrWhiteSpace(paths[i].Text)&&!ExportDirectoryMatcher.IsSubPathOf(paths[i].Text,root))paths[i].Text="";
+                            missNames.Add(titles[i]);
+                        }
+                    }
+                    Preferences.LastDirectory=root;Preferences.Save();
+                    if(missNames.Count==0)message.Text="已从“"+folderLabel+"”自动匹配全部 3 个输出目录。";
+                    else message.Text="已匹配："+String.Join("、",hitNames)+"；未在“"+folderLabel+"”下找到"+String.Join("、",missNames)+"目录（非本目录旧路径已清空），请手动选择或取消勾选。";
+                }catch(Exception error){message.Text=error.Message;}
+            };
+            apply.Click+=async(s,e)=>{if(working)return;try{CheckContext(projectId);
+                var checkedDirs=new List<string>();
+                var options=Data.Obj(Data.Map("track",(int)track.Value,"keepBlank",blank.SelectedIndex==1));var preferences=Data.Obj(Preferences.Project(projectId));
+                for(int i=0;i<3;i++){
+                    bool isChecked=checks[i].Checked;string raw=paths[i].Text.Trim();
+                    if(isChecked){
+                        if(String.IsNullOrWhiteSpace(raw))throw new InvalidOperationException("请为 "+titles[i]+" 选择输出目录");
+                        string full=Path.GetFullPath(raw);
+                        if(!Directory.Exists(full))throw new InvalidOperationException("输出目录不存在："+full);
+                        paths[i].Text=full;raw=full;checkedDirs.Add(full);
+                    }
+                    options[keys[i]]=isChecked;options[keys[i]+"Dir"]=raw;preferences[keys[i]+"Dir"]=raw;
+                }
+                if(checkedDirs.Count==0)throw new InvalidOperationException("请至少勾选一项导出内容");
+                if(!ConfirmDeliveryIfNeeded(dialog,checkedDirs,"好哒，继续导出")){message.Text="已取消导出，先检查一下视频超清和 AI 水印再来哦~";return;}
+                working=true;apply.Enabled=false;close.Enabled=false;autoMatch.Enabled=false;foreach(var c in checks)c.Enabled=false;foreach(var p in paths)p.Enabled=false;foreach(var b in pickButtons)b.Enabled=false;track.Enabled=false;blank.Enabled=false;
+                Preferences.Projects[projectId]=preferences;Preferences.Save();
+                var args=Data.Map("ids",selected.Select(t=>t.Id).ToArray(),"options",options);
+                var result=submit==null?await RunCommand("export",args,false):await submit(projectId,args);if(result!=null){working=false;dialog.Close();}
+            }catch(Exception error){message.Text=error.Message;}finally{working=false;if(!dialog.IsDisposed){apply.Enabled=true;close.Enabled=true;autoMatch.Enabled=true;foreach(var c in checks)c.Enabled=true;foreach(var p in paths)p.Enabled=true;foreach(var b in pickButtons)b.Enabled=true;track.Enabled=true;blank.Enabled=true;}}};dialog.FormClosing+=(s,e)=>{if(working)e.Cancel=true;};StyleDialog(dialog);return dialog;
         }
     }
 }

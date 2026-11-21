@@ -42,9 +42,9 @@ namespace Xiaolu.Desktop {
             var cleanupButtons=pages["Helios"].Controls.Cast<Control>().SelectMany(Descendants).Where(c=>c is SoftButton&&c.Text.StartsWith("清理")).ToArray();
             Check(cleanupButtons.Length==2,"Helios offers skip and history cleanup");
             foreach(var button in cleanupButtons)Check(button.Visible&&button.Right<=button.Parent.ClientSize.Width,"Helios cleanup fits row");
-            foreach(var palette in Palette.All){CurrentPalette=palette;ApplyTheme();CaptureWindow(this,Path.Combine(folder,"helios-"+palette.Name+".png"));Check(heliosGrid.DefaultCellStyle.BackColor==palette.Surface,"Helios grid follows all seven themes");}
+            foreach(var palette in Palette.All){CurrentPalette=palette;ApplyTheme();CaptureWindow(this,Path.Combine(folder,"helios-"+palette.Name+".png"));Check(heliosGrid.DefaultCellStyle.BackColor==palette.Surface,"Helios grid follows all five themes");}
             ShowHeliosReferences(dialog=>{
-                foreach(var palette in Palette.All){CurrentPalette=palette;palette.Apply(dialog);dialog.ApplyWindowTheme(palette);CaptureWindow(dialog,Path.Combine(folder,"helios-reference-"+palette.Name+".png"));Check(dialog.BackColor==palette.Background,"reference manager follows all seven themes");}
+                foreach(var palette in Palette.All){CurrentPalette=palette;palette.Apply(dialog);dialog.ApplyWindowTheme(palette);CaptureWindow(dialog,Path.Combine(folder,"helios-reference-"+palette.Name+".png"));Check(dialog.BackColor==palette.Background,"reference manager follows all five themes");}
                 dialog.Close();
             });
             CurrentPalette=Palette.Find(Preferences.Theme);ApplyTheme();Navigate("首页");
@@ -114,6 +114,11 @@ namespace Xiaolu.Desktop {
             }}
             var note=(Label)Controls.Find("SettingsNote",true)[0];Check(note.ClientSize.Height-note.Padding.Vertical>=note.Font.Height*2,"settings note fits both lines");CaptureWindow(this,Path.Combine(folder,"10-settings.png"));
             foreach(var combo in Descendants(pages["设置"]).OfType<ComboBox>())CheckComboPopup(combo);
+            Check(Palette.All.Length==5&&Palette.All.Select(p=>p.Name).SequenceEqual(new[]{"曜石黑","纯净白","雾霭蓝","浅樱粉","浅薄荷"}),"five themes configured");
+            Check(Palette.Find("石墨灰").Name=="浅樱粉"&&Palette.Find("香草暖咖").Name=="浅樱粉"&&Palette.Find("达芬奇经典").Name=="浅樱粉","removed themes fall back to pink");
+            Preferences.Theme="石墨灰";Preferences.Save();Check(Settings.Load().Theme=="浅樱粉","removed saved theme loads pink default");
+            var themeSelector=Descendants(pages["设置"]).OfType<ComboBox>().Single(c=>c.Items.Contains("浅樱粉"));
+            Check(themeSelector.Items.Count==5&&themeSelector.Items.Cast<object>().Select(x=>x.ToString()).SequenceEqual(new[]{"曜石黑","纯净白","雾霭蓝","浅樱粉","浅薄荷"}),"settings theme dropdown lists five themes");
             CheckJianyingPreview(folder);Navigate("设置");
             int caption;int hr=WindowChrome.DwmGetWindowAttribute(Handle,35,out caption,4);if(hr==0)Check(caption==WindowChrome.ColorRef(CurrentPalette.Background),"caption follows palette");
             Preferences.Theme="浅薄荷";Preferences.Save();Check(Settings.Load().Theme=="浅薄荷","settings persistence");

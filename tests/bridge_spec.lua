@@ -317,6 +317,127 @@ end)
 request('import_to_bin',{targetId='missing-bin',files={xjFile}},function(r)
     check(not r.ok,'import_to_bin rejects missing explicit targetId')
 end)
+local jobStatuses={}
+local isRenderingNow=false
+request('snapshot',{},function()
+    b.IsRenderingInProgress=function() return isRenderingNow end
+    b.GetRenderJobStatus=function(_,jobId) return jobStatuses[jobId] or {JobStatus='就绪',CompletionPercentage=0} end
+    b.jobs[#b.jobs+1]={JobId='b-old-xj',PresetName='星酱横屏',TargetDir='D:\\下载',OutputFilename='b-old.mp4',TimelineName='b-old',IsExportVideo=true}
+    jobStatuses['b-old-xj']={JobStatus='完成',CompletionPercentage=100}
+    active=b
+end)
+request('tick',{},function(r)
+    check(r.ok and r.data.projectId==b.id and type(r.data.xingJiangRenderJobs)=='table' and #r.data.xingJiangRenderJobs==0,'pre-existing completed XingJiang job is baselined without triggering')
+    active=a
+    a.IsRenderingInProgress=function() return isRenderingNow end
+    a.GetRenderJobStatus=function(_,jobId) return jobStatuses[jobId] or {JobStatus='就绪',CompletionPercentage=0} end
+    a.jobs[#a.jobs+1]={JobId='old-xj',PresetName='星酱横屏',TargetDir='D:\\下载',OutputFilename='old.mp4',TimelineName='old',IsExportVideo=true}
+    jobStatuses['old-xj']={JobStatus='完成',CompletionPercentage=100}
+end)
+request('tick',{},function(r)
+    check(r.ok and r.data.projectId==a.id and type(r.data.xingJiangRenderJobs)=='table' and #r.data.xingJiangRenderJobs==0,'returning to project baselines pre-existing completed job without triggering')
+    a.jobs[#a.jobs+1]={JobId='audio-1',PresetName='Audio Only',TargetDir='D:\\下载',OutputFilename='79.wav',TimelineName='79',IsExportVideo=false}
+    a.jobs[#a.jobs+1]={JobId='xj-no-video',PresetName='星酱竖屏',TargetDir='D:\\下载',OutputFilename='mute.wav',TimelineName='80',IsExportVideo=false}
+    isRenderingNow=true
+end)
+request('tick',{},function(r)
+    check(r.ok and #r.data.xingJiangRenderJobs==0,'audio/non-video render start emits nothing')
+    jobStatuses['audio-1']={JobStatus='完成',CompletionPercentage=100}
+    jobStatuses['xj-no-video']={JobStatus='完成',CompletionPercentage=100}
+    isRenderingNow=false
+end)
+request('tick',{},function(r)
+    check(r.ok and #r.data.xingJiangRenderJobs==0,'audio and disabled-video jobs never emit XingJiang render events')
+    a.jobs[#a.jobs+1]={JobId='xj-portrait-1',PresetName='星酱竖屏',TargetDir='D:\\下载',OutputFilename='37.mp4',TimelineName='37',IsExportVideo=true}
+    a.jobs[#a.jobs+1]={JobId='xj-cancelled',PresetName='星酱横屏',TargetDir='D:\\下载',OutputFilename='38.mp4',TimelineName='38',IsExportVideo=true}
+    jobStatuses['xj-portrait-1']={JobStatus='正在渲染',CompletionPercentage=40}
+    jobStatuses['xj-cancelled']={JobStatus='排队',CompletionPercentage=0}
+    isRenderingNow=true
+end)
+request('tick',{},function(r)
+    check(r.ok and #r.data.xingJiangRenderJobs==0,'active render buffers pending completions until render finishes')
+    jobStatuses['xj-portrait-1']={JobStatus='完成',CompletionPercentage=100}
+    jobStatuses['xj-cancelled']={JobStatus='已取消',CompletionPercentage=50}
+end)
+request('tick',{},function(r)
+    check(r.ok and #r.data.xingJiangRenderJobs==0,'still rendering second job holds flush until IsRenderingInProgress becomes false')
+    isRenderingNow=false
+end)
+request('tick',{},function(r)
+    check(r.ok and #r.data.xingJiangRenderJobs==1,'flushes completed XingJiang preset job once rendering ends')
+    local j=r.data.xingJiangRenderJobs[1]
+    check(j.jobId=='xj-portrait-1' and j.preset=='星酱竖屏' and j.targetDir=='D:\\下载' and j.outputFilename=='37.mp4','completed job carries exact preset, targetDir and outputFilename')
+end)
+request('tick',{},function(r)
+    check(r.ok and #r.data.xingJiangRenderJobs==0,'completed XingJiang job is not emitted twice')
+    isRenderingNow=true
+    jobStatuses['old-xj']={JobStatus='正在渲染',CompletionPercentage=25}
+end)
+request('tick',{},function(r)
+    check(r.ok and #r.data.xingJiangRenderJobs==0,'re-rendered existing XingJiang job clears done flag while active')
+    jobStatuses['old-xj']={JobStatus='完成',CompletionPercentage=100}
+    isRenderingNow=false
+end)
+request('tick',{},function(r)
+    check(r.ok and #r.data.xingJiangRenderJobs==1 and r.data.xingJiangRenderJobs[1].jobId=='old-xj','re-rendered existing XingJiang job emits upon completion')
+    active=b
+end)
+request('tick',{},function(r)
+    check(r.ok and r.data.projectId==b.id and #r.data.xingJiangRenderJobs==0,'project switch resets render watch cleanly')
+    active=a
+end)
+request('tick',{},function(r)
+    check(r.ok and r.data.projectId==a.id and #r.data.xingJiangRenderJobs==0,'returning to project re-baselines completed jobs without false trigger')
+end)
+local importedPaths={}
+local failImports=false
+request('snapshot',{},function()
+    a.presets={'成片','音频'}
+    b.presets={'成片'}
+    a.GetRenderPresetList=function() return a.presets end
+    b.GetRenderPresetList=function() return b.presets end
+    local importer=function(_,presetPath)
+        importedPaths[#importedPaths+1]=presetPath
+        if failImports then return false end
+        local name=tostring(presetPath):match('([^\\/]+)%.xml$')
+        assert(M.exists(presetPath),'preset XML exists on disk: '..tostring(presetPath))
+        if name then active.presets[#active.presets+1]=name end
+        return true
+    end
+    resolve.ImportRenderPreset=importer
+    if nextResolve then nextResolve.ImportRenderPreset=importer end
+end)
+request('snapshot',{},function(r)
+    check(r.ok and #importedPaths==2,'missing XingJiang presets auto-imported on snapshot')
+    check(importedPaths[1]:match('星酱横屏%.xml$') and importedPaths[2]:match('星酱竖屏%.xml$'),'imported preset filenames match 星酱横屏.xml and 星酱竖屏.xml')
+    check(r.data.xingJiangPresetInstall and #r.data.xingJiangPresetInstall.installed==2,'snapshot reports auto-installed preset names')
+    local hasL,hasP=false,false
+    for _,n in ipairs(r.data.presets) do if n=='星酱横屏' then hasL=true elseif n=='星酱竖屏' then hasP=true end end
+    check(hasL and hasP,'snapshot returns updated preset list including newly installed XingJiang presets')
+end)
+request('snapshot',{},function(r)
+    check(r.ok and #importedPaths==2 and r.data.xingJiangPresetInstall==nil,'existing XingJiang presets are not imported again')
+    active=b; isRenderingNow=true
+end)
+request('snapshot',{},function(r)
+    check(r.ok and #importedPaths==2,'auto-install waits while Resolve is rendering')
+    isRenderingNow=false
+end)
+request('snapshot',{},function(r)
+    check(r.ok and #importedPaths==4 and r.data.xingJiangPresetInstall and #r.data.xingJiangPresetInstall.installed==2,'new project missing presets auto-installs when idle')
+    b.presets={'成片','星酱横屏'}
+    failImports=true
+    active=makeProject('失败测试','c-'..root)
+    active.presets={'成片'}
+    active.GetRenderPresetList=function() return active.presets end
+end)
+request('snapshot',{},function(r)
+    check(r.ok and #importedPaths==6 and r.data.xingJiangPresetInstall and #r.data.xingJiangPresetInstall.warnings==2,'failed preset auto-import warns without failing snapshot')
+end)
+request('snapshot',{},function(r)
+    check(r.ok and #importedPaths==6 and r.data.xingJiangPresetInstall==nil,'failed preset import does not spam retries on same project')
+    active=a; resolve.ImportRenderPreset=nil; if nextResolve then nextResolve.ImportRenderPreset=nil end
+end)
 request('exit',{},function(r) check(r.ok,'graceful exit') end)
 local index=0;local oldLines=io.lines
 io.lines=function()

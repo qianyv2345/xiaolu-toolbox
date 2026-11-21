@@ -232,11 +232,87 @@ local function validate_sources(a)
     for key in pairs(mappings) do assert(keys[key],'目标设置包含未选择的源文件夹') end
     assert(#paths>0,'请至少选择一个源文件夹');return paths,mappings
 end
+local XINGJIANG_PRESETS={['星酱横屏']=true,['星酱竖屏']=true}
+local renderWatches={}
+local function trim_text(value)
+    return (tostring(value or ''):gsub('^%s+',''):gsub('%s+$',''))
+end
+local function render_job_id(job)
+    return tostring(job.JobId or job.JobID or job.jobId or '')
+end
+local function render_job_preset(job)
+    return trim_text(job.PresetName or job.presetName or job.RenderPreset or '')
+end
+local function is_render_job_complete(st)
+    return type(st)=='table' and (st.JobStatus=='完成' or st.JobStatus=='Complete') and tonumber(st.CompletionPercentage)==100
+end
+local function render_watch_step(p,id,rendering)
+    if not p or not id or id=='' then return {} end
+    local okJobs,jobList=pcall(function() return p:GetRenderJobList() end)
+    if not okJobs or type(jobList)~='table' then return {} end
+    local watch=renderWatches[id]
+    if not watch then
+        watch={initialized=false,jobs={},pending={}}
+        renderWatches[id]=watch
+    end
+    local present={}
+    for _,job in pairs(jobList) do
+        if type(job)=='table' then
+            local jid=render_job_id(job)
+            local preset=render_job_preset(job)
+            if jid~='' and XINGJIANG_PRESETS[preset] and job.IsExportVideo~=false then
+                present[jid]=true
+                local rec=watch.jobs[jid]
+                if not watch.initialized then
+                    local okSt,st=pcall(function() return p:GetRenderJobStatus(jid) end)
+                    watch.jobs[jid]={done=okSt and is_render_job_complete(st) or false,preset=preset}
+                else
+                    if not rec then
+                        rec={done=false,preset=preset}
+                        watch.jobs[jid]=rec
+                    elseif rec.preset~=preset then
+                        rec.preset=preset
+                    end
+                    if not rec.done or rendering then
+                        local okSt,st=pcall(function() return p:GetRenderJobStatus(jid) end)
+                        if okSt and type(st)=='table' then
+                            local complete=is_render_job_complete(st)
+                            if complete and not rec.done then
+                                rec.done=true
+                                watch.pending[#watch.pending+1]={
+                                    jobId=jid,
+                                    preset=preset,
+                                    targetDir=tostring(job.TargetDir or ''),
+                                    outputFilename=tostring(job.OutputFilename or ''),
+                                    timelineName=tostring(job.TimelineName or ''),
+                                }
+                            elseif not complete and rec.done then
+                                rec.done=false
+                            end
+                        end
+                    end
+                end
+            end
+        end
+    end
+    for jid in pairs(watch.jobs) do
+        if not present[jid] then watch.jobs[jid]=nil end
+    end
+    watch.initialized=true
+    if not rendering and #watch.pending>0 then
+        local completed=watch.pending
+        watch.pending={}
+        return completed
+    end
+    return {}
+end
 local function tick()
     local _,exportWarning=export_active()
     local p=project();local id=p and p:GetUniqueId() or false
     if id~=activeId then
         if activeId and sessions[activeId] then pause(sessions[activeId],'项目已切换，返回后自动恢复') end
+        if activeId and renderWatches[activeId] then renderWatches[activeId].pending={};renderWatches[activeId].initialized=false end
+        if id and renderWatches[id] then renderWatches[id].pending={};renderWatches[id].initialized=false end
         activeId=id
     end
     local s=id and sessions[id] or nil
@@ -249,14 +325,62 @@ local function tick()
             else s.desired=false;pause(s,clean(err));s.state='error' end
         end
     end
-    local status={connected=resolve~=nil,projectId=id or '',projectName=p and p:GetName() or '',rendering=(p and p:IsRenderingInProgress()==true) or false,sync=sync_status(s),paused=0,exportJob=exportJob or '',exportProgress=exportWarning or ''}
+    local rendering=(p and p:IsRenderingInProgress()==true) or false
+    local xingJiangJobs=render_watch_step(p,id,rendering)
+    local status={connected=resolve~=nil,projectId=id or '',projectName=p and p:GetName() or '',rendering=rendering,xingJiangRenderJobs=xingJiangJobs,sync=sync_status(s),paused=0,exportJob=exportJob or '',exportProgress=exportWarning or ''}
     for _,session in pairs(sessions) do if session.desired and session.projectId~=id then status.paused=status.paused+1 end end
     if exportJob then local ok,text=pcall(M.read_progress,exportJob);if ok then status.exportProgress=text end end
     return status
 end
+local XINGJIANG_BUNDLED_PRESETS={
+    {name='星酱横屏',file='星酱横屏.xml'},
+    {name='星酱竖屏',file='星酱竖屏.xml'},
+}
+local presetInstallFailed={}
+local function ensure_xingjiang_presets(p,id)
+    if not p or not id or id=='' then return nil end
+    if not resolve or resolve.ImportRenderPreset==nil then return nil end
+    local okRender,rendering=pcall(function() return p:IsRenderingInProgress()==true end)
+    if okRender and rendering then return nil end
+    local existing={}
+    for _,name in ipairs(M.render_presets(p)) do existing[name]=true end
+    local missing={}
+    for _,item in ipairs(XINGJIANG_BUNDLED_PRESETS) do
+        local failKey=id..'\0'..item.name
+        if not existing[item.name] and not presetInstallFailed[failKey] then
+            missing[#missing+1]=item
+        end
+    end
+    if #missing==0 then return nil end
+    local installed,warnings={},{}
+    local presetRoot=dir..'\\presets'
+    for _,item in ipairs(missing) do
+        local srcPath=presetRoot..'\\'..item.file
+        local exists,isdir=M.exists(srcPath)
+        if exists and not isdir then
+            local okImport,imported=pcall(function() return resolve:ImportRenderPreset(srcPath)==true end)
+            local nowPresent=false
+            if okImport and imported then
+                for _,name in ipairs(M.render_presets(p)) do
+                    if name==item.name then nowPresent=true;break end
+                end
+            end
+            if nowPresent then
+                installed[#installed+1]=item.name
+            else
+                presetInstallFailed[id..'\0'..item.name]=true
+                warnings[#warnings+1]='预设“'..item.name..'”自动导入未成功'..(okImport and '' or ('：'..clean(imported)))
+            end
+        end
+    end
+    if #installed==0 and #warnings==0 then return nil end
+    return {installed=installed,warnings=warnings}
+end
 local function snapshot()
     local state=tick();local p=project();state.timelines={};state.folders={};state.presets={}
     if not p then return state end
+    local presetInstall=ensure_xingjiang_presets(p,p:GetUniqueId())
+    if presetInstall then state.xingJiangPresetInstall=presetInstall end
     for _,entry in ipairs(M.catalog(p)) do
         state.timelines[#state.timelines+1]={id=entry.timelineId,index=entry.index,name=entry.name,folder=entry.sourceFolder,outputName=entry.outputName,tracks=entry.timeline:GetTrackCount('subtitle') or 0}
     end
@@ -264,7 +388,11 @@ local function snapshot()
     state.presets=M.render_presets(p);return state
 end
 local overlay=assert(loadstring(XIAOLU_READ(dir..'\\video_overlay.lua'),'@video_overlay.lua'))()(M,guard,chosen,progress)
-local freeze
+local freeze,freezeTemplate
+local function get_freeze_template()
+    if not freezeTemplate then freezeTemplate=assert(loadstring(XIAOLU_READ(dir..'\\freeze_template.lua'),'@freeze_template.lua'))()(M) end
+    return freezeTemplate
+end
 local function execute(req)
     local a=req.args or {};local action=req.action
     if action=='freeze_context' then
@@ -287,8 +415,21 @@ local function execute(req)
         guard(req.projectId);assert(not p:IsRenderingInProgress(),'达芬奇已开始渲染，请等渲染结束后再整理')
         return {projectId=req.projectId,rendering=false,results=results}
     end
+    if action=='freeze_template_catalog' then
+        local tpl=get_freeze_template();local cur=p:GetCurrentTimeline()
+        return {
+            timelines=tpl.list_timelines(p),
+            audioTracks=cur and tpl.list_audio_tracks(cur) or {},
+            currentTimelineId=cur and ('unique:'..cur:GetUniqueId()) or '',
+            currentTimelineName=cur and cur:GetName() or ''
+        }
+    end
+    if action=='freeze_template_inspect' then
+        local tpl=get_freeze_template()
+        return tpl.inspect_template(p,a.timelineId,{anchorKey=a.anchorKey,readFlags=true,guard=function() guard(req.projectId) end})
+    end
     if action=='freeze_preview' or action=='freeze_step' then
-        if not freeze then freeze=assert(loadstring(XIAOLU_READ(dir..'\\freeze_frame.lua'),'@freeze_frame.lua'))()(M,decode,guard,function() return resolve end) end
+        if not freeze then freeze=assert(loadstring(XIAOLU_READ(dir..'\\freeze_frame.lua'),'@freeze_frame.lua'))()(M,decode,guard,function() return resolve end,get_freeze_template()) end
         return action=='freeze_preview' and freeze.preview(req) or freeze.step(req)
     end
     if action=='video_overlay_preview' then return overlay.preview(req) end

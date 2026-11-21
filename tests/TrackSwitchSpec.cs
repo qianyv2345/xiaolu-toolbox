@@ -51,6 +51,6 @@ internal static class TrackSwitchSpec {
                 form.Close();
             }}
         }
-        Console.WriteLine("PASS "+checks+" track-rule validation, saved settings and seven-theme layout checks; "+folder);return 0;
+        Console.WriteLine("PASS "+checks+" track-rule validation, saved settings and five-theme layout checks; "+folder);return 0;
     }catch(Exception error){Console.Error.WriteLine(error);return 1;}}
 }

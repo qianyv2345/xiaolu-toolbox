@@ -63,7 +63,196 @@ namespace Xiaolu.Desktop {
                 Check(shown,"adding tasks always opens second confirmation even with remembered directories; message="+((Label)render.Controls.Find("RenderMessage",true)[0]).Text+"; enabled="+render.Enabled+"; visible="+render.Visible);
                 Check(((Label)render.Controls.Find("RenderMessage",true)[0]).Text.Contains("尚未添加"),"cancel returns without submitting render tasks");render.Close();
             }
+            CheckRenderDeletedDirectoryAndDoubleClick(folder);
+            CheckExportAutoMatchAndDeliveryConfirmation(folder);
             CheckRenderStop(folder);
+        }
+        void CheckRenderDeletedDirectoryAndDoubleClick(string folder){
+            string parent=Path.Combine(folder,"render-parent");
+            string deleted=Path.Combine(parent,"deleted-slot");
+            string picked=Path.Combine(parent,"recovered-slot");
+            string emptyPicked=Path.Combine(parent,"empty-slot");
+            Directory.CreateDirectory(deleted);
+            Directory.CreateDirectory(picked);
+            Directory.CreateDirectory(emptyPicked);
+            Directory.Delete(deleted);
+
+            var saved=Data.Obj(Preferences.Project(CurrentId));
+            saved["renderConfigs"]=new[]{
+                Data.Map("preset",Presets[0],"target",deleted,"checked",true),
+                Data.Map("preset",Presets[1],"target","","checked",false)
+            };
+            Preferences.Projects[CurrentId]=saved;
+            Preferences.LastDirectory=deleted;
+            Preferences.Save();
+
+            int picks=0;string nextPick=null;string lastInitial=null;
+            using(var render=CreateRenderDialog(null,(owner,title,initial)=>{picks++;lastInitial=initial;return nextPick;})){
+                render.Show(this);
+                var grid=(DataGridView)render.Controls.Find("RenderConfigGrid",true)[0];
+                var queue=(Button)render.Controls.Find("RenderQueue",true)[0];
+                var close=(Button)render.Controls.Find("RenderClose",true)[0];
+                var msg=(Label)render.Controls.Find("RenderMessage",true)[0];
+                Check(grid.Columns[2].ReadOnly,"render directory column prevents raw inline editing");
+
+                // Cancelling re-pick on deleted directory never sticks or locks buttons.
+                nextPick=null;
+                queue.PerformClick();
+                Check(picks==1&&lastInitial==parent,"deleted directory picker starts at nearest existing parent");
+                Check(queue.Enabled&&close.Text=="关闭"&&msg.Text.Contains("原渲染目录不存在"),"cancelling deleted directory re-pick leaves render dialog responsive");
+
+                // Double-clicking only directory column opens picker, even on empty rows.
+                var doubleClick=typeof(DataGridView).GetMethod("OnCellDoubleClick",System.Reflection.BindingFlags.NonPublic|System.Reflection.BindingFlags.Instance);
+                Action<int,int> dbl=(col,row)=>doubleClick.Invoke(grid,new object[]{new DataGridViewCellEventArgs(col,row)});
+                dbl(0,1);dbl(1,1);
+                Check(picks==1,"double-clicking checkbox or preset column does not open folder picker");
+                nextPick=emptyPicked;
+                dbl(2,1);
+                Check(picks==2&&Convert.ToString(grid.Rows[1].Cells[2].Value)==emptyPicked,"double-clicking empty directory cell sets path");
+                nextPick=picked;
+                dbl(2,0);
+                Check(picks==3&&Convert.ToString(grid.Rows[0].Cells[2].Value)==picked,"double-clicking deleted directory cell updates path");
+                Check(msg.Text.Contains(picked),"double-click directory update reports new path");
+                render.Close();
+            }
+            var reloaded=Data.Items(Data.Get(Settings.Load().Project(CurrentId),"renderConfigs"));
+            Check(Data.Text(reloaded[0],"target")==picked&&Data.Text(reloaded[1],"target")==emptyPicked,"double-clicked render directories persist");
+        }
+        void CheckExportAutoMatchAndDeliveryConfirmation(string folder){
+            Check(DeliveryGuard.IsDeliveryPath(@"D:\2233bf\剧名\交付\成片"),"detects 交付 segment");
+            Check(DeliveryGuard.IsDeliveryPath(@"\\NAS\共享\剧名\0导出\0最终交付\第3季"),"detects 0最终交付 segment");
+            Check(!DeliveryGuard.IsDeliveryPath(@"\\NAS\交付共享\剧名\粗剪"),"ignores share root name when checking delivery");
+            Check(!DeliveryGuard.IsDeliveryPath(Path.Combine(folder,"粗剪")),"non-delivery path does not trigger");
+
+            string dramaRoot=Path.Combine(folder,"清冷权臣好好亲");
+            string deliveryRoot=Path.Combine(dramaRoot,"交付");
+            string drtDir=Path.Combine(deliveryRoot,"时间线");
+            string srtDir=Path.Combine(deliveryRoot,"字幕");
+            string mediaDir=Path.Combine(deliveryRoot,"素材");
+            Directory.CreateDirectory(Path.Combine(dramaRoot,"素材"));
+            Directory.CreateDirectory(Path.Combine(deliveryRoot,"720"));
+            Directory.CreateDirectory(Path.Combine(deliveryRoot,"成片"));
+            Directory.CreateDirectory(Path.Combine(deliveryRoot,"无字幕"));
+            Directory.CreateDirectory(Path.Combine(deliveryRoot,"无音乐"));
+            Directory.CreateDirectory(drtDir);
+            Directory.CreateDirectory(srtDir);
+            Directory.CreateDirectory(mediaDir);
+
+            var directMatch=ExportDirectoryMatcher.Match(deliveryRoot);
+            Check(directMatch.Drt==drtDir&&directMatch.Srt==srtDir&&directMatch.Media==mediaDir,"auto-match resolves 时间线/字幕/素材 and skips 无字幕");
+            var projectMatch=ExportDirectoryMatcher.Match(dramaRoot);
+            Check(projectMatch.Drt==drtDir&&projectMatch.Srt==srtDir&&projectMatch.Media==mediaDir,"project-level parent prefers coherent 交付 sibling set over root 素材");
+
+            string noSubOnly=Path.Combine(folder,"only-nosub");
+            Directory.CreateDirectory(Path.Combine(noSubOnly,"无字幕"));
+            Directory.CreateDirectory(Path.Combine(noSubOnly,"01_时间线"));
+            var partialMatch=ExportDirectoryMatcher.Match(noSubOnly);
+            Check(partialMatch.Drt==Path.Combine(noSubOnly,"01_时间线")&&partialMatch.Srt==""&&partialMatch.Media=="","无字幕 never matches subtitle slot and numbered prefix matches");
+
+            // Check DeliveryConfirmation UI across all five themes and minimum size.
+            foreach(var palette in Palette.All){
+                CurrentPalette=palette;
+                using(var reminder=CreateDeliveryConfirmation(this,new[]{Path.Combine(deliveryRoot,"成片"),drtDir},"好哒，确认添加")){
+                    reminder.Show(this);Application.DoEvents();CheckDialogCorners(reminder);
+                    var pathsBox=(TextBox)reminder.Controls.Find("DeliveryPathsPreview",true)[0];
+                    var confirmBtn=(Button)reminder.Controls.Find("DeliveryConfirm",true)[0];
+                    var cancelBtn=(Button)reminder.Controls.Find("DeliveryCancel",true)[0];
+                    Check(pathsBox.ReadOnly&&pathsBox.Text.Contains("交付"),"delivery reminder displays detected delivery paths");
+                    Check(reminder.AcceptButton==null&&reminder.ActiveControl==cancelBtn,"delivery reminder defaults focus to cancel so Enter cannot bypass");
+                    foreach(var card in Descendants(reminder).OfType<RoundCardPanel>()){
+                        var labels=card.Controls.OfType<Label>().ToArray();
+                        Check(labels.Length==2,"delivery card has title and body");
+                        var topTitle=labels.Single(l=>l.Dock==DockStyle.Top);
+                        var body=labels.Single(l=>l.Dock==DockStyle.Fill);
+                        Check(body.Top>=topTitle.Bottom,"card title never overlaps body");
+                    }
+                    CaptureWindow(reminder,Path.Combine(folder,"delivery-confirm-"+palette.Name+".png"));
+                    reminder.Size=reminder.MinimumSize;Application.DoEvents();
+                    Check(confirmBtn.Right<=confirmBtn.Parent.ClientSize.Width&&cancelBtn.Right<=cancelBtn.Parent.ClientSize.Width,"delivery reminder buttons fit minimum width");
+                    CaptureWindow(reminder,Path.Combine(folder,"delivery-confirm-min-"+palette.Name+".png"));
+                    cancelBtn.PerformClick();
+                    Check(reminder.DialogResult==DialogResult.Cancel,"cancel button returns Cancel");
+                }
+            }
+            CurrentPalette=Palette.Find("浅樱粉");ApplyTheme();
+
+            // Image 3 flow: RenderConfirmation shows real DeliveryConfirmation when target contains 交付.
+            var deliveryConfigs=new[]{Data.Map("preset","成片渲染","target",Path.Combine(deliveryRoot,"成片"))};
+            using(var confirm=CreateRenderConfirmation(this,"清冷权臣好好亲",new[]{"143","144"},deliveryConfigs,true))using(var timer=new Timer{Interval=40}){
+                int step=0;
+                timer.Tick+=(s,e)=>{
+                    var reminder=Application.OpenForms.Cast<Form>().FirstOrDefault(f=>f.Text=="交付前检查提醒");
+                    if(reminder!=null){
+                        step++;
+                        if(step==1){((Button)reminder.Controls.Find("DeliveryCancel",true)[0]).PerformClick();}
+                        else{timer.Stop();((Button)reminder.Controls.Find("DeliveryConfirm",true)[0]).PerformClick();}
+                    }
+                };
+                confirm.Shown+=(s,e)=>{
+                    timer.Start();
+                    ((Button)confirm.Controls.Find("RenderConfirm",true)[0]).PerformClick();
+                    Check(confirm.Visible&&!confirm.IsDisposed,"cancelling delivery reminder keeps RenderConfirmation open");
+                    ((Button)confirm.Controls.Find("RenderConfirm",true)[0]).PerformClick();
+                };
+                Check(confirm.ShowDialog(this)==DialogResult.OK,"confirming delivery reminder allows RenderConfirmation OK");
+                Check(step==2,"RenderConfirmation triggered delivery reminder on both attempts");
+            }
+
+            // Image 4 flow: ExportDialog auto-match + DeliveryConfirmation + five-theme minimum layout.
+            string oldForeign=Path.Combine(folder,"foreign-media");Directory.CreateDirectory(oldForeign);
+            var projPrefs=Data.Obj(Preferences.Project(CurrentId));
+            projPrefs["drtDir"]="";projPrefs["srtDir"]="";projPrefs["mediaDir"]=oldForeign;
+            Preferences.Projects[CurrentId]=projPrefs;Preferences.Save();
+
+            int exportSubmits=0;string pickResult=deliveryRoot;
+            using(var export=CreateExportDialog((pid,args)=>{exportSubmits++;return System.Threading.Tasks.Task.FromResult((object)Data.Map("message","ok"));},(owner,title,initial)=>pickResult))using(var timer=new Timer{Interval=40}){
+                export.Show(this);
+                var autoBtn=(Button)export.Controls.Find("ExportAutoMatch",true)[0];
+                var applyBtn=(Button)export.Controls.Find("ExportApply",true)[0];
+                var closeBtn=(Button)export.Controls.Find("ExportClose",true)[0];
+                var drtBox=(TextBox)export.Controls.Find("ExportDir_drt",true)[0];
+                var srtBox=(TextBox)export.Controls.Find("ExportDir_srt",true)[0];
+                var mediaBox=(TextBox)export.Controls.Find("ExportDir_media",true)[0];
+                var msgLbl=(Label)export.Controls.Find("ExportMessage",true)[0];
+
+                autoBtn.PerformClick();
+                Check(drtBox.Text==drtDir&&srtBox.Text==srtDir&&mediaBox.Text==mediaDir,"export auto-match populates all three directories from one parent pick");
+                Check(msgLbl.Text.Contains("全部 3 个"),"export auto-match reports matched count");
+
+                // Partial match clears stale foreign path.
+                pickResult=noSubOnly;
+                autoBtn.PerformClick();
+                Check(drtBox.Text==Path.Combine(noSubOnly,"01_时间线")&&srtBox.Text==""&&mediaBox.Text=="","partial auto-match clears stale paths from other roots");
+
+                // Restore full delivery match for layout & delivery reminder test.
+                pickResult=deliveryRoot;
+                autoBtn.PerformClick();
+                foreach(var palette in Palette.All){
+                    CurrentPalette=palette;StyleDialog(export);
+                    export.Size=export.MinimumSize;Application.DoEvents();
+                    Check(autoBtn.Right<=autoBtn.Parent.ClientSize.Width&&applyBtn.Right<=applyBtn.Parent.ClientSize.Width&&closeBtn.Right<=closeBtn.Parent.ClientSize.Width,"export dialog fits minimum width in "+palette.Name);
+                    CaptureWindow(export,Path.Combine(folder,"export-min-"+palette.Name+".png"));
+                }
+                export.Size=new Size(1050,520);CurrentPalette=Palette.Find("浅樱粉");StyleDialog(export);
+
+                int reminderHits=0;
+                timer.Tick+=(s,e)=>{
+                    var reminder=Application.OpenForms.Cast<Form>().FirstOrDefault(f=>f.Text=="交付前检查提醒");
+                    if(reminder!=null){
+                        reminderHits++;
+                        if(reminderHits==1)((Button)reminder.Controls.Find("DeliveryCancel",true)[0]).PerformClick();
+                        else{timer.Stop();((Button)reminder.Controls.Find("DeliveryConfirm",true)[0]).PerformClick();}
+                    }
+                };
+                timer.Start();
+                applyBtn.PerformClick();
+                Check(exportSubmits==0&&msgLbl.Text.Contains("已取消导出"),"cancelling delivery reminder aborts batch export");
+                applyBtn.PerformClick();
+                var wait=System.Diagnostics.Stopwatch.StartNew();
+                while(exportSubmits==0&&wait.ElapsedMilliseconds<4000){Application.DoEvents();System.Threading.Thread.Sleep(10);}
+                timer.Stop();
+                Check(reminderHits==2&&exportSubmits==1,"confirming delivery reminder proceeds with batch export");
+            }
         }
         void CheckRenderStop(string folder){
             bool started=false,requested=false,finished=false;string cancellation=null;

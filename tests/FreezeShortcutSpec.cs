@@ -113,16 +113,49 @@ internal static class FreezeShortcutSpec {
         Reject(()=>ResolveFreezeWorkflow.DurationField(new OcrFrame{Words=new[]{durationLabel,background}}));
         Reject(()=>ResolveFreezeWorkflow.DurationField(new OcrFrame{Words=new[]{durationLabel,anchored,anchored,background}}));
         Check(ResolveFreezeWorkflow.PendingMessage("freeze_ready").Contains("冻结状态")&&ResolveFreezeWorkflow.PendingMessage("paste_ready").Contains("新增视频")&&ResolveFreezeWorkflow.PendingMessage("duration_ready").Contains("目标时长"),"timeouts identify the actual pending stage");
+        Check(ResolveFreezeWorkflow.PendingMessage("move_track_ready").Contains("跨轨移动")&&ResolveFreezeWorkflow.PendingMessage("template_video_ready").Contains("模板视频层")&&ResolveFreezeWorkflow.PendingMessage("template_audio_ready").Contains("模板音效"),"template and move timeouts identify actual pending stage");
+        Check(ResolveFreezeWorkflow.FormatFailure("轨道被占用",true,true,false,"定格画面",false).StartsWith("定格成功、模板未完成："),"partial failure clearly reports freeze succeeded and template incomplete");
+        Check(ResolveFreezeWorkflow.FormatFailure("已按 Esc 停止",true,false,false,"片尾可能已生成副本",true).Contains("已写入内容：片尾可能已生成副本"),"cancellation after paste reports written state");
+        Check(ResolveFreezeWorkflow.FormatFailure("未激活",false,false,false,"尚未修改时间线",false).Contains("尚未粘贴"),"pre-paste error reports no mutation");
         var local=ResolveShortcuts.Read(ResolveShortcuts.DefaultDirectory);foreach(string action in ResolveShortcuts.Actions){local.Need(action);checks++;}Console.WriteLine("Read-only Resolve profile: "+local.Name+"; freeze="+local.Describe("clipFreezeFrame"));
         foreach(string profile in JianyingShortcuts.Profiles(JianyingShortcuts.DefaultRoot)){Check(JianyingShortcuts.Read(JianyingShortcuts.DefaultRoot,profile).Bindings.Count==5,"local Jianying scheme readable");}
         Check(MainForm.FreezeSeconds(Data.Map())==2m,"new project defaults to two seconds");Check(MainForm.FreezeSeconds(Data.Map("freezeSeconds",3.5m))==3.5m,"per project custom seconds");Check(MainForm.FreezeSeconds(Data.Map("freezeSeconds",-1))==2m,"invalid saved seconds recover");
         MainForm.ValidateFreezeTrigger(Keys.Control|Keys.Alt|Keys.F,local);checks++;Reject(()=>MainForm.ValidateFreezeTrigger(Keys.Control|Keys.C,local));Reject(()=>MainForm.ValidateFreezeTrigger(Keys.A,local));MainForm.ValidateFreezeTrigger(Keys.None,local);checks++;
+        if(local.HasBinding("editSelectAll"))Reject(()=>MainForm.ValidateFreezeTrigger(Keys.Control|Keys.A,local));
         Check(JianyingWorkspace.ParseShortcut(" Ctrl + F12 ").Key==123,"custom function key supported");Check(JianyingWorkspace.ParseShortcut("Alt+Home").Key==36,"custom navigation key supported");Reject(()=>JianyingWorkspace.ParseShortcut("F25"));
         Settings.Folder=Path.Combine(folder,"settings");Settings.FilePath=Path.Combine(Settings.Folder,"settings.json");
+        // Backward compatibility: legacy settings file without template keys must load cleanly with safe defaults.
+        Directory.CreateDirectory(Settings.Folder);
+        File.WriteAllText(Settings.FilePath,"{\"theme\":\"浅樱粉\",\"freezeShortcut\":0,\"projects\":{\"legacy-proj\":{\"freezeSeconds\":4.0}}}",Encoding.UTF8);
+        var legacyLoaded=Settings.Load();
+        var legacyTpl=FreezeTemplateConfig.FromProject(legacyLoaded,"legacy-proj");
+        Check(!legacyTpl.Enabled&&legacyTpl.VideoTrack==1&&legacyTpl.AudioMode=="auto"&&legacyTpl.AudioTrackName=="END_SFX"&&legacyTpl.AudioAllowCreate,"legacy settings without template keys load safely with template disabled by default");
         using(var owner=new MainForm(null,true)){
             owner.CurrentId="fixture-a";owner.CurrentName="隔离测试项目";
-            owner.SaveFreezeConfiguration("fixture-a",3.5m,Keys.Control|Keys.Alt|Keys.F,ResolveShortcuts.DefaultDirectory);owner.CurrentId="fixture-b";owner.SaveFreezeConfiguration("fixture-b",5m,Keys.Control|Keys.Alt|Keys.F,ResolveShortcuts.DefaultDirectory);
-            var saved=Settings.Load();Check(MainForm.FreezeSeconds(saved.Project("fixture-a"))==3.5m&&MainForm.FreezeSeconds(saved.Project("fixture-b"))==5m,"project durations persist independently");Check(saved.FreezeShortcut==(int)(Keys.Control|Keys.Alt|Keys.F)&&saved.FreezeConfigDirectory=="","trigger persists and default path follows machine");
+            var tplA=new FreezeTemplateConfig{Enabled=true,TimelineId="unique:tpl-1",TimelineName="定帧模板",AnchorKey="auto",VideoTrack=1,AudioMode="auto",AudioTrackName="END_SFX",AudioAllowCreate=true,DurationMode="template"};
+            var tplB=new FreezeTemplateConfig{Enabled=true,TimelineId="unique:tpl-2",TimelineName="片尾B",AnchorKey="video:3:1",VideoTrack=2,AudioMode="index",AudioTrackIndex=4,AudioAllowCreate=false,DurationMode="manual"};
+            var tplC=new FreezeTemplateConfig{Enabled=true,TimelineId="unique:tpl-3",TimelineName="片尾C",AnchorKey="auto",VideoTrack=1,AudioMode="first_free",AudioTrackName="END_SFX",AudioAllowCreate=false,DurationMode="template"};
+            owner.SaveFreezeConfiguration("fixture-a",3.5m,Keys.Control|Keys.Alt|Keys.F,ResolveShortcuts.DefaultDirectory,tplA,true);
+            owner.CurrentId="fixture-b";owner.SaveFreezeConfiguration("fixture-b",5m,Keys.Control|Keys.Alt|Keys.F,ResolveShortcuts.DefaultDirectory,tplB,false);
+            owner.CurrentId="fixture-c";owner.SaveFreezeConfiguration("fixture-c",2m,Keys.Control|Keys.Alt|Keys.F,ResolveShortcuts.DefaultDirectory,tplC,false);
+            var saved=Settings.Load();
+            Check(MainForm.FreezeSeconds(saved.Project("fixture-a"))==3.5m&&MainForm.FreezeSeconds(saved.Project("fixture-b"))==5m,"project durations persist independently");
+            var loadedA=FreezeTemplateConfig.FromProject(saved,"fixture-a");
+            var loadedB=FreezeTemplateConfig.FromProject(saved,"fixture-b");
+            var loadedC=FreezeTemplateConfig.FromProject(saved,"fixture-c");
+            var loadedNew=FreezeTemplateConfig.FromProject(saved,"brand-new-project");
+            Check(loadedA.Enabled&&loadedA.TimelineId=="unique:tpl-1"&&loadedA.AudioMode=="auto"&&loadedA.AudioTrackName=="END_SFX","project A template config persisted");
+            Check(loadedB.TimelineId=="unique:tpl-2"&&loadedB.VideoTrack==2&&loadedB.AudioMode=="index"&&loadedB.AudioTrackIndex==4&&!loadedB.AudioAllowCreate&&loadedB.DurationMode=="manual","project B template config persisted independently");
+            Check(loadedC.AudioMode=="first_free"&&!loadedC.AudioAllowCreate,"first_free audio mode persists cleanly");
+            Check(loadedNew.Enabled&&loadedNew.AudioTrackName=="END_SFX"&&loadedNew.TimelineId=="","global defaults apply to new projects without leaking project timeline ID");
+            Check(saved.FreezeShortcut==(int)(Keys.Control|Keys.Alt|Keys.F)&&saved.FreezeConfigDirectory=="","trigger persists and default path follows machine");
+            // Template preview & summary formatting checks
+            string previewText=FreezeTemplateConfig.FormatPreview(Data.Map("timeline","36","timecode","00:00:30:00","candidates",new object[]{"V3 / 36-4.mp4"},"mode","full","modeLabel","全自动生成片尾","templateName","定帧模板","templateDurationFrames",76,"templateDurationSeconds",3.17,"anchorLabel","自动","insertStartTimecode","00:00:52:13","targetVideoTrack",1,"durationFrames",76,"targetAudioTrackLabel","A8 · END_SFX","templateAudioLeadFrames",8,"audioOffsetFrames",-8,"willCreateAudioTrack",true,"expectedNewClips",5,"expectedEndTimecode","00:00:55:17"),"山海经");
+            Check(previewText.Contains("全自动生成片尾")&&previewText.Contains("A8 · END_SFX")&&previewText.Contains("提前 8 帧")&&previewText.Contains("需新建音轨：是"),"preview text formats all required template fields");
+            // Save failure rollback for template config
+            using(var locked=new FileStream(Settings.FilePath,FileMode.Open,FileAccess.Read,FileShare.None))
+                Reject(()=>owner.SaveFreezeConfiguration("fixture-b",6m,Keys.Control|Keys.Alt|Keys.F,ResolveShortcuts.DefaultDirectory,tplA,true));
+            Check(FreezeTemplateConfig.FromProject(owner.Preferences,"fixture-b").VideoTrack==2&&owner.Preferences.FreezeVideoTrackDefault==1,"save failure rolls back project template config and global defaults");
             Reject(()=>owner.SaveFreezeConfiguration("fixture-b",5m,(Keys)owner.Preferences.ImportShortcut,ResolveShortcuts.DefaultDirectory));Check(owner.ApplyImportShortcut(Keys.Control|Keys.Alt|Keys.F)!="","reverse hotkey conflict rejected");
             using(var locked=new FileStream(Settings.FilePath,FileMode.Open,FileAccess.Read,FileShare.None))Check(owner.ClearFreezePendingAfterFailure("fixture-b").Contains("保存失败"),"settings failure in error handler is reported, never an unhandled UI exception");
             Check(owner.ClearFreezePendingAfterFailure("fixture-b")==""&&!Data.Bool(Settings.Load().Project("fixture-b"),"freezePending"),"no-paste failure clears pending after settings become writable");
@@ -141,8 +174,12 @@ internal static class FreezeShortcutSpec {
             if(args.Contains("--workbench")){owner.CurrentPalette=Palette.Find(args.Contains("--dark")?"曜石黑":"浅樱粉");using(var form=owner.CreateFreezeFrameDialog()){form.Size=form.MinimumSize;form.ShowInTaskbar=true;form.Shown+=(s,e)=>WindowChrome.ShowWindow(form.Handle,5);Application.Run(form);}return 0;}
             if(args.Contains("--jianying-workbench")){owner.Size=owner.MinimumSize;owner.Navigate("剪映");owner.Shown+=(s,e)=>WindowChrome.ShowWindow(owner.Handle,5);Application.Run(owner);return 0;}
             owner.Size=owner.MinimumSize;owner.Show();foreach(string page in new[]{"达芬奇","剪映"}){owner.Navigate(page);Application.DoEvents();foreach(var button in Descendants(owner).OfType<SoftButton>().Where(c=>c.Visible&&(c.Text=="当前帧接片尾"||c.Text=="读取本机快捷键")))Check(button.Right<=button.Parent.ClientSize.Width&&button.Bottom<=button.Parent.ClientSize.Height,"new main controls fit minimum window");}owner.Hide();
+            owner.CurrentId="fixture-a";
             foreach(var palette in Palette.All){owner.CurrentPalette=palette;using(var form=owner.CreateFreezeFrameDialog()){
-                form.Show();foreach(var size in new[]{new Size(1000,760),form.MinimumSize}){form.Size=size;Application.DoEvents();foreach(var button in Descendants(form).OfType<SoftButton>())Check(button.Right<=button.Parent.ClientSize.Width&&button.Bottom<=button.Parent.ClientSize.Height,"freeze dialog controls fit");using(var image=new Bitmap(form.Width,form.Height)){form.DrawToBitmap(image,new Rectangle(Point.Empty,form.Size));image.Save(Path.Combine(folder,palette.Name+"-"+size.Width+".png"));}}form.Close();
+                var controls=Descendants(form).ToArray();
+                var audioModeCombo=controls.OfType<ComboBox>().FirstOrDefault(c=>c.Name=="FreezeAudioMode");
+                Check(controls.Any(c=>c.Name=="FreezeTemplateEnabled")&&controls.Any(c=>c.Name=="FreezeTemplateTimeline")&&audioModeCombo!=null&&audioModeCombo.Items.Count==4&&controls.Any(c=>c.Name=="FreezeVideoTrack"),"freeze dialog renders all template and 4 audio mode controls");
+                form.Show();foreach(var size in new[]{new Size(1060,760),form.MinimumSize}){form.Size=size;Application.DoEvents();foreach(var button in Descendants(form).OfType<SoftButton>())Check(button.Right<=button.Parent.ClientSize.Width&&button.Bottom<=button.Parent.ClientSize.Height,"freeze dialog controls fit");using(var image=new Bitmap(form.Width,form.Height)){form.DrawToBitmap(image,new Rectangle(Point.Empty,form.Size));image.Save(Path.Combine(folder,palette.Name+"-"+size.Width+".png"));}}form.Close();
             }}
         }
         Console.WriteLine("PASS "+checks+" shortcut and freeze UI checks");File.WriteAllText(Path.Combine(folder,"result.txt"),"PASS "+checks);return 0;

@@ -60,7 +60,7 @@ namespace Xiaolu.Desktop {
                     captureAudioMode.SelectedIndex=0;await StartCapture();await WaitCapture(CaptureState.Recording);await Task.Delay(2200);Check(await StopCapture(),"system audio recovers after missing app failure");report.Add("recovery="+capture.FilePath);
                     File.WriteAllLines(Path.Combine(folder,"audio-files.txt"),report);
                     Check(await StopRecordingBeforeExit(),"application audio exit cleanup");DisposeRecording();
-                    File.WriteAllText(Path.Combine(folder,"result.txt"),"PASS: application selection persistence, seven-theme rounded controls, exclusive system/app UI, actual UI recording, pause/resume, rename/minimization, missing app rejection in UI and backend, system mix switching and recovery. Spectrum checks run separately. Real microphone and QQ Music not tested.");
+                    File.WriteAllText(Path.Combine(folder,"result.txt"),"PASS: application selection persistence, five-theme rounded controls, exclusive system/app UI, actual UI recording, pause/resume, rename/minimization, missing app rejection in UI and backend, system mix switching and recovery. Spectrum checks run separately. Real microphone and QQ Music not tested.");
                 }finally{if(!first.HasExited)first.Kill();if(!other.HasExited)other.Kill();}
             }
             TestClose();

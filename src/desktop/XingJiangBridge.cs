@@ -147,6 +147,14 @@ namespace Xiaolu.Desktop {
             }
         }
 
+        internal static readonly string[] AutoLaunchPresets={"星酱横屏","星酱竖屏"};
+
+        internal static bool IsXingJiangAutoLaunchPreset(string preset){
+            string p=(preset??"").Trim();
+            if(p=="")return false;
+            return Array.Exists(AutoLaunchPresets,name=>String.Equals(name,p,StringComparison.OrdinalIgnoreCase));
+        }
+
         internal static string InferAspectHint(string preset){
             string p=(preset??"").Trim();
             if(p=="")return "";

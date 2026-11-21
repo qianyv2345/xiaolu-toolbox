@@ -89,7 +89,7 @@ namespace Xiaolu.Desktop {
                 Check(!content.Animating&&pages["剪映"].Bounds==content.ClientRectangle,"resize restores full content bounds");
                 navigationMotionForTest=false;
                 using(var rail=new NavigationRail())rail.Finish();
-                File.WriteAllText(Path.Combine(folder,"result.txt"),"PASS: seven themes, hidden handle preparation, switch timings, content/subpage motion without per-frame layout, repeated icon draws, same/invalid page, rapid retarget, selected-page visibility, hidden/minimized/resize cleanup and idle timers; snapshots are DrawToBitmap only");
+                File.WriteAllText(Path.Combine(folder,"result.txt"),"PASS: five themes, hidden handle preparation, switch timings, content/subpage motion without per-frame layout, repeated icon draws, same/invalid page, rapid retarget, selected-page visibility, hidden/minimized/resize cleanup and idle timers; snapshots are DrawToBitmap only");
             }finally{navigationMotionForTest=false;CurrentPalette=original;ApplyTheme();}
         }
     }

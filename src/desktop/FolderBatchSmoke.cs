@@ -76,7 +76,7 @@ namespace Xiaolu.Desktop {
                 batchParent.Text="";Check(!batchPreviewTimer.Enabled&&batchGrid.Rows.Count==0&&!batchCreate.Enabled,"empty target clears preview without scanning");
                 batchParent.Text=uiRoot;await WaitFolderBatchPreview();Check(batchGrid.Rows.Count==6,"target directory automatically refreshes");
                 batchInput.Text="";Check(!batchPreviewTimer.Enabled&&!batchCreate.Enabled,"empty names stop pending preview");
-                File.WriteAllText(Path.Combine(folder,"result.txt"),"PASS: automatic preview on all naming inputs/target, debounce, editable inputs during checks, stale results/errors discarded, one check at a time, idle timer stops, empty fields, disjoint ranges, custom names, validation, read-only preview, existing content preservation, selected-only creation, seven themes and minimum window. Test directories only; images are DrawToBitmap.");
+                File.WriteAllText(Path.Combine(folder,"result.txt"),"PASS: automatic preview on all naming inputs/target, debounce, editable inputs during checks, stale results/errors discarded, one check at a time, idle timer stops, empty fields, disjoint ranges, custom names, validation, read-only preview, existing content preservation, selected-only creation, five themes and minimum window. Test directories only; images are DrawToBitmap.");
             }finally{CurrentPalette=original;ApplyTheme();}
         }
     }

@@ -13,12 +13,10 @@ namespace Xiaolu.Desktop {
         internal static readonly Palette[] All={
             new Palette("曜石黑","#17191E","#22252C","#EEEEF3","#A3A9B6","#383D48","#879DF5","#394362"),
             new Palette("纯净白","#F4F5F8","#FFFFFF","#252A35","#778091","#DDE1E9","#5E76D6","#E5EBFF"),
-            new Palette("石墨灰","#26282D","#31343B","#F0F1F5","#ADB3C0","#484D58","#5A8DEE","#4A5363"),
             new Palette("雾霭蓝","#EDF3FA","#FCFDFF","#24354E","#72839B","#CCD9EB","#5C87C6","#DEEAFB"),
             new Palette("浅樱粉","#F6EDF2","#FFFFFF","#3E222D","#916575","#E5D3DB","#FC6C85","#FFE6EE"),
-            new Palette("浅薄荷","#EFF8F3","#FCFFFD","#2B493B","#7B9587","#CFE4D6","#3DA574","#DCEFE3"),
-            new Palette("香草暖咖","#FAF7F4","#FFFFFF","#362C29","#8B7C76","#E7DDD6","#C07A46","#F2EAE4")};
-        internal static Palette Find(string name){foreach(var p in All)if(p.Name==name)return p;if(name=="达芬奇经典")return Find("香草暖咖");return All[4];}
+            new Palette("浅薄荷","#EFF8F3","#FCFFFD","#2B493B","#7B9587","#CFE4D6","#3DA574","#DCEFE3")};
+        internal static Palette Find(string name){foreach(var p in All)if(p.Name==name)return p;return All[3];}
         internal void Apply(Control root){
             root.BackColor=root is TextBoxBase||root is ComboBox||root is DataGridView?Surface:Background;root.ForeColor=Text;
             var check=root as SoftCheckBox;if(check!=null){check.Palette=this;check.Invalidate();}

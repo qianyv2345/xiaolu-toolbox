@@ -1,5 +1,40 @@
 # 当前状态
 
+## 工具箱 v6.6.1 星酱预设自动安装、限定预设拉起与发版（2026-11-21）
+
+针对音频或其他非粗剪渲染误拉起星酱声幕的问题，升级至 v6.6.1（`6.6.1.0`）并打包发布 GitHub Release（汇总 v6.5.0–v6.6.1 更新，随包 Helios `v1.6.1`，达芬奇内插件维持 v5.7）：
+- **限定预设触发星酱联动（`bridge.lua`、`XingJiangBridge.cs`、`XingJiangForm.cs`）**：在 `bridge.lua` 的 `tick()` 新增 `render_watch_step` 监听达芬奇队列中 `PresetName` 为「`星酱横屏`」或「`星酱竖屏`」且启用视频导出的任务（首次接入或切项目先建立基线、忽略历史已完成项与已取消/未达 100% 任务，批处理待 `IsRenderingInProgress()` 结束后统一上报 `xingJiangRenderJobs`）；桌面端移除原先“任意渲染结束无条件兜底拉起星酱”分支，仅在勾选「渲染后自动推给星酱」且完成「`星酱横屏`」「`星酱竖屏`」任务时推送或拉起，优先精确匹配该任务的 `TargetDir + OutputFilename`（避免误扫 `D:\下载` 等目录内无关旧视频）。
+- **内置预设打包与自动补装（`src/connectors/resolve/presets/星酱横屏.xml`、`星酱竖屏.xml`、`build_desktop.py`、`Backend.cs`、`bridge.lua`、`MainForm.cs`、`XingJiangForm.cs`）**：将两份 Resolve 20 渲染预设（`mp4/avc1`、`854×480` / `480×854`）作为内嵌资源打包进独立 EXE，释放到载荷目录 `presets/`（若本机不存在 `D:\下载` 自动适配为当前用户 `Downloads` 目录）；每次 `snapshot` 连接或切换项目空闲时检查 `GetRenderPresetList()`，仅在缺失且未在渲染时通过 `resolve:ImportRenderPreset` 自动补装（已有同名预设不覆盖，失败按项目记录一次不再重复尝试），并将安装结果写入星酱联动日志与状态栏。
+- **版本与发布准备**：程序集与打包脚本升级至 `6.6.1`（`6.6.1.0`），同步 `README.md`、`docs/PACKAGE_QUICK_START.txt`；本地未提交的剪映后台探索文档与探针测试留在本地，不随本次提交。
+
+验证：使用 `build/build_desktop.py` 构建完整目录版及 ZIP（`outputs/current/小鹿的妙妙工具箱_独立EXE_v6.6.1_整合版`、`小鹿的妙妙工具箱.exe` 63,138,304 字节，版本 `6.6.1.0`，随包 Helios `v1.6.1`；生成 `outputs/current/SHA256SUMS_v6.6.1.txt`）。Lua 模拟回归 `bridge_spec.lua`（225 项，含预设基线/音频跳过/仅星酱预设触发/缺失自动导入/渲染中跳过/失败不刷屏）、`freeze_frame_spec.lua`（82 项）、`freeze_template_spec.lua`（66 项）、`render_batch_spec.lua`（98 项）、`audio_stems_spec.lua`（442 项）全部通过；Python/C# 专项回归 `run_freeze_shortcuts.py`（253 项）、`run_track_switch.py`（164 项）、`run_episode_split.py`（90 项）、`run_export_results.py`（63 项）、`run_import_hotkey.py`（22 项）、`run_sync_recovery.py`（26 项）、`run_update.py`（17 项）、`run_settings_file.py`（108 项）、`run_audit.py`、`run_audio_stem_rename.py`（21 项）、`run_export_worker_state.py`（7 项）及 `run_helios_downloads.py`（84 项）均通过；`v6.6.1` EXE 7 项自检（`--xingjiang-self-test`、`--ui-smoke-test --skip-screen-capture`、`--audio-stems-self-test --skip-screen-capture`、`--navigation-smoke-test`、`--folder-batch-smoke-test`、`--media-self-test`、`--input-self-test`）与 `--probe`（只读连接本机 Resolve `山海经之万物归藏`）全部退出码 `0`；并已查看 `DrawToBitmap` 生成的 `1100×720` 最小窗口「星酱联动」页 `浅樱粉` 截图。未覆盖范围：未改动真实达芬奇工程，未实际删除项目预设以执行真实 `ImportRenderPreset` 写入、未实际渲染 `星酱横屏`/`星酱竖屏` 联调拉起 `XingJiangSubStudio.exe`；`run_encoding.py` 因当前独立 Python 3.12 环境缺少 `av` 模块未运行；未执行物理桌面 `CopyFromScreen` 截图、多 DPI 缩放及双进程交接检查；达芬奇内插件维持 `v5.7`。
+
+产物：`outputs/current/小鹿的妙妙工具箱_独立EXE_v6.6.1_整合版`、`outputs/current/小鹿的妙妙工具箱_独立EXE_v6.6.1_整合版.zip`、`outputs/current/SHA256SUMS_v6.6.1.txt`。
+
+## 工具箱 v6.6 片尾定帧模板套用与自定义音效轨道（2026-11-21，本地更新）
+
+按用户需求在「当前帧接片尾」中新增片尾模板自动识别套用、跨轨落位与自定义片尾音效轨道，并升级至 v6.6（`6.6.0.0`）：
+- **模板解析与无损套用（`src/connectors/resolve/freeze_template.lua`、`freeze_frame.lua`、`bridge.lua`）**：新增 `freeze_template_catalog`、`freeze_template_inspect` 与分段模板步进；对选定模板时间线只读读取结构（含无 `MediaPoolItem` 的调整片段及其变换关键帧、变速与合成设置、剪辑音量与相对参考点的负帧音效提前量），支持「自动匹配模板时长」与「手动时长」切换；运行时在临时模板副本中分离视频/音频层，视频层使用原生全选复制粘贴保留调整片段关键帧与变速，音效层优先通过干净音频 AAF 导出并 `ImportIntoTimeline`（`insertAdditionalTracks=false`、`sourceClipsFolders` 优先原素材箱）直接精确定位到目标音轨并保留 `-6.0 dB` 剪辑音量与提前量（无 AAF 接口环境保留剪贴板回退），执行完毕或中止清理时删除临时副本与临时 `.aaf` 文件，不改动原模板时间线；并在 `freeze_state` 新增 Resolve 20 变速关键帧 `TimeEffect.1`（`Speed Ratio` 偏离 1 或非 1:1 变速关键帧）识别，在播放头仅命中单一视频片段时于 `preview` 阶段即提前拦截提示「变速片段暂不支持自动取帧，请先手动处理」，避免先复制粘贴后因帧号换算不一致触发「定格已暂停」。
+- **跨轨定格与双模式识别**：片尾基准帧按全视频轨最大结束帧确定，支持时间线非零起始时间码；当用户手动选中的源片段不在目标冻结轨（默认 V1）时，完成冻结与时长后通过 `editMoveClipsDown` / `editMoveClipsUp` 自动落位至目标轨并回读校验；若片尾已存在完整模板且冻结轨目标区间为空，自动进入「已有模板，仅补冻结画面」模式（锁定并临时隐藏上方已有模板轨避免误触与覆盖，完成后恢复）；重复触发或存在残缺模板时安全拦截，不覆盖原有对白与剧情片段。
+- **自定义片尾音效目标轨道**：支持「自动专用音轨（默认 `END_SFX`，不存在则末尾新建立体声音轨，不可用时可自动建 `END_SFX_2`）」「顺位识别空闲音轨（从 A1 起向下扫描首个启用、未锁定且片尾目标区间无占用的已有音轨，避免每次在末尾新建；全部不可用且允许补建时才末尾新建）」「指定音轨编号（实时读取列表，被占用时明确停止不覆盖）」与「按轨道名称匹配（多条同名轨提示歧义）」四种模式；项目级配置与全局默认值分离保存并兼容旧版 `设置.json`。
+- **交付前检查提醒文案（`DeliveryConfirmation.cs`、`RenderConfirmation.cs`、`Dialogs.cs`、`RenderConfirmationSmoke.cs`）**：同步采用可爱防呆风提醒文案（“等一下下！检测到‘交付’目录，再看一眼这两项再放行哦~”及“好哒，确认添加 / 好哒，继续导出 / 差点忘了，回去查”），并完成五套主题与最小尺寸绘制检查。
+- **星酱声幕启动高亮与自动拉起（`XingJiangForm.cs`）**：将星酱联动页原「打开星酱声幕」调整为「启动星酱」（`156 px`，配播放图标），在「星酱声幕未启动」时使用主题强调色 `Primary` 高亮显示，在线后切换为常规次级样式并显示「切到星酱窗口」（同时将主强调切回「发送粗剪到星酱」）；在勾选「渲染后自动推给星酱」或达芬奇渲染结束（`rendering` 从有到无，含传入本次新渲染粗剪或当前项目上下文）时，若星酱声幕未启动则自动拉起进程并带 `15 秒` 启动冷却保护避免重复弹窗。
+- **工作流安全与界⾯升级（`FreezeTemplateConfig.cs`、`ResolveFreezeForm.cs`、`ResolveFreezeWorkflow.cs`、`ResolveFreezeHotkey.cs`、`ResolveShortcuts.cs`、`Backend.cs`）**：扩展两阶段执行状态追踪与 `abort_cleanup`，保证冻结成功后若模板阶段失败保留 `freezePending` 并明确提示“定格成功、模板未完成”；界面改为左右双栏分组布局，包含基础定帧、片尾模板、片尾音效、快捷键绑定与只读预检详情，适配五套主题与 `920×680` 最小窗口；版本升至 `6.6.0.0`（`Program.cs`、`build_desktop.py`、`README.md`、`docs/PACKAGE_QUICK_START.txt`、`docs/FREEZE_FRAME_AND_SHORTCUTS.md`）。
+
+验证：使用 `build/build_desktop.py --no-zip` 构建完整目录版 `outputs/current/小鹿的妙妙工具箱_独立EXE_v6.6_整合版`（`小鹿的妙妙工具箱.exe` 63,112,704 字节，版本 `6.6.0.0`，随包 Helios `v1.6.1`）。Lua 模拟回归 `freeze_frame_spec.lua`（82 项，含 Resolve 20 `TimeEffect.1` `Speed Ratio=0.95`/变速曲线关键帧拦截、单一候选在 `preview` 复制前拦截、叠层上层变速不误拦正常下层及 1:1 放行）、`freeze_template_spec.lua`（66 项，含非零起点原生 AAF 音效直写 `END_SFX` 立体声、扩展名去尾匹配、`-6.0 dB` 保留及 `first_free` 从 A1 顺位识别空闲轨与全占用回退测试）、`bridge_spec.lua`（203 项）、`run_freeze_shortcuts.py`（253 项）全部通过；v6.6 EXE 的 `--probe` 与 7 项自检（`--ui-smoke-test --skip-screen-capture`、`--audio-stems-self-test --skip-screen-capture`、`--xingjiang-self-test` 含「启动星酱 / 切到星酱窗口」高亮切换、勾选自动推送/渲染完成自动拉起及防重复冷却校验、`--navigation-smoke-test`、`--folder-batch-smoke-test`、`--media-self-test`、`--input-self-test`）全部退出码 0；并已查看 `DrawToBitmap` 生成的五套主题定帧窗口截图与 `1100×720` 最小窗口「星酱联动」页截图；并通过 `fuscript.exe` 在本机 Resolve 20（《山海经之万物归藏》`定帧模板` + `37` 临时隔离副本，测后已删除）实测验证 `native_aaf` 音效直写 `A18 · END_SFX`（立体声）、`A5 · 音频 5` 与 `first_free`（`A1` 空闲落 A1、`A1/A2` 占用跳过落 `A3`，`[1080..1164]`、`-8` 帧提前、`MediaPoolItem 5127dfed-...` 一致、`-6.0 dB` 保留、零多余音轨、零残留临时文件/时间线），且已用本机实际导出的《第 74 集》《第 37 集》《第 131 集》OTIO 文件实测验证 `TimeEffect.1` 变速检测可正确拦下 `74-12.mp4`。未覆盖范围：因当前命令会话处于无桌面会话环境，本次修改后未在物理桌面 Session 1 内执行 `CopyFromScreen`、全局热键实际按键触发粘贴以及实际点击外部拉起 `XingJiangSubStudio.exe` 窗口的实机联调，未改动或写入任何真实达芬奇正片时间线，未提交、推送或发布。
+
+产物：`outputs/current/小鹿的妙妙工具箱_独立EXE_v6.6_整合版`。
+
+## 工具箱 v6.5.1 主题精简与版本更新（2026-11-19，本地更新）
+
+按用户要求移除两套未使用的配色主题并升级至 v6.5.1：
+- 主题精简（`src/desktop/Widgets.cs`、`src/desktop/Backend.cs`）：从 `Palette.All` 中移除 `石墨灰` 与 `香草暖咖`，保留 `曜石黑`、`纯净白`、`雾霭蓝`、`浅樱粉`（默认）、`浅薄荷` 五套主题；将 `Palette.Find` 默认回退索引从 `All[4]` 调整为 `All[3]`（`浅樱粉`），移除 `"达芬奇经典"` 旧映射，并在 `Settings.Load` 中通过 `Palette.Find` 归一化已保存主题及 0.9.7 遗留映射表，使已失效配置自动回退默认 `浅樱粉`。
+- 版本与文档同步：程序集版本升至 `6.5.1.0`（`src/desktop/Program.cs`），同步 `build/build_desktop.py`、`docs/PACKAGE_QUICK_START.txt`、`README.md` 与 `docs/UI_SPEC.md` 现行五套主题说明，并更新各 EXE 自检与 C# UI 规范测试中的主题数校验与描述文案（保留历史记录与 `AGENTS.md`）。
+
+验证：使用 `build/build_desktop.py --no-zip` 构建完整目录版 `outputs/current/小鹿的妙妙工具箱_独立EXE_v6.5.1_整合版`（`小鹿的妙妙工具箱.exe` 62,983,680 字节，版本 `6.5.1.0`，随包 Helios `v1.6.1`）。7 项 EXE 自检（`--ui-smoke-test --skip-screen-capture`、`--audio-stems-self-test --skip-screen-capture`、`--xingjiang-self-test`、`--navigation-smoke-test`、`--folder-batch-smoke-test`、`--media-self-test`、`--input-self-test`）全部通过，并在 `SmokeTests.cs` 校验 5 套主题清单、设置下拉项数与移除主题回退 `浅樱粉`；C#/Python 专项回归 `run_audit.py`、`run_update.py`（17 项）、`run_settings_file.py`（108 项）、`run_track_switch.py`（164 项）、`run_episode_split.py`（90 项）、`run_freeze_shortcuts.py`（215 项）、`run_export_results.py`（63 项）、`run_import_hotkey.py`（22 项）与 `run_sync_recovery.py`（26 项）通过；已查看 `DrawToBitmap` 生成的设置页及 5 套主题页面截图。`run_instance_handoff.py` 在 `self` 阶段因当前无桌面会话 `Graphics.CopyFromScreen` 句柄无效（0x80004005）失败并终止，未执行后续双进程交接门禁与物理实窗截图；未重跑真机录屏、真实达芬奇/剪映导出、多 DPI 缩放及打包 ZIP，未提交、推送或发布。
+
+产物：`outputs/current/小鹿的妙妙工具箱_独立EXE_v6.5.1_整合版`。
+
 ## 工具箱 v6.5.0 界面拥挤优化、星酱联动整合与问题修正（2026-11-19，本地更新）
 
 对应用户反馈独立 EXE 达芬奇模块顶部工具栏拥挤并升级至 v6.5.0：

@@ -14,6 +14,8 @@ namespace Xiaolu.Desktop {
         internal readonly Dictionary<string,uint[]> Bindings=new Dictionary<string,uint[]>(StringComparer.Ordinal);
         internal static readonly string[] Actions={"viewActiveWindowSelectionTimeline","editSelectItemAtPlayhead","editCopy","editPaste","clipFreezeFrame","clipChangeClipDuration"};
         internal static readonly string[] Labels={"聚焦时间线","选中片段（仅副本阶段）","复制","粘贴","冻结帧","修改片段时长"};
+        internal static readonly string[] TemplateActions={"editSelectAll","editMoveClipsDown","editMoveClipsUp"};
+        internal static readonly string[] TemplateLabels={"全选（套用片尾模板）","下移片段（跨轨落位）","上移片段（跨轨落位）"};
         internal static string DefaultDirectory {get{return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),"Blackmagic Design","DaVinci Resolve","Preferences");}}
         static XmlDocument Xml(byte[] bytes){var doc=new XmlDocument{XmlResolver=null};using(var stream=new MemoryStream(bytes))using(var reader=XmlReader.Create(stream,new XmlReaderSettings{DtdProcessing=DtdProcessing.Prohibit,XmlResolver=null}))doc.Load(reader);return doc;}
         internal static ResolveShortcuts Read(string directory){
@@ -44,6 +46,7 @@ namespace Xiaolu.Desktop {
             return result;
         }
         internal uint Need(string action){uint[] keys;if(!Bindings.TryGetValue(action,out keys)||keys.Length==0)throw new InvalidOperationException("当前方案未绑定："+action);foreach(uint key in keys){try{ToKeys(key);return key;}catch(InvalidOperationException){}}throw new InvalidOperationException("该操作没有受支持的单步快捷键："+action);}
+        internal bool HasBinding(string action){uint[] keys;if(!Bindings.TryGetValue(action,out keys)||keys.Length==0)return false;foreach(uint key in keys){try{ToKeys(key);return true;}catch(InvalidOperationException){}}return false;}
         internal void CheckUnchanged(){
             // Compare actual bytes, not timestamps: equal-size rewrites with a
             // restored file date must still invalidate the saved bindings.
