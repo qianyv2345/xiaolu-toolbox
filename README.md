@@ -21,7 +21,7 @@
 - **片尾定格自动套用模板与自定义音效轨道**（v6.6）：在「当前帧接片尾」中支持选择项目内模板时间线、识别参考基准点与音效提前帧数（保留调整片段、关键帧、变速与剪辑音量），自动将任意视频轨的定格画面落位到目标视频轨，并支持自动专用音轨 `END_SFX`、指定编号或按名称匹配目标音轨，且支持「全自动片尾」与「已有模板仅补静帧」双模式。
 - 延续 **v6.5.1** 精简五套界面主题（`曜石黑`、`纯净白`、`雾霭蓝`、`浅樱粉`、`浅薄荷`）、v6.5.0 达芬奇顶部工具栏分层与全模块响应式布局、交付前防呆确认弹窗。
 
-本地 **v6.6.3** 整合包位于 `outputs/current/小鹿的妙妙工具箱_独立EXE_v6.6.3_整合版`。GitHub Releases 最新发行包为 [v6.6.1](https://github.com/qianyv2345/xiaolu-toolbox/releases/tag/v6.6.1)。历史变更与验证范围见[项目状态](docs/PROJECT_STATUS.md)。
+最近一次 GitHub Releases 发行包为 **v6.6.3**：[下载完整 Windows 发行包 v6.6.3](https://github.com/qianyv2345/xiaolu-toolbox/releases/tag/v6.6.3)（本地构建目录为 `outputs/current/小鹿的妙妙工具箱_独立EXE_v6.6.3_整合版`，附 Helios 扩展 **v1.6.2**）。历史变更与验证范围见[项目状态](docs/PROJECT_STATUS.md)。
 
 ### 使用说明
 
