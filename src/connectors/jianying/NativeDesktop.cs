@@ -52,9 +52,10 @@ namespace Xiaolu.Jianying {
             if(SendMessageTimeout(Focus(window),13,new IntPtr(text.Capacity),text,2,1000,out result)==IntPtr.Zero)throw new InvalidOperationException("无法读回文件对话框输入。");return text.ToString();
         }
         internal static IList<DesktopWindow> Windows(int process=0){
-            var result=new List<DesktopWindow>();EnumWindows((h,p)=>{
+            var result=new List<DesktopWindow>();var title=new StringBuilder(1024);var type=new StringBuilder(256);
+            EnumWindows((h,p)=>{
                 if(!IsWindowVisible(h))return true;int id=ProcessId(h);if(process!=0&&id!=process)return true;
-                var title=new StringBuilder(1024);var type=new StringBuilder(256);GetWindowText(h,title,title.Capacity);GetClassName(h,type,type.Capacity);
+                title.Length=0;type.Length=0;GetWindowText(h,title,title.Capacity);GetClassName(h,type,type.Capacity);
                 Rectangle bounds;try{bounds=Bounds(h);}catch{return true;}
                 if(IsIconic(h)||(bounds.Width>100&&bounds.Height>50))result.Add(new DesktopWindow{Handle=h,ProcessId=id,Title=title.ToString(),ClassName=type.ToString(),Bounds=bounds});return true;
             },IntPtr.Zero);return result;
@@ -63,7 +64,7 @@ namespace Xiaolu.Jianying {
             var candidates=new List<DesktopWindow>();
             foreach(var window in Windows()){
                 if(window.Title!="剪映专业版"||(!IsIconic(window.Handle)&&(window.Bounds.Width<800||window.Bounds.Height<500)))continue;
-                try{if(Process.GetProcessById(window.ProcessId).ProcessName=="JianyingPro")candidates.Add(window);}catch{}
+                try{using(var proc=Process.GetProcessById(window.ProcessId))if(proc.ProcessName=="JianyingPro")candidates.Add(window);}catch{}
             }
             if(candidates.Count!=1)throw new InvalidOperationException("请打开一个剪映窗口，并关闭额外的剪映窗口。当前找到 "+candidates.Count+" 个。");return candidates[0];
         }
@@ -73,7 +74,7 @@ namespace Xiaolu.Jianying {
             CheckEscape();
             IntPtr foreground=GetForegroundWindow();
             if(foreground!=window&&GetAncestor(foreground,2)!=window){
-                string app="其他窗口";try{app=Process.GetProcessById(ProcessId(foreground)).ProcessName;}catch{}
+                string app="其他窗口";try{using(var proc=Process.GetProcessById(ProcessId(foreground)))app=proc.ProcessName;}catch{}
                 throw new ForegroundChangedException("前台已切换到“"+app+"”，自动化已暂停；请回到剪映后重新扫描重试。",ProcessId(foreground));
             }
         }
@@ -83,13 +84,24 @@ namespace Xiaolu.Jianying {
             RequireForeground(window);var keys=new List<Input>();foreach(ushort modifier in modifiers)keys.Add(KeyInput(modifier,false));keys.Add(KeyInput(key,false));keys.Add(KeyInput(key,true));for(int i=modifiers.Length-1;i>=0;i--)keys.Add(KeyInput(modifiers[i],true));Send(keys.ToArray());
         }
         internal static void Text(IntPtr window,string value){
-            RequireForeground(window);var keys=new List<Input>();
-            foreach(char character in value.Replace("\r\n","\n")){
-                if(character=='\n'){keys.Add(KeyInput(13,false));keys.Add(KeyInput(13,true));}
-                else {keys.Add(new Input{Type=1,Data=new InputUnion{Key=new KeyboardInput{Scan=character,Flags=4}}});keys.Add(new Input{Type=1,Data=new InputUnion{Key=new KeyboardInput{Scan=character,Flags=6}}});}
+            RequireForeground(window);string normalized=(value??"").Replace("\r\n","\n");var chunk=new List<Input>(128);
+            for(int i=0;i<normalized.Length;i++){
+                char c=normalized[i];bool pair=Char.IsHighSurrogate(c)&&i+1<normalized.Length&&Char.IsLowSurrogate(normalized[i+1]);
+                int needed=pair?4:2;
+                if(chunk.Count+needed>128){RequireForeground(window);Send(chunk.ToArray());chunk.Clear();Thread.Sleep(8);}
+                if(c=='\n'){chunk.Add(KeyInput(13,false));chunk.Add(KeyInput(13,true));}
+                else if(pair){
+                    char low=normalized[++i];
+                    chunk.Add(new Input{Type=1,Data=new InputUnion{Key=new KeyboardInput{Scan=c,Flags=4}}});
+                    chunk.Add(new Input{Type=1,Data=new InputUnion{Key=new KeyboardInput{Scan=c,Flags=6}}});
+                    chunk.Add(new Input{Type=1,Data=new InputUnion{Key=new KeyboardInput{Scan=low,Flags=4}}});
+                    chunk.Add(new Input{Type=1,Data=new InputUnion{Key=new KeyboardInput{Scan=low,Flags=6}}});
+                }else{
+                    chunk.Add(new Input{Type=1,Data=new InputUnion{Key=new KeyboardInput{Scan=c,Flags=4}}});
+                    chunk.Add(new Input{Type=1,Data=new InputUnion{Key=new KeyboardInput{Scan=c,Flags=6}}});
+                }
             }
-            // Bounded chunks avoid dropping a long manuscript in the Windows input queue.
-            for(int offset=0;offset<keys.Count;offset+=128){RequireForeground(window);Send(keys.GetRange(offset,Math.Min(128,keys.Count-offset)).ToArray());Thread.Sleep(8);}
+            if(chunk.Count>0){RequireForeground(window);Send(chunk.ToArray());}
         }
         internal static void Click(OcrFrame frame,Point local){
             RequireForeground(frame.Window);if(Bounds(frame.Window)!=frame.Bounds)throw new InvalidOperationException("窗口位置已变化，请重试。");

@@ -19,7 +19,7 @@ namespace Xiaolu.Desktop {
         readonly ToolStripMenuItem modeItem,pauseItem,stopItem,sizeItem;
         readonly float dpiScale;Palette palette;bool compact=true,active,preparing,invoking,pressed,moved,pressedAction;
         int percent=100;Point dragStart,windowStart;long pressedAt;
-        Size fromSize,targetSize;CaptureState recordingState;string timeText="00:00:00";
+        Size fromSize,targetSize;CaptureState recordingState;string timeText="00:00:00",lastStateLabel="就绪",lastTimeDrawn="00:00:00";bool lastDrawnPreparing,lastDrawnActive,lastDrawnStart,lastDrawnPause,lastDrawnStop;CaptureState lastDrawnState;
         internal ContextMenuStrip Actions {get{return menu;}}
         internal bool Compact {get{return compact;}}
         internal int SizePercent {get{return percent;}}
@@ -135,12 +135,15 @@ namespace Xiaolu.Desktop {
             else if(recordingState==CaptureState.Paused)state.ForeColor=Color.FromArgb(220,135,40);
             else state.ForeColor=p.Muted;
         }
-        void StyleMenu(RoundedTrayMenu target){target.BackColor=(palette??Palette.Find("浅樱粉")).Surface;target.Renderer=new FloatingMenuRenderer(palette??Palette.Find("浅樱粉"));foreach(ToolStripItem item in target.Items){item.ForeColor=Convert.ToString(item.Tag)=="exit"?Color.FromArgb(222,66,87):(palette??Palette.Find("浅樱粉")).Text;var parent=item as ToolStripMenuItem;if(parent!=null&&parent.DropDown is RoundedTrayMenu)StyleMenu((RoundedTrayMenu)parent.DropDown);}}
+        void StyleMenu(RoundedTrayMenu target){target.ApplyTheme(palette??Palette.Find("浅樱粉"));}
         internal void UpdateState(CaptureState value,TimeSpan elapsed,bool start,bool pause,bool stop,bool isPreparing){
             recordingState=value;preparing=isPreparing;
             bool wasActive=active;active=preparing||value==CaptureState.Starting||value==CaptureState.Recording||value==CaptureState.Paused||value==CaptureState.Stopping;
-            timeText=((int)elapsed.TotalHours).ToString("D2")+elapsed.ToString(@"\:mm\:ss");clock.Text=timeText;
-            state.Text=preparing||value==CaptureState.Starting?"准备中":value==CaptureState.Recording?"● 录制中":value==CaptureState.Paused?"已暂停":value==CaptureState.Stopping?"保存中":value==CaptureState.Failed?"录制失败":"就绪";
+            timeText=((int)elapsed.TotalHours).ToString("D2")+elapsed.ToString(@"\:mm\:ss");
+            string statusText=preparing||value==CaptureState.Starting?"准备中":value==CaptureState.Recording?"● 录制中":value==CaptureState.Paused?"已暂停":value==CaptureState.Stopping?"保存中":value==CaptureState.Failed?"录制失败":"就绪";
+            if(value==lastDrawnState&&isPreparing==lastDrawnPreparing&&active==lastDrawnActive&&start==lastDrawnStart&&pause==lastDrawnPause&&stop==lastDrawnStop&&timeText==lastTimeDrawn&&statusText==lastStateLabel)return;
+            lastDrawnState=value;lastDrawnPreparing=isPreparing;lastDrawnActive=active;lastDrawnStart=start;lastDrawnPause=pause;lastDrawnStop=stop;lastTimeDrawn=timeText;lastStateLabel=statusText;
+            clock.Text=timeText;state.Text=statusText;
             StartButton.Enabled=start;PauseButton.Enabled=pause;StopButton.Enabled=stop;PauseButton.Text=value==CaptureState.Paused?"继续":"暂停";
             UpdateColors();
             if(wasActive!=active)ResizePresentation(true);UpdateAccessibility();Invalidate();
@@ -179,15 +182,6 @@ namespace Xiaolu.Desktop {
         }
         protected override void OnFormClosing(FormClosingEventArgs e){if(e.CloseReason==CloseReason.UserClosing){e.Cancel=true;HideFloating();}base.OnFormClosing(e);}
         protected override void Dispose(bool disposing){if(disposing){if(logoDisplay!=null)logoDisplay.Dispose();logo.Dispose();animation.Dispose();menu.Dispose();foreach(Control control in Controls)if(control.Font!=Font)control.Font.Dispose();}base.Dispose(disposing);}
-    }
-    internal sealed class FloatingMenuRenderer:ToolStripProfessionalRenderer {
-        readonly Palette palette;internal FloatingMenuRenderer(Palette value){palette=value;RoundedEdges=false;}
-        protected override void OnRenderToolStripBackground(ToolStripRenderEventArgs e){e.Graphics.Clear(palette.Surface);}
-        protected override void OnRenderToolStripBorder(ToolStripRenderEventArgs e){e.Graphics.SmoothingMode=System.Drawing.Drawing2D.SmoothingMode.AntiAlias;using(var path=RoundedTrayMenu.Shape(new Rectangle(0,0,e.ToolStrip.Width-1,e.ToolStrip.Height-1),12))using(var pen=new Pen(palette.Line))e.Graphics.DrawPath(pen,path);}
-        protected override void OnRenderMenuItemBackground(ToolStripItemRenderEventArgs e){if(!e.Item.Selected)return;e.Graphics.SmoothingMode=System.Drawing.Drawing2D.SmoothingMode.AntiAlias;using(var path=RoundedTrayMenu.Shape(new Rectangle(0,2,e.Item.Width-1,e.Item.Height-4),8))using(var brush=new SolidBrush(palette.Selection))e.Graphics.FillPath(brush,path);}
-        protected override void OnRenderArrow(ToolStripArrowRenderEventArgs e){e.ArrowColor=palette.Text;base.OnRenderArrow(e);}
-        protected override void OnRenderSeparator(ToolStripSeparatorRenderEventArgs e){using(var pen=new Pen(palette.Line))e.Graphics.DrawLine(pen,8,e.Item.Height/2,e.Item.Width-8,e.Item.Height/2);}
-        protected override void OnRenderItemText(ToolStripItemTextRenderEventArgs e){TextRenderer.DrawText(e.Graphics,e.Text,e.TextFont,new Rectangle(12,0,e.Item.Width-24,e.Item.Height),e.Item.Enabled?e.Item.ForeColor:palette.Muted,TextFormatFlags.Left|TextFormatFlags.VerticalCenter|TextFormatFlags.NoPrefix|TextFormatFlags.SingleLine);}
     }
 }
 #endif

@@ -148,7 +148,9 @@ local function sync_step(p,s,immediate)
         if not node then local ok;ok,node=coroutine.resume(s.scan);assert(ok,node) end
         if coroutine.status(s.scan)=='dead' then
             flush()
-            for path in pairs(s.records) do if not s.seen[path] and not M.exists(path) then s.counts.removed=s.counts.removed+1 end end
+            local dead={}
+            for path in pairs(s.records) do if not s.seen[path] and not M.exists(path) then s.counts.removed=s.counts.removed+1;dead[#dead+1]=path end end
+            for _,path in ipairs(dead) do s.records[path]=nil end
             s.scanClose();s.scanClose=nil;s.scan=nil;s.retry=false;save_session(s);s.next=s.rescanPending and 0 or now+(s.counts.waiting>0 and math.min(2,s.interval) or s.interval);s.rescanPending=nil
             s.message='本轮完成：新增 '..s.counts.imported..'，已有 '..s.counts.existing..'，修改 '..s.counts.updated..'，等待 '..s.counts.waiting..'，失败 '..s.counts.failed..'，源文件移除 '..s.counts.removed
             M.sync_trace('scan_complete',{projectId=s.projectId,source=s.source,counts=s.counts,elapsedMs=M.sync_milliseconds()-s.startedAt,batches=s.batches,nodes=s.nodes})
@@ -157,7 +159,8 @@ local function sync_step(p,s,immediate)
         end
         -- Flush before changing destination or handling special single imports.
         -- Keep the already-read boundary node for the next bounded slice.
-        if #pending>0 and (not M.sync_can_batch(node) or s.bins[node.parent]~=pendingFolder) then s.pendingNode=node;break end
+        local isolatedRetry=node.kind=='file' and s.failed[M.sync_key(node.path)]~=nil
+        if #pending>0 and (not M.sync_can_batch(node) or s.bins[node.parent]~=pendingFolder or isolatedRetry) then s.pendingNode=node;break end
         s.nodes=s.nodes+1
         local targetPath=s.target.path..' / '..s.rootName
         if node.kind=='folder' then
@@ -179,6 +182,7 @@ local function sync_step(p,s,immediate)
                 local row={kind='素材',path=node.relative,target=targetPath,status=message};s.rows[#s.rows+1]=row
                 if kind=='queued' then pending[#pending].row=row end
             end
+            if isolatedRetry and #pending>0 then break end
         elseif node.kind=='error' then s.counts.failed=s.counts.failed+1 end
         if M.sync_milliseconds()-batchStart>=80 or imported>=4 or #pending>=16 then break end
     end
@@ -337,17 +341,20 @@ local XINGJIANG_BUNDLED_PRESETS={
     {name='星酱竖屏',file='星酱竖屏.xml'},
 }
 local presetInstallFailed={}
-local function ensure_xingjiang_presets(p,id)
+local PRESET_RETRY_COOLDOWN=60
+local function ensure_xingjiang_presets(p,id,presetList)
     if not p or not id or id=='' then return nil end
     if not resolve or resolve.ImportRenderPreset==nil then return nil end
     local okRender,rendering=pcall(function() return p:IsRenderingInProgress()==true end)
     if okRender and rendering then return nil end
     local existing={}
-    for _,name in ipairs(M.render_presets(p)) do existing[name]=true end
+    for _,name in ipairs(presetList or M.render_presets(p)) do existing[name]=true end
+    local now=os.time()
     local missing={}
     for _,item in ipairs(XINGJIANG_BUNDLED_PRESETS) do
         local failKey=id..'\0'..item.name
-        if not existing[item.name] and not presetInstallFailed[failKey] then
+        local failedAt=presetInstallFailed[failKey]
+        if not existing[item.name] and (not failedAt or now-failedAt>=PRESET_RETRY_COOLDOWN) then
             missing[#missing+1]=item
         end
     end
@@ -366,9 +373,10 @@ local function ensure_xingjiang_presets(p,id)
                 end
             end
             if nowPresent then
+                presetInstallFailed[id..'\0'..item.name]=nil
                 installed[#installed+1]=item.name
             else
-                presetInstallFailed[id..'\0'..item.name]=true
+                presetInstallFailed[id..'\0'..item.name]=now
                 warnings[#warnings+1]='预设“'..item.name..'”自动导入未成功'..(okImport and '' or ('：'..clean(imported)))
             end
         end
@@ -379,13 +387,15 @@ end
 local function snapshot()
     local state=tick();local p=project();state.timelines={};state.folders={};state.presets={}
     if not p then return state end
-    local presetInstall=ensure_xingjiang_presets(p,p:GetUniqueId())
-    if presetInstall then state.xingJiangPresetInstall=presetInstall end
-    for _,entry in ipairs(M.catalog(p)) do
+    local presets=M.render_presets(p)
+    local presetInstall=ensure_xingjiang_presets(p,p:GetUniqueId(),presets)
+    if presetInstall then state.xingJiangPresetInstall=presetInstall;presets=M.render_presets(p) end
+    local entries,_,catalogFolders=M.catalog(p)
+    for _,entry in ipairs(entries) do
         state.timelines[#state.timelines+1]={id=entry.timelineId,index=entry.index,name=entry.name,folder=entry.sourceFolder,outputName=entry.outputName,tracks=entry.timeline:GetTrackCount('subtitle') or 0}
     end
-    for _,entry in ipairs(M.media_folders(p)) do state.folders[#state.folders+1]={id=entry.folderId or '',path=entry.path} end
-    state.presets=M.render_presets(p);return state
+    for _,entry in ipairs(catalogFolders or M.media_folders(p)) do state.folders[#state.folders+1]={id=entry.folderId or '',path=entry.path} end
+    state.presets=presets;return state
 end
 local overlay=assert(loadstring(XIAOLU_READ(dir..'\\video_overlay.lua'),'@video_overlay.lua'))()(M,guard,chosen,progress)
 local freeze,freezeTemplate
@@ -404,6 +414,7 @@ local function execute(req)
     if action=='snapshot' then return snapshot() end
     if action=='exit' then for _,s in pairs(sessions) do s.desired=false;pause(s,'已停止') end;return {message='已退出'} end
     if action=='video_overlay_cancel' then return overlay.cancel(req) end
+    if action=='sync_stop' then local s=sessions[req.projectId];if s then s.desired=false;pause(s,'已停止') end;return tick() end
     local p=guard(req.projectId)
     if action=='audio_stems_rename_check' then
         assert(not p:IsRenderingInProgress(),'达芬奇仍在渲染，请等渲染结束后整理文件名')
@@ -506,7 +517,6 @@ local function execute(req)
         if not ok then error(result,0) end
         return {message='已添加：'..p:GetName()..' / '..folder:GetName()}
     end
-    if action=='sync_stop' then local s=sessions[req.projectId];if s then s.desired=false;pause(s,'已停止') end;return tick() end
     if action=='sync_saved' then
         local s=sessions[req.projectId]
         if s and s.desired and type(a.path)=='string' then
@@ -559,14 +569,19 @@ local function execute(req)
         local plan=M.rename_plan(entries,a.options);M.rename_validate(p,plan)
         for i,item in ipairs(plan) do assert(not a.oldNames or a.oldNames[i]==item.oldName,'原名称已变化，请重新预览');assert(not a.newNames or a.newNames[i]==item.newName,'改名预览已变化') end
         local results,failed={},0
-        for i,item in ipairs(plan) do guard(req.projectId);local result=M.rename_apply(p,{item})[1];if not result.ok then failed=failed+1 end;results[#results+1]={id=item.timelineId,message=result.message};progress(req,i,#plan,result.message,item) end
+        M.rename_apply(p,plan,function() guard(req.projectId) end,function(i,result,total)
+            if not result.ok then failed=failed+1 end
+            results[#results+1]={id=result.entry.timelineId,message=result.message}
+            progress(req,i,total,result.message,result.entry)
+        end,{validated=true})
         return {message='改名处理完成，失败 '..failed..' 条',results=results,failed=failed}
     elseif action=='copy' then
         assert(#entries==1,'请选择一条源时间线');local target=a.targetId=='' and {folder=entries[1].sourceFolderObject,path=entries[1].sourceFolder} or folder_by_id(p,a.targetId)
         local options=a.options;options.target=target
         local plan=M.copy_plan(entries[1],options);M.copy_validate(p,plan)
+        local copyCtx={validated=true,target=target,pool=p:GetMediaPool()}
         local oldTimeline=p:GetCurrentTimeline();local oldFolder=p:GetMediaPool():GetCurrentFolder()
-        local ok,err=pcall(function() for i,item in ipairs(plan) do guard(req.projectId);M.copy_one(p,item);progress(req,i,#plan,'已复制：'..item.newName,item) end end)
+        local ok,err=pcall(function() for i,item in ipairs(plan) do M.copy_one(p,item,function() guard(req.projectId) end,copyCtx);progress(req,i,#plan,'已复制：'..item.newName,item) end end)
         local current=project();if current and current:GetUniqueId()==req.projectId then
             if oldTimeline then pcall(function() p:SetCurrentTimeline(oldTimeline) end) end
             if oldFolder then pcall(function() p:GetMediaPool():SetCurrentFolder(oldFolder) end) end
@@ -588,11 +603,11 @@ local function execute(req)
             end,function() guard(req.projectId) end)
             return {message='轨道处理完成：已修改 '..totals.changed..'，已到位 '..totals.unchanged..'，不存在 '..totals.missing..'，失败 '..totals.failed,results=results,failed=totals.failed}
         end
-        local results={};for i,entry in ipairs(entries) do
-            guard(req.projectId);local batch,totals,warning
-            batch,totals,warning=M.track_add(p,{entry},a.kind,a.count,a.audioType,a.placement,a.anchor)
-            local message=batch[1].message..(warning and '；'..warning or '');results[#results+1]={id=entry.timelineId,message=message};progress(req,i,#entries,message,entry)
-        end
+        local results={}
+        local _,_,warning=M.track_add(p,entries,a.kind,a.count,a.audioType,a.placement,a.anchor,function() guard(req.projectId) end,function(entry,result,i,total)
+            results[#results+1]={id=entry.timelineId,message=result.message};progress(req,i,total,result.message,entry)
+        end)
+        if warning and #results>0 then results[#results].message=results[#results].message..'；'..warning end
         return {message='轨道处理完成',results=results}
         end,function() guard(req.projectId) end)
     elseif action=='audio_stems' then
@@ -631,7 +646,8 @@ local function execute(req)
         local options=a.options;M.validate(options)
         local job=M.job(options.drt and options.drtDir or (options.srt and options.srtDir or options.mediaDir));local plans={}
         local complete,err=pcall(function() for i,entry in ipairs(entries) do guard(req.projectId);plans[#plans+1]=M.prepare(entry.timeline,options,resolve,job,i,entry);progress(req,i,#entries,'已处理：'..entry.name,entry) end end)
-        if #plans>0 then M.start_worker(plans,options,job);exportJob=job end
+        if complete and #plans>0 then M.start_worker(plans,options,job);exportJob=job
+        elseif not complete and #plans==0 and M.delete_temp_dir then M.delete_temp_dir(job) end
         assert(complete,err);return {message='导出已启动，报告：'..job,job=job}
     end
     error('未知操作')
@@ -640,11 +656,16 @@ print('XIAOLU_READY')
 for line in io.lines() do
     local parsed,req=pcall(decode,line)
     if parsed and type(req)=='table' then
-        auditRequest=req;audit_emit("request_begin",{args=req.args or {}})
+        local reqAction=req.action
+        auditRequest=req
+        if reqAction~='tick' then audit_emit("request_begin",{args=req.args or {}}) end
         local ok,data=pcall(execute,req)
-        audit_emit("request_end",{ok=ok,error=ok and "" or clean(data),result=(ok and req.action~="tick" and req.action~="snapshot") and data or nil});auditRequest=nil
-        emit({type='response',id=tostring(req.id or ''),ok=ok,data=ok and data or {},error=ok and '' or clean(data)})
-        if req.action=='exit' then break end
-    else emit({type='protocol_error',message='请求数据无效'}) end
+        if reqAction~='tick' or not ok or (type(data)=='table' and data.xingJiangRenderJobs and #data.xingJiangRenderJobs>0) then
+            audit_emit("request_end",{ok=ok,error=ok and "" or clean(data),result=(ok and reqAction~="tick" and reqAction~="snapshot") and data or nil})
+        end
+        auditRequest=nil
+        pcall(emit,{type='response',id=tostring(req.id or ''),ok=ok,data=ok and data or {},error=ok and '' or clean(data)})
+        if reqAction=='exit' then break end
+    else pcall(emit,{type='protocol_error',message='请求数据无效'}) end
 end
 for _,s in pairs(sessions) do s.desired=false;pcall(pause,s,'程序已退出') end

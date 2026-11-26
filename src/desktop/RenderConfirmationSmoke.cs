@@ -2,10 +2,16 @@ using System;
 using System.IO;
 using System.Linq;
 using System.Drawing;
+using System.Threading.Tasks;
 using System.Windows.Forms;
 
 namespace Xiaolu.Desktop {
     internal sealed partial class MainForm {
+        static void WaitForPickerSmoke(Func<bool> ready){
+            var wait=System.Diagnostics.Stopwatch.StartNew();
+            while(!ready()&&wait.ElapsedMilliseconds<5000){Application.DoEvents();System.Threading.Thread.Sleep(10);}
+            Check(ready(),"picker-related operation completed");
+        }
         internal void CheckRenderConfirmation(string folder){
             string replacement=Path.Combine(folder,"重选目录");Directory.CreateDirectory(replacement);
             var editConfigs=new[]{Data.Map("preset","相同预设","target",folder),Data.Map("preset","相同预设","target",folder)};
@@ -15,9 +21,9 @@ namespace Xiaolu.Desktop {
                 var doubleClick=typeof(DataGridView).GetMethod("OnCellDoubleClick",System.Reflection.BindingFlags.NonPublic|System.Reflection.BindingFlags.Instance);
                 Action<int,int> click=(column,row)=>doubleClick.Invoke(grid,new object[]{new DataGridViewCellEventArgs(column,row)});
                 click(0,1);click(1,-1);Check(picks==0,"only directory cells open folder picker");
-                click(1,1);Check(updates==1&&Data.Text(editConfigs[1],"target")==replacement&&Data.Text(editConfigs[0],"target")==folder,"directory change updates pending task and only selected duplicate-preset row");
+                click(1,1);WaitForPickerSmoke(()=>grid.Enabled);Check(updates==1&&Data.Text(editConfigs[1],"target")==replacement&&Data.Text(editConfigs[0],"target")==folder,"directory change updates pending task and only selected duplicate-preset row");
                 chosen=null;click(1,1);Check(updates==1&&Convert.ToString(grid.Rows[1].Cells[1].Value)==replacement,"folder picker cancel preserves selected directory");
-                chosen=Path.Combine(folder,"missing-directory");click(1,1);Check(updates==1&&Data.Text(editConfigs[1],"target")==replacement,"invalid directory cannot replace task path");
+                chosen=Path.Combine(folder,"missing-directory");click(1,1);WaitForPickerSmoke(()=>grid.Enabled);Check(updates==1&&Data.Text(editConfigs[1],"target")==replacement,"invalid directory cannot replace task path");
                 confirm.Close();
             }
             using(var render=CreateRenderDialog()){
@@ -59,7 +65,8 @@ namespace Xiaolu.Desktop {
                     var confirm=Application.OpenForms.Cast<Form>().FirstOrDefault(f=>f.Text=="确认添加渲染任务");
                     if(confirm!=null){shown=true;timer.Stop();((Button)confirm.Controls.Find("RenderCancel",true)[0]).PerformClick();}
                 };
-                timer.Start();((Button)render.Controls.Find("RenderQueue",true)[0]).PerformClick();timer.Stop();
+                var queue=(Button)render.Controls.Find("RenderQueue",true)[0];
+                timer.Start();queue.PerformClick();WaitForPickerSmoke(()=>queue.Enabled);timer.Stop();
                 Check(shown,"adding tasks always opens second confirmation even with remembered directories; message="+((Label)render.Controls.Find("RenderMessage",true)[0]).Text+"; enabled="+render.Enabled+"; visible="+render.Visible);
                 Check(((Label)render.Controls.Find("RenderMessage",true)[0]).Text.Contains("尚未添加"),"cancel returns without submitting render tasks");render.Close();
             }
@@ -97,7 +104,7 @@ namespace Xiaolu.Desktop {
 
                 // Cancelling re-pick on deleted directory never sticks or locks buttons.
                 nextPick=null;
-                queue.PerformClick();
+                queue.PerformClick();WaitForPickerSmoke(()=>queue.Enabled);
                 Check(picks==1&&lastInitial==parent,"deleted directory picker starts at nearest existing parent");
                 Check(queue.Enabled&&close.Text=="关闭"&&msg.Text.Contains("原渲染目录不存在"),"cancelling deleted directory re-pick leaves render dialog responsive");
 
@@ -107,10 +114,10 @@ namespace Xiaolu.Desktop {
                 dbl(0,1);dbl(1,1);
                 Check(picks==1,"double-clicking checkbox or preset column does not open folder picker");
                 nextPick=emptyPicked;
-                dbl(2,1);
+                dbl(2,1);WaitForPickerSmoke(()=>grid.Enabled);
                 Check(picks==2&&Convert.ToString(grid.Rows[1].Cells[2].Value)==emptyPicked,"double-clicking empty directory cell sets path");
                 nextPick=picked;
-                dbl(2,0);
+                dbl(2,0);WaitForPickerSmoke(()=>grid.Enabled);
                 Check(picks==3&&Convert.ToString(grid.Rows[0].Cells[2].Value)==picked,"double-clicking deleted directory cell updates path");
                 Check(msg.Text.Contains(picked),"double-click directory update reports new path");
                 render.Close();
@@ -148,6 +155,12 @@ namespace Xiaolu.Desktop {
             Directory.CreateDirectory(Path.Combine(noSubOnly,"01_时间线"));
             var partialMatch=ExportDirectoryMatcher.Match(noSubOnly);
             Check(partialMatch.Drt==Path.Combine(noSubOnly,"01_时间线")&&partialMatch.Srt==""&&partialMatch.Media=="","无字幕 never matches subtitle slot and numbered prefix matches");
+
+            string unavailableShare=@"\\unavailable-export-nas\share\交付";
+            string localRoot=Path.GetPathRoot(Environment.SystemDirectory);
+            Check(PathPicker.StartFolder("",unavailableShare,true)==localRoot,"remembered UNC path falls back to a fixed local root");
+            Check(PathPicker.StartFolder(unavailableShare,folder)==folder,"explicit UNC path uses the local fallback for the native picker");
+            Check(PathPicker.StartFolder(drtDir,unavailableShare,true)==deliveryRoot,"auto-match starts from the parent of an existing local export directory");
 
             // Check DeliveryConfirmation UI across all five themes and minimum size.
             foreach(var palette in Palette.All){
@@ -205,7 +218,9 @@ namespace Xiaolu.Desktop {
             Preferences.Projects[CurrentId]=projPrefs;Preferences.Save();
 
             int exportSubmits=0;string pickResult=deliveryRoot;
-            using(var export=CreateExportDialog((pid,args)=>{exportSubmits++;return System.Threading.Tasks.Task.FromResult((object)Data.Map("message","ok"));},(owner,title,initial)=>pickResult))using(var timer=new Timer{Interval=40}){
+            var slowMatch=new TaskCompletionSource<bool>();
+            using(var export=CreateExportDialog((pid,args)=>{exportSubmits++;return Task.FromResult((object)Data.Map("message","ok"));},
+                (owner,title,initial)=>pickResult,root=>{slowMatch.Task.GetAwaiter().GetResult();return ExportDirectoryMatcher.Match(root);}))using(var timer=new Timer{Interval=40}){
                 export.Show(this);
                 var autoBtn=(Button)export.Controls.Find("ExportAutoMatch",true)[0];
                 var applyBtn=(Button)export.Controls.Find("ExportApply",true)[0];
@@ -216,17 +231,22 @@ namespace Xiaolu.Desktop {
                 var msgLbl=(Label)export.Controls.Find("ExportMessage",true)[0];
 
                 autoBtn.PerformClick();
+                Check(!autoBtn.Enabled&&!applyBtn.Enabled&&closeBtn.Enabled&&msgLbl.Text.Contains("正在读取"),"pending directory matching leaves the window closable and prevents duplicate actions");
+                slowMatch.SetResult(true);
+                WaitForPickerSmoke(()=>autoBtn.Enabled);
                 Check(drtBox.Text==drtDir&&srtBox.Text==srtDir&&mediaBox.Text==mediaDir,"export auto-match populates all three directories from one parent pick");
                 Check(msgLbl.Text.Contains("全部 3 个"),"export auto-match reports matched count");
 
                 // Partial match clears stale foreign path.
                 pickResult=noSubOnly;
                 autoBtn.PerformClick();
+                WaitForPickerSmoke(()=>autoBtn.Enabled);
                 Check(drtBox.Text==Path.Combine(noSubOnly,"01_时间线")&&srtBox.Text==""&&mediaBox.Text=="","partial auto-match clears stale paths from other roots");
 
                 // Restore full delivery match for layout & delivery reminder test.
                 pickResult=deliveryRoot;
                 autoBtn.PerformClick();
+                WaitForPickerSmoke(()=>autoBtn.Enabled);
                 foreach(var palette in Palette.All){
                     CurrentPalette=palette;StyleDialog(export);
                     export.Size=export.MinimumSize;Application.DoEvents();
@@ -246,12 +266,32 @@ namespace Xiaolu.Desktop {
                 };
                 timer.Start();
                 applyBtn.PerformClick();
+                WaitForPickerSmoke(()=>applyBtn.Enabled);
                 Check(exportSubmits==0&&msgLbl.Text.Contains("已取消导出"),"cancelling delivery reminder aborts batch export");
                 applyBtn.PerformClick();
-                var wait=System.Diagnostics.Stopwatch.StartNew();
-                while(exportSubmits==0&&wait.ElapsedMilliseconds<4000){Application.DoEvents();System.Threading.Thread.Sleep(10);}
+                WaitForPickerSmoke(()=>exportSubmits==1);
                 timer.Stop();
                 Check(reminderHits==2&&exportSubmits==1,"confirming delivery reminder proceeds with batch export");
+            }
+
+            Preferences.LastDirectory=unavailableShare;
+            projPrefs=Data.Obj(Preferences.Project(CurrentId));
+            foreach(string key in new[]{"drtDir","srtDir","mediaDir"})projPrefs[key]="";
+            Preferences.Projects[CurrentId]=projPrefs;
+            string pickerStart=null;
+            var releaseMatch=new TaskCompletionSource<bool>();
+            using(var export=CreateExportDialog(null,(owner,title,initial)=>{pickerStart=initial;return title.Contains("父文件夹")?deliveryRoot:null;},
+                root=>{releaseMatch.Task.GetAwaiter().GetResult();return ExportDirectoryMatcher.Match(root);})){
+                try{
+                    export.Show(this);
+                    ((Button)export.Controls.Find("ExportPick_drt",true)[0]).PerformClick();
+                    Check(pickerStart==localRoot&&Preferences.LastDirectory==unavailableShare,"single export picker bypasses remembered UNC path and preserves it on cancel");
+                    pickerStart=null;
+                    ((Button)export.Controls.Find("ExportAutoMatch",true)[0]).PerformClick();
+                    Check(pickerStart==localRoot,"auto-match opens with a local start when the remembered NAS is offline");
+                    ((Button)export.Controls.Find("ExportClose",true)[0]).PerformClick();
+                    Check(export.IsDisposed,"closing during a pending match dismisses the export dialog");
+                }finally{releaseMatch.TrySetResult(true);}
             }
         }
         void CheckRenderStop(string folder){

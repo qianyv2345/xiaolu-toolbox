@@ -4,6 +4,7 @@ using System.Linq;
 using System.Drawing;
 using System.Text.RegularExpressions;
 using System.Collections.Generic;
+using System.Threading.Tasks;
 using System.Windows.Forms;
 
 namespace Xiaolu.Desktop {
@@ -45,10 +46,19 @@ namespace Xiaolu.Desktop {
             var status=new Label{Dock=DockStyle.Fill,Text="可同时添加视频和图片；图片默认放在视频上方，铺满至原结尾。",AutoEllipsis=true};
             Action invalidate=()=>{token="";apply.Enabled=false;foreach(DataGridViewRow r in grid.Rows)r.Cells[3].Value="";};
             Action<DataGridViewRow> refresh=r=>{var item=(OverlayRow)r.Tag;r.Cells[1].Value=video.Checked?(item.Video==""?"未选择":item.Video):"未启用";r.Cells[2].Value=image.Checked?(item.Image==""?"未选择":item.Image):"未启用";r.Cells[1].ToolTipText=item.Video;r.Cells[2].ToolTipText=item.Image;};
-            Action match=()=>{invalidate();try{
+            bool readingDirectory=false;
+            Action<bool> controls=null;
+            Func<Task> match=async()=>{
+                if(running||readingDirectory)return;
+                invalidate();
+                readingDirectory=true;controls(false);
+                try{
                 if(!video.Checked&&!image.Checked)throw new InvalidOperationException("请至少勾选视频或图片。");
-                if(!Directory.Exists(directory.Text))throw new IOException("请选择素材所在目录。");
-                var all=Directory.GetFiles(directory.Text);
+                string root=directory.Text;
+                if(String.IsNullOrWhiteSpace(root))throw new IOException("请选择素材所在目录。");
+                status.Text="正在读取素材目录…";
+                var all=await Task.Run(()=>Directory.GetFiles(root));
+                if(dialog.IsDisposed)return;
                 foreach(bool isImage in new[]{false,true}){
                     if(isImage?!image.Checked:!video.Checked)continue;
                     var files=all.Where(f=>(isImage?OverlayMatching.ImageExtensions:OverlayMatching.Extensions).Contains(Path.GetExtension(f),StringComparer.OrdinalIgnoreCase)).OrderBy(f=>Path.GetFileName(f),new NaturalComparer()).ToArray();
@@ -60,18 +70,30 @@ namespace Xiaolu.Desktop {
                     }
                 }
                 status.Text="图片和视频分别按数字排序匹配；只扫描目录这一层。执行时在素材库主目录新建“目录名_随机码”，两类素材共用。";
-            }catch(Exception error){status.Text=error.Message;}};
-            var browse=UI.Button("选择目录",(s,e)=>{try{string path=FolderPicker.Choose(dialog,"选择素材目录",Directory.Exists(directory.Text)?directory.Text:Preferences.LastDirectory);if(path!=null){directory.Text=path;match();}}catch(Exception error){status.Text=error.Message;}},130);
-            var rematch=UI.Button("重新匹配",(s,e)=>match(),120);
+            }catch(Exception error){if(!dialog.IsDisposed)status.Text=error.Message;}
+            finally{readingDirectory=false;if(!dialog.IsDisposed)controls(true);}};
+            var browse=UI.Button("选择目录",async(s,e)=>{try{string path=PathPicker.ChooseFolder(dialog,"选择素材目录",directory.Text,Preferences.LastDirectory);if(path!=null){directory.Text=path;await match();}}catch(Exception error){if(!dialog.IsDisposed)status.Text=error.Message;}},130);
+            var rematch=UI.Button("重新匹配",async(s,e)=>await match(),120);
             Action<bool> manual=isImage=>{if(grid.SelectedRows.Count!=1){status.Text="请先选中一行。";return;}var exts=isImage?OverlayMatching.ImageExtensions:OverlayMatching.Extensions;
-                using(var picker=new OpenFileDialog{Title=isImage?"指定图片":"指定视频",Filter="素材文件|"+String.Join(";",exts.Select(ext=>"*"+ext))})if(picker.ShowDialog(dialog)==DialogResult.OK){invalidate();var r=grid.SelectedRows[0];var item=(OverlayRow)r.Tag;if(isImage){image.Checked=true;sharedImage="";item.Image=picker.FileName;}else{video.Checked=true;item.Video=picker.FileName;}refresh(r);r.Cells[4].Value="手动指定，待检查";}};
+                try{
+                    string path=PathPicker.ChooseFile(dialog,isImage?"指定图片":"指定视频","素材文件|"+String.Join(";",exts.Select(ext=>"*"+ext)),directory.Text);
+                    if(path==null)return;
+                    invalidate();var r=grid.SelectedRows[0];var item=(OverlayRow)r.Tag;
+                    if(isImage){image.Checked=true;sharedImage="";item.Image=path;}else{video.Checked=true;item.Video=path;}
+                    refresh(r);r.Cells[4].Value="手动指定，待检查";
+                }catch(Exception error){status.Text=error.Message;}};
             var manualVideo=UI.Button("指定视频",(s,e)=>manual(false),120);var manualImage=UI.Button("指定图片",(s,e)=>manual(true),120);
-            var commonImage=UI.Button("同一张图用于全部",(s,e)=>{using(var picker=new OpenFileDialog{Title="选择用于全部时间线的图片",Filter="图片文件|"+String.Join(";",OverlayMatching.ImageExtensions.Select(ext=>"*"+ext))})if(picker.ShowDialog(dialog)==DialogResult.OK){invalidate();image.Checked=true;sharedImage=picker.FileName;foreach(DataGridViewRow r in grid.Rows){((OverlayRow)r.Tag).Image=sharedImage;refresh(r);r.Cells[4].Value="共用图片，待检查";}}},190);
+            var commonImage=UI.Button("同一张图用于全部",(s,e)=>{try{
+                string path=PathPicker.ChooseFile(dialog,"选择用于全部时间线的图片","图片文件|"+String.Join(";",OverlayMatching.ImageExtensions.Select(ext=>"*"+ext)),directory.Text);
+                if(path==null)return;
+                invalidate();image.Checked=true;sharedImage=path;
+                foreach(DataGridViewRow r in grid.Rows){((OverlayRow)r.Tag).Image=sharedImage;refresh(r);r.Cells[4].Value="共用图片，待检查";}
+            }catch(Exception error){status.Text=error.Message;}},190);
             Action updateTypes=()=>{invalidate();mode.Enabled=video.Checked;track.Enabled=video.Checked&&mode.SelectedIndex==3;imageMode.Enabled=image.Checked;imageTrack.Enabled=image.Checked&&imageMode.SelectedIndex==3;foreach(DataGridViewRow r in grid.Rows)refresh(r);};
             video.CheckedChanged+=(s,e)=>updateTypes();image.CheckedChanged+=(s,e)=>updateTypes();
             directory.TextChanged+=(s,e)=>{invalidate();sharedImage="";foreach(DataGridViewRow r in grid.Rows){var item=(OverlayRow)r.Tag;item.Video=item.Image="";refresh(r);r.Cells[4].Value="目录已变化，请重新匹配";}};
-            matching.SelectedIndexChanged+=(s,e)=>{invalidate();if(Directory.Exists(directory.Text))match();};mode.SelectedIndexChanged+=(s,e)=>updateTypes();imageMode.SelectedIndexChanged+=(s,e)=>updateTypes();track.ValueChanged+=(s,e)=>invalidate();imageTrack.ValueChanged+=(s,e)=>invalidate();
-            Action<bool> controls=enabled=>{browse.Enabled=rematch.Enabled=manualVideo.Enabled=manualImage.Enabled=commonImage.Enabled=directory.Enabled=video.Enabled=image.Enabled=matching.Enabled=preview.Enabled=enabled;mode.Enabled=enabled&&video.Checked;track.Enabled=enabled&&video.Checked&&mode.SelectedIndex==3;imageMode.Enabled=enabled&&image.Checked;imageTrack.Enabled=enabled&&image.Checked&&imageMode.SelectedIndex==3;};
+            matching.SelectedIndexChanged+=async(s,e)=>{invalidate();if(!String.IsNullOrWhiteSpace(directory.Text))await match();};mode.SelectedIndexChanged+=(s,e)=>updateTypes();imageMode.SelectedIndexChanged+=(s,e)=>updateTypes();track.ValueChanged+=(s,e)=>invalidate();imageTrack.ValueChanged+=(s,e)=>invalidate();
+            controls=enabled=>{browse.Enabled=rematch.Enabled=manualVideo.Enabled=manualImage.Enabled=commonImage.Enabled=directory.Enabled=video.Enabled=image.Enabled=matching.Enabled=preview.Enabled=enabled;mode.Enabled=enabled&&video.Checked;track.Enabled=enabled&&video.Checked&&mode.SelectedIndex==3;imageMode.Enabled=enabled&&image.Checked;imageTrack.Enabled=enabled&&image.Checked&&imageMode.SelectedIndex==3;};
             preview.Click+=async(s,e)=>{if(running)return;invalidate();running=true;controls(false);try{CheckContext(project);if(!video.Checked&&!image.Checked)throw new InvalidOperationException("请至少勾选一种素材。");
                 var mappings=new List<object>();foreach(DataGridViewRow r in grid.Rows){var item=(OverlayRow)r.Tag;item.VideoResult=item.ImageResult="";
                     if(video.Checked){ExplorerImport.Validate(item.Video);mappings.Add(Data.Map("id",item.Timeline.Id,"path",item.Video,"kind","video","mode",OverlayMatching.TrackMode(mode.SelectedIndex,false,video.Checked),"track",(int)track.Value));}

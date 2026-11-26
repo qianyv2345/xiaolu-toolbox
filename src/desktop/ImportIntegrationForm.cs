@@ -58,7 +58,7 @@ namespace Xiaolu.Desktop {
                     ExplorerImport.Unregister();
                     SetStatus(enable?"已启用第一层“添加到达芬奇”；请关闭旧菜单后重新右键。若未刷新，请注销后重登。":"已移除“添加到达芬奇”右键菜单。");
                 }
-            }catch(Exception error){SetStatus("右键菜单设置失败："+error.Message);MessageBox.Show(this,error.Message,"右键菜单",MessageBoxButtons.OK,MessageBoxIcon.Warning);}
+            }catch(Exception error){SetStatus("右键菜单设置失败："+error.Message);UI.ShowInfo(this,CurrentPalette,"右键菜单",error.Message,true);}
             finally{changingExplorerMenu=false;}
         }
     }

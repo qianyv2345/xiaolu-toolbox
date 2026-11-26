@@ -10,15 +10,23 @@ $lines = New-Object System.Collections.Generic.List[string]
 $fatal = $null
 $progressWarning = $null
 $progressSequence = 0
-$resultSequence = 0
+$progressWatch = [Diagnostics.Stopwatch]::StartNew()
+$lastProgressMs = -1000
 $runToken = [Guid]::NewGuid().ToString('N')
+$script:nativeLoaded = $false
+function Resolve-LongPath([string]$Path) {
+    if (-not $Path) { return $Path }
+    if ($Path.Length -lt 240 -or $Path.StartsWith('\\?\')) { return $Path }
+    if ($Path.StartsWith('\\')) { return '\\?\UNC\' + $Path.Substring(2) }
+    return '\\?\' + $Path
+}
 # Every published file is new and immutable. Never replace an occupied report.
 function Save-Text([string]$Path,[string]$Text) {
     $temporary = $Path + '.' + [Guid]::NewGuid().ToString('N') + '.tmp'
     try {
-        [IO.File]::WriteAllText($temporary,$Text,$utf8)
+        [IO.File]::WriteAllText((Resolve-LongPath $temporary),$Text,$utf8)
         for ($attempt = 0; $attempt -lt 20; $attempt++) {
-            try { [IO.File]::Move($temporary,$Path); return }
+            try { [IO.File]::Move((Resolve-LongPath $temporary),(Resolve-LongPath $Path)); return }
             catch {
                 $exception = $_.Exception
                 while ($exception.InnerException) { $exception = $exception.InnerException }
@@ -28,10 +36,18 @@ function Save-Text([string]$Path,[string]$Text) {
             }
         }
     } finally {
-        if ([IO.File]::Exists($temporary)) { [IO.File]::Delete($temporary) }
+        $tmpLong = Resolve-LongPath $temporary
+        if ([IO.File]::Exists($tmpLong)) { [IO.File]::Delete($tmpLong) }
     }
 }
-function Save-Progress([string]$Text) {
+function Save-Progress([string]$Text, [switch]$Throttled) {
+    if ($Throttled) {
+        $nowMs = $script:progressWatch.ElapsedMilliseconds
+        if ($nowMs - $script:lastProgressMs -lt 400) { return }
+        $script:lastProgressMs = $nowMs
+    } else {
+        $script:lastProgressMs = $script:progressWatch.ElapsedMilliseconds
+    }
     try {
         do {
             $next = $script:progressSequence + 1
@@ -42,27 +58,34 @@ function Save-Progress([string]$Text) {
         $script:progressSequence = $next
     } catch { $script:progressWarning = $_.Exception.Message }
 }
-function Save-Result([string]$Text) {
-    do {
-        $next = $script:resultSequence + 1
-        $candidate = Join-Path $jobDir ('results_{0:D8}.json' -f $next)
-        if ([IO.File]::Exists($candidate)) { $script:resultSequence = $next }
-    } while ([IO.File]::Exists($candidate))
-    Save-Text $candidate $Text
-    $script:resultSequence = $next
-}
 function Safe-Name([string]$Name) {
     $nameValue = [regex]::Replace($Name,'[\x00-\x1f<>:"/\\|?*]','_').TrimEnd(' ','.')
     if (-not $nameValue) { $nameValue = '未命名时间线' }
     if ($nameValue -match '^(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\.|$)') { $nameValue = '_' + $nameValue }
     return $nameValue
 }
+function Ensure-NativeCreateDirectory {
+    if ($script:nativeLoaded) { return }
+    Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+namespace BatchMedia {
+    public static class Native {
+        [DllImport("kernel32.dll", EntryPoint="CreateDirectoryW", CharSet=CharSet.Unicode, SetLastError=true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        public static extern bool CreateDirectory(string path, IntPtr attributes);
+    }
+}
+'@
+    $script:nativeLoaded = $true
+}
 function New-UniqueFolder([string]$Root,[string]$Name) {
+    Ensure-NativeCreateDirectory
     $safeName = Safe-Name $Name
     for ($number = 1; $number -le 10000; $number++) {
         $suffix = if ($number -eq 1) { '' } else { '__' + $number }
         $candidate = Join-Path $Root ($safeName + $suffix)
-        if ([BatchMedia.Native]::CreateDirectory($candidate,[IntPtr]::Zero)) { return $candidate }
+        if ([BatchMedia.Native]::CreateDirectory((Resolve-LongPath $candidate),[IntPtr]::Zero)) { return $candidate }
         $code = [Runtime.InteropServices.Marshal]::GetLastWin32Error()
         if ($code -ne 183) { throw "创建文件夹失败：$candidate（Windows $code）" }
     }
@@ -74,20 +97,21 @@ function Copy-Source([string]$Source,[string]$Folder) {
     $targetStream = $null
     $createdPath = $null
     try {
-        # Hold a read lock during copying; never modify or relink the original.
-        $sourceStream = [IO.File]::Open($Source,[IO.FileMode]::Open,[IO.FileAccess]::Read,[IO.FileShare]::Read)
+        # Allow concurrent readers while copying without blocking viewers/NLE.
+        $sourceStream = [IO.File]::Open((Resolve-LongPath $Source),[IO.FileMode]::Open,[IO.FileAccess]::Read,[IO.FileShare]::ReadWrite)
         $filename = Safe-Name ([IO.Path]::GetFileName($Source))
         $stem = [IO.Path]::GetFileNameWithoutExtension($filename)
         $ext = [IO.Path]::GetExtension($filename)
         for ($number = 1; $number -le 10000; $number++) {
             $suffix = if ($number -eq 1) { '' } else { '__' + $number }
             $destination = Join-Path $Folder ($stem + $suffix + $ext)
+            $destLong = Resolve-LongPath $destination
             try {
-                $targetStream = [IO.File]::Open($destination,[IO.FileMode]::CreateNew,[IO.FileAccess]::Write,[IO.FileShare]::None)
+                $targetStream = [IO.File]::Open($destLong,[IO.FileMode]::CreateNew,[IO.FileAccess]::Write,[IO.FileShare]::None)
                 $createdPath = $destination
                 break
             } catch [IO.IOException] {
-                if ([IO.File]::Exists($destination) -or [IO.Directory]::Exists($destination)) { continue }
+                if ([IO.File]::Exists($destLong) -or [IO.Directory]::Exists($destLong)) { continue }
                 throw
             }
         }
@@ -100,7 +124,7 @@ function Copy-Source([string]$Source,[string]$Folder) {
         return @{destination=$destination; bytes=$size}
     } catch {
         if ($targetStream) { $targetStream.Dispose(); $targetStream = $null }
-        if ($createdPath) { [IO.File]::Delete($createdPath) }
+        if ($createdPath) { try { $delPath = Resolve-LongPath $createdPath; if ([IO.File]::Exists($delPath)) { [IO.File]::Delete($delPath) } } catch { } }
         throw
     } finally {
         if ($targetStream) { $targetStream.Dispose() }
@@ -109,20 +133,9 @@ function Copy-Source([string]$Source,[string]$Folder) {
 }
 try {
     Save-Progress '正在读取素材清单…'
-    Add-Type -TypeDefinition @'
-using System;
-using System.Runtime.InteropServices;
-namespace BatchMedia {
-    public static class Native {
-        [DllImport("kernel32.dll", EntryPoint="CreateDirectoryW", CharSet=CharSet.Unicode, SetLastError=true)]
-        [return: MarshalAs(UnmanagedType.Bool)]
-        public static extern bool CreateDirectory(string path, IntPtr attributes);
-    }
-}
-'@
-    $plan = [IO.File]::ReadAllText($Manifest,[Text.Encoding]::UTF8) | ConvertFrom-Json
+    $plan = [IO.File]::ReadAllText((Resolve-LongPath $Manifest),[Text.Encoding]::UTF8) | ConvertFrom-Json
     $copyMedia = $plan.schema -ne 3 -or $plan.copyMedia
-    if ($copyMedia -and -not [IO.Directory]::Exists($plan.output)) { throw '素材输出文件夹不存在' }
+    if ($copyMedia -and -not [IO.Directory]::Exists((Resolve-LongPath $plan.output))) { throw '素材输出文件夹不存在' }
     $timelineNumber = 0
     foreach ($timeline in $plan.timelines) {
         $timelineNumber++
@@ -140,18 +153,21 @@ namespace BatchMedia {
                     if (-not $timeline.folder) { throw '该时间线未能创建素材目标目录，请查看时间线/字幕结果' }
                     $folder = [IO.Path]::GetFullPath($timeline.folder)
                     $root = [IO.Path]::GetFullPath($plan.output).TrimEnd('\','/')
-                    $parent = [IO.Path]::GetDirectoryName($folder).TrimEnd('\','/')
-                    if (-not [string]::Equals($root,$parent,[StringComparison]::OrdinalIgnoreCase)) { throw '素材目录不在所选输出目录内' }
-                    if (-not [IO.Directory]::Exists($folder)) { throw '预先创建的素材目录已不存在' }
+                    $parentDir = [IO.Path]::GetDirectoryName($folder)
+                    $parent = if ($parentDir) { $parentDir.TrimEnd('\','/') } else { '' }
+                    if (-not $parent -or -not [string]::Equals($root,$parent,[StringComparison]::OrdinalIgnoreCase)) { throw '素材目录不在所选输出目录内' }
+                    if (-not [IO.Directory]::Exists((Resolve-LongPath $folder))) { throw '预先创建的素材目录已不存在' }
                 } else { $folder = New-UniqueFolder $plan.output $timeline.name }
                 $entry.folder = $folder
             }
             $seen = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
             $fileNumber = 0
             $copyFiles = if ($copyMedia) { @($timeline.files) } else { @() }
+            $totalTimelines = @($plan.timelines).Count
+            $totalFiles = @($copyFiles).Count
             foreach ($file in $copyFiles) {
                 $fileNumber++
-                Save-Progress ("正在复制时间线 $timelineNumber / $(@($plan.timelines).Count)：$($timeline.name)`r`n素材 $fileNumber / $(@($timeline.files).Count)：$($file.source)")
+                Save-Progress ("正在复制时间线 $timelineNumber / $totalTimelines：$($timeline.name)`r`n素材 $fileNumber / $totalFiles：$($file.source)") -Throttled
                 $record = [ordered]@{source=$file.source; clip=$file.clip; track=$file.track; destination=''; status=''; bytes=0; error=''}
                 try {
                     if (-not [IO.Path]::IsPathRooted($file.source)) { throw '源文件路径不是绝对路径' }
@@ -166,7 +182,8 @@ namespace BatchMedia {
                 } catch { $record.status='失败'; $record.error=$_.Exception.Message; $entry.failed++ }
                 $fileResults.Add([pscustomobject]$record)
             }
-            $exportFailures = @($timeline.exports.PSObject.Properties | Where-Object { $_.Value.status -eq 'failed' }).Count
+            $exportProps = if ($timeline.exports -and -not ($timeline.exports -is [array])) { @($timeline.exports.PSObject.Properties) } else { @() }
+            $exportFailures = @($exportProps | Where-Object { $_.Value -and $_.Value.status -eq 'failed' }).Count
             if ($entry.failed -eq 0 -and $entry.issueFailures -eq 0 -and $exportFailures -eq 0) {
                 $entry.status = if ($entry.needsCheck) { 'review' } else { 'complete' }
             }
@@ -174,7 +191,6 @@ namespace BatchMedia {
         } catch { $entry.error=$_.Exception.Message; $entry.failed++ }
         $entry.files = @($fileResults.ToArray())
         $reports.Add([pscustomobject]$entry)
-        Save-Result (ConvertTo-Json -InputObject @($reports.ToArray()) -Depth 12)
     }
 } catch { $fatal=$_.Exception.Message }
 $lines.Add('批量导出时间线 DRT、字幕 SRT、已用素材。空白字幕按选择模式保留或去除，有效字幕时间保持。')
@@ -185,7 +201,8 @@ foreach ($entry in $reports) {
     $state = if ($entry.complete) { '所选项目处理完成，详见逐项结果' } elseif ($entry.status -eq 'review') { '文件处理无失败，依赖待核对' } else { '导出或复制失败，请检查' }
     $lines.Add("[$state] $($entry.timeline)")
     $lines.Add("来源：$($entry.sourceFolder)；时间线编号：$($entry.timelineIndex)；导出名称：$($entry.outputName)")
-    foreach ($property in $entry.exports.PSObject.Properties) {
+    $entryExportProps = if ($entry.exports -and -not ($entry.exports -is [array])) { @($entry.exports.PSObject.Properties) } else { @() }
+    foreach ($property in $entryExportProps) {
         $value=$property.Value
         if ($value.mode) { $lines.Add('字幕模式：' + $value.mode) }
         if (-not $value.status) { continue }

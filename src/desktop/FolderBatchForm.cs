@@ -26,7 +26,7 @@ namespace Xiaolu.Desktop {
             header.Controls.Add(new Label{Text="文件工具 · 批量新建文件夹",Dock=DockStyle.Fill,Font=new Font(Font.FontFamily,18,FontStyle.Bold)},0,0);
             header.Controls.Add(UI.Row(batchMode),1,0);layout.Controls.Add(header,0,0);
             batchParent=UI.Text(300);
-            var browse=UI.Button("选择目录",(s,e)=>{string path=FolderPicker.Choose(this,"选择新文件夹的存放目录",batchParent.Text);if(path!=null)batchParent.Text=path;},120);
+            var browse=UI.Button("选择目录",(s,e)=>{try{string path=PathPicker.ChooseFolder(this,"选择新文件夹的存放目录",batchParent.Text);if(path!=null)batchParent.Text=path;}catch(Exception error){SetStatus(error.Message);}},120);
             browse.Icon=Icons.Folder;
             layout.Controls.Add(UI.FlexRow(new Control[]{UI.Label("目标目录",100),batchParent,browse},0,100,0),0,1);
             // A multiline field needs its own tall frame; ordinary input rows are single-line.

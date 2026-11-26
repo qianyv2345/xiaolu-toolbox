@@ -2,20 +2,27 @@
 using System.Drawing;
 using System.Linq;
 using System.IO;
+using System.Threading.Tasks;
 using System.Windows.Forms;
 
 namespace Xiaolu.Desktop {
     internal sealed partial class MainForm {
         HeliosDownloads heliosDownloads;
+        bool configuringHeliosRoot;
         TextBox heliosRoot;Label heliosState;DataGridView heliosGrid;string heliosRowsSnapshot="";
         void BuildHelios(){
             var layout=UI.Stack(Page("Helios"),56,50,48,48,0,52);
             layout.Controls.Add(new Label{Text="Helios · 下载与顺场表",Dock=DockStyle.Fill,Font=new Font(Font.FontFamily,18,FontStyle.Bold)},0,0);
             heliosDownloads=new HeliosDownloads(Settings.Folder);
             heliosRoot=UI.Text(300);heliosRoot.ReadOnly=true;heliosRoot.Text=heliosDownloads.Root;
-            layout.Controls.Add(UI.FlexRow(new Control[]{UI.Label("保存目录",90),heliosRoot,UI.Button("选择目录",(s,e)=>{
-                string path=FolderPicker.Choose(this,"选择 Helios 视频保存目录",heliosRoot.Text);if(path==null)return;
-                try{heliosDownloads.Configure(path,heliosDownloads.Enabled);heliosRoot.Text=path;RefreshHelios();}catch(Exception error){SetStatus(error.Message);}
+            layout.Controls.Add(UI.FlexRow(new Control[]{UI.Label("保存目录",90),heliosRoot,UI.Button("选择目录",async(s,e)=>{
+                try{
+                    string path=PathPicker.ChooseFolder(this,"选择 Helios 视频保存目录",heliosRoot.Text);if(path==null)return;
+                    configuringHeliosRoot=true;layout.Enabled=false;SetStatus("正在检查 Helios 保存目录…");
+                    await Task.Run(()=>heliosDownloads.Configure(path,heliosDownloads.Enabled));
+                    if(!IsDisposed){heliosRoot.Text=path;SetStatus("已更新 Helios 保存目录。");}
+                }catch(Exception error){if(!IsDisposed)SetStatus(error.Message);}
+                finally{if(configuringHeliosRoot){configuringHeliosRoot=false;if(!IsDisposed){layout.Enabled=true;RefreshHelios();}}}
             },120)},0,100,0),0,1);
             layout.Controls.Add(UI.WrapRow(48,UI.Button("启用接收",(s,e)=>ConfigureHelios(true),120,true),UI.Button("暂停接收",(s,e)=>ConfigureHelios(false),120),
                 UI.Button("解除项目绑定",(s,e)=>{try{heliosDownloads.Unbind();RefreshHelios();}catch(Exception error){SetStatus(error.Message);}},140),
@@ -55,7 +62,7 @@ namespace Xiaolu.Desktop {
         void ConfigureHelios(bool enabled){try{heliosDownloads.Configure(heliosRoot.Text,enabled);RefreshHelios();SetStatus(enabled?"Helios 接收已启用；请保持工具箱与 Helios 标签页运行。":"已暂停接收新视频，已接收任务继续完成。");}catch(Exception error){SetStatus(error.Message);}}
         internal void PrepareHeliosPairTest(string folder){string path=Path.Combine(folder,"videos");Directory.CreateDirectory(path);heliosDownloads.Configure(path,false);heliosRoot.Text=path;heliosDownloads.Start(18802);}
         void RefreshHelios(){
-            if(heliosGrid==null||IsDisposed)return;
+            if(heliosGrid==null||IsDisposed||configuringHeliosRoot)return;
             var rows=heliosDownloads.Rows().Take(500).ToArray();string snapshot=Data.Serialize(rows);
             if(snapshot!=heliosRowsSnapshot){heliosRowsSnapshot=snapshot;heliosGrid.Rows.Clear();foreach(var job in rows)heliosGrid.Rows.Add(Data.Number(job,"episode"),Data.Number(job,"clip"),Data.Text(job,"name"),Data.Text(job,"status"),Data.Text(job,"error"));}
             var status=heliosDownloads.Status();

@@ -21,46 +21,6 @@ namespace Xiaolu.Desktop {
         static readonly string[] MediaExact={"素材","素材文件","工程素材","媒体","media","媒体文件","原素材","打包素材"};
         static readonly string[] PreferredContainers={"交付","最终交付","导出","输出","delivery","export"};
 
-        internal static string ExistingDirectoryOrAncestor(string path){
-            if(String.IsNullOrWhiteSpace(path))return "";
-            string current;
-            try{current=Path.GetFullPath(path.Trim());}catch{return "";}
-            if(Directory.Exists(current))return current;
-            string root;
-            try{root=Path.GetPathRoot(current);}catch{return "";}
-            if(String.IsNullOrEmpty(root)||!Directory.Exists(root))return "";
-            current=Path.GetDirectoryName(current);
-            for(int depth=0;depth<16&&!String.IsNullOrEmpty(current);depth++){
-                if(Directory.Exists(current))return current;
-                if(String.Equals(current.TrimEnd('\\'),root.TrimEnd('\\'),StringComparison.OrdinalIgnoreCase))break;
-                current=Path.GetDirectoryName(current);
-            }
-            return "";
-        }
-
-        internal static string ExistingPickerStart(string preferred,string fallback){
-            string hit=ExistingDirectoryOrAncestor(preferred);
-            if(hit!="")return hit;
-            hit=ExistingDirectoryOrAncestor(fallback);
-            return hit;
-        }
-
-        internal static string CommonExistingParent(IEnumerable<string> paths){
-            var parents=new List<string>();
-            foreach(string raw in paths){
-                if(String.IsNullOrWhiteSpace(raw))continue;
-                try{
-                    string full=Path.GetFullPath(raw.Trim()).TrimEnd(Path.DirectorySeparatorChar,Path.AltDirectorySeparatorChar);
-                    string parent=Path.GetDirectoryName(full);
-                    if(!String.IsNullOrEmpty(parent))parents.Add(parent);
-                }catch{}
-            }
-            if(parents.Count==0)return "";
-            string first=parents[0];
-            if(parents.All(p=>String.Equals(p,first,StringComparison.OrdinalIgnoreCase))&&Directory.Exists(first))return first;
-            return ExistingDirectoryOrAncestor(first);
-        }
-
         internal static bool IsSubPathOf(string candidate,string root){
             if(String.IsNullOrWhiteSpace(candidate)||String.IsNullOrWhiteSpace(root))return false;
             try{

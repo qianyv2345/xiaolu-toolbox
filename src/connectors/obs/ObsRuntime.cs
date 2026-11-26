@@ -165,8 +165,9 @@ namespace Xiaolu.Obs {
             object[] items=null;Exception failure=null;
             try{var result=await client.RequestAsync("GetInputPropertiesListPropertyItems",Data.Map("inputName",name,"propertyName","window"));items=Data.Items(Data.Get(result,"propertyItems"));}
             catch(Exception error){failure=error;}
-            await client.RequestAsync("RemoveInput",Data.Map("inputName",name));
-            if(failure!=null)throw failure;return items;
+            try{await client.RequestAsync("RemoveInput",Data.Map("inputName",name));}catch{}
+            if(failure!=null)System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(failure).Throw();
+            return items;
         }
         internal static async Task ApplyApplicationAsync(ObsClient client,string selector){
             var inputs=await client.RequestAsync("GetInputList",null);
@@ -238,12 +239,15 @@ namespace Xiaolu.Obs {
         internal static async Task<object[]> DeviceListAsync(ObsClient client,string input){
             string catalog=input+" · devices-"+Guid.NewGuid().ToString("N");
             await client.RequestAsync("CreateInput",Data.Map("inputName",catalog,"inputKind",input==MicAudio?"wasapi_input_capture":"wasapi_output_capture","sceneName",SceneName,"sceneItemEnabled",false,"inputSettings",Data.Map("device_id","disabled")));
-            object[] result=new object[0];
+            object[] result=new object[0];Exception failure=null;
             try{
                 var properties=await client.RequestAsync("GetInputPropertiesListPropertyItems",Data.Map("inputName",catalog,"propertyName","device_id"));
                 result=Data.Items(Data.Get(properties,"propertyItems"));
             }catch(ObsException){}
-            await client.RequestAsync("RemoveInput",Data.Map("inputName",catalog));return result;
+            catch(Exception error){failure=error;}
+            try{await client.RequestAsync("RemoveInput",Data.Map("inputName",catalog));}catch{}
+            if(failure!=null)System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(failure).Throw();
+            return result;
         }
         internal static async Task ApplyDeviceAsync(ObsClient client,string input,string device){
             var inputs=await client.RequestAsync("GetInputList",null);
@@ -327,10 +331,10 @@ namespace Xiaolu.Obs {
             Directory.CreateDirectory(folder);
             await client.RequestAsync("SetRecordDirectory",Data.Map("recordDirectory",folder));
             await client.RequestAsync("StartRecord",null);
-            System.Threading.Thread.Sleep(milliseconds);
+            await Task.Delay(milliseconds);
             var stopped=await client.RequestAsync("StopRecord",null);
             string path=Data.Text(stopped,"outputPath");
-            for(int wait=0;wait<24&&(!File.Exists(path)||new FileInfo(path).Length==0);wait++)System.Threading.Thread.Sleep(250);
+            for(int wait=0;wait<24&&(!File.Exists(path)||new FileInfo(path).Length==0);wait++)await Task.Delay(250);
             bool exists=File.Exists(path);
             return Data.Map("path",path,"exists",exists,"bytes",exists?new FileInfo(path).Length:0);
         }

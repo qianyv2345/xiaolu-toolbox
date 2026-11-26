@@ -80,8 +80,16 @@ namespace Xiaolu.Obs {
             var watch=Stopwatch.StartNew();if(Trace!=null&&type!="GetSourceScreenshot"&&type!="GetRecordStatus")Trace("REQUEST "+type);
             try{await SendTextAsync(connection,Data.Serialize(Data.Map("op",6,"d",request)),token);}
             catch(Exception error){lock(gate)pending.Remove(id);throw new ObsException("向 OBS 发送请求失败："+error.Message);}
-            var finished=await Task.WhenAny(completion.Task,Task.Delay(timeoutMs));
-            if(finished!=completion.Task){lock(gate)pending.Remove(id);throw new ObsException("OBS 请求超时："+type);}
+            Task finished;
+            using(var delayCts=CancellationTokenSource.CreateLinkedTokenSource(token)){
+                finished=await Task.WhenAny(completion.Task,Task.Delay(timeoutMs,delayCts.Token));
+                delayCts.Cancel();
+            }
+            if(finished!=completion.Task){
+                lock(gate)pending.Remove(id);
+                if(token.IsCancellationRequested)throw new ObsException("OBS 连接已关闭。");
+                throw new ObsException("OBS 请求超时："+type);
+            }
             try{var response=await completion.Task;if(Trace!=null&&type!="GetSourceScreenshot"&&type!="GetRecordStatus")Trace("RESPONSE "+type+" ms="+watch.ElapsedMilliseconds);return response;}
             catch(Exception error){if(Trace!=null)Trace("FAILED "+type+" ms="+watch.ElapsedMilliseconds+" "+error.Message);throw;}
         }
@@ -115,25 +123,38 @@ namespace Xiaolu.Obs {
                     Dispatch(Data.Obj(Data.Parse(text)),connection,version);
                 }
             }catch(Exception error){if(!token.IsCancellationRequested)reason="OBS 连接中断："+error.Message;}
+            TaskCompletionSource<Dictionary<string,object>>[] waiting=null;Action<string> closedHandler=null;
             lock(gate){
                 if(socket!=connection||generation!=version||token.IsCancellationRequested)return;
-                FailAll(reason);
-                if(Closed!=null)Closed(reason);
+                waiting=TakeAllPendingLocked();
+                closedHandler=Closed;
             }
+            NotifyFailed(waiting,reason);
+            if(closedHandler!=null)closedHandler(reason);
         }
         void Dispatch(Dictionary<string,object> message,WebSocket connection,int version){
+            TaskCompletionSource<Dictionary<string,object>> completion=null;bool okResult=false;Dictionary<string,object> responseData=null;ObsException responseError=null;
+            Action<string,object> eventHandler=null;string eventType=null;object eventData=null;
             lock(gate){
                 if(socket!=connection||generation!=version)return;
                 int operation=Data.Number(message,"op");var body=Data.Obj(Data.Get(message,"d"));
                 if(operation==7){
-                    string id=Data.Text(body,"requestId");TaskCompletionSource<Dictionary<string,object>> completion;
+                    string id=Data.Text(body,"requestId");
                     if(!pending.TryGetValue(id,out completion))return;pending.Remove(id);
                     var status=Data.Obj(Data.Get(body,"requestStatus"));
-                    if(Data.Bool(status,"result"))completion.TrySetResult(Data.Obj(Data.Get(body,"responseData")));
-                    else completion.TrySetException(new ObsException(Describe(status),Data.Text(status,"code")));
+                    okResult=Data.Bool(status,"result");
+                    if(okResult)responseData=Data.Obj(Data.Get(body,"responseData"));
+                    else responseError=new ObsException(Describe(status),Data.Text(status,"code"));
                 }else if(operation==5){
-                    if(EventReceived!=null)EventReceived(Data.Text(body,"eventType"),Data.Get(body,"eventData"));
+                    eventHandler=EventReceived;
+                    if(eventHandler!=null){eventType=Data.Text(body,"eventType");eventData=Data.Get(body,"eventData");}
                 }
+            }
+            if(completion!=null){
+                if(okResult)completion.TrySetResult(responseData);
+                else completion.TrySetException(responseError);
+            }else if(eventHandler!=null){
+                eventHandler(eventType,eventData);
             }
         }
         static string Describe(Dictionary<string,object> status){
@@ -141,18 +162,23 @@ namespace Xiaolu.Obs {
             if(String.IsNullOrEmpty(comment))comment="OBS 拒绝了本次操作";
             return String.IsNullOrEmpty(code)?comment:comment+"（代码 "+code+"）";
         }
-        void FailAll(string reason){
-            TaskCompletionSource<Dictionary<string,object>>[] waiting;
-            lock(gate){waiting=new TaskCompletionSource<Dictionary<string,object>>[pending.Count];pending.Values.CopyTo(waiting,0);pending.Clear();}
+        TaskCompletionSource<Dictionary<string,object>>[] TakeAllPendingLocked(){
+            var waiting=new TaskCompletionSource<Dictionary<string,object>>[pending.Count];
+            pending.Values.CopyTo(waiting,0);pending.Clear();
+            return waiting;
+        }
+        static void NotifyFailed(TaskCompletionSource<Dictionary<string,object>>[] waiting,string reason){
+            if(waiting==null)return;
             foreach(var item in waiting)item.TrySetException(new ObsException(reason));
         }
         void ResetConnection(WebSocket connection,int version){
-            CancellationTokenSource source;WebSocket client;
+            CancellationTokenSource source;WebSocket client;TaskCompletionSource<Dictionary<string,object>>[] waiting;
             lock(gate){
                 if(connection!=null&&(socket!=connection||generation!=version))return;
                 generation++;source=lifetime;lifetime=null;client=socket;socket=null;
-                FailAll("OBS 连接已关闭。");
+                waiting=TakeAllPendingLocked();
             }
+            NotifyFailed(waiting,"OBS 连接已关闭。");
             if(source!=null){try{source.Cancel();}catch{}source.Dispose();}
             if(client!=null){try{client.Abort();}catch{}client.Dispose();}
         }

@@ -71,7 +71,10 @@ return function(M,decode,guard,getResolve,tplHelper)
     local function export(t,path)
         exportSerial=exportSerial+1;path=path:gsub('%.otio$','-'..exportSerial..'.otio')
         local resolve=getResolve();assert(t:Export(path,resolve.EXPORT_OTIO),'无法导出定格核对文件，尚未确认完成')
-        return decode(M.read_text(path))
+        local okRead,text=pcall(M.read_text,path)
+        if M.delete_temp_file then pcall(M.delete_temp_file,path) end
+        assert(okRead,text)
+        return decode(text)
     end
     local function restore_mode_b_tracks(t,s)
         if not t then return end
@@ -181,12 +184,11 @@ return function(M,decode,guard,getResolve,tplHelper)
             local s=sessions[req.projectId]
             if s then
                 local orig=tplHelper and tplHelper.find_timeline(p,s.timelineId) or nil
+                if orig then pcall(function() p:SetCurrentTimeline(orig) end) end
                 restore_mode_b_tracks(orig,s)
                 if tplHelper and (#s.tempTimelines>0 or (s.tempFiles and #s.tempFiles>0)) then
                     tplHelper.cleanup_temp(p,s.tempTimelines,s.timelineId,s.tempFiles)
                     s.tempTimelines={};s.tempFiles={}
-                elseif orig then
-                    pcall(function() p:SetCurrentTimeline(orig) end)
                 end
                 sessions[req.projectId]=nil
             end
@@ -237,58 +239,70 @@ return function(M,decode,guard,getResolve,tplHelper)
         elseif step=='before_paste' then
             assert(s.phase=='copy','执行阶段不匹配');unchanged(s.baseline,snapshot(t));assert(t:GetEndFrame()==s.finish,'片尾已变化')
             assert(frame(t:GetCurrentTimecode(),s.fps)==s.position,'复制时播放头已移动');guard(req.projectId)
-            if s.mode=='fill_freeze' then
-                s.savedVideoLocks={}
-                for tr=1,t:GetTrackCount('video') do
-                    if tr~=s.targetVideoTrack then
-                        s.savedVideoLocks[tr]=t:GetIsTrackLocked('video',tr)==true
-                        assert(t:SetTrackLock('video',tr,true)==true,'无法锁定已有模板轨道 V'..tr..'，已停止')
-                    end
-                end
-            end
-            assert(t:SetCurrentTimecode(tc(s.insertStart,s.fps)),'无法定位目标插入位置');assert(frame(t:GetCurrentTimecode(),s.fps)==s.insertStart,'目标插入位置未确认');s.phase='paste';return {message='已定位片尾插入点'}
-        elseif step=='after_paste' then
-            assert(s.phase=='paste','执行阶段不匹配');s.phase='inspect';local all=snapshot(t);unchanged(s.baseline,all);local videos,audios={},{}
-            for key,value in pairs(all) do if not s.baseline[key] then if value.kind=='video' then videos[#videos+1]=value elseif value.kind=='audio' then audios[#audios+1]=value.clip else error('粘贴包含字幕，已停止，请撤销本次粘贴后重新预览') end end end
-            assert(#videos==1,'粘贴未得到唯一视频片段，已停止，请核对结果')
-            local copy=videos[1];local matches={}
-            -- GetCurrentVideoItem is the visible upper item, NOT UI selection.
-            -- Preserve native selection and identify the copied clip against the
-            -- baseline at the original playhead. Identical clips elsewhere are
-            -- irrelevant; overlapping matches remain ambiguous.
-            for _,entry in pairs(s.baseline) do if entry.kind=='video' and s.position>=entry.start and s.position<entry.finish and entry.media~='' and copy.media==entry.media and copy.name==entry.name and copy.sourceStart==entry.sourceStart and copy.sourceEnd==entry.sourceEnd and copy.finish-copy.start==entry.finish-entry.start then matches[#matches+1]=entry end end
-            assert(#matches==1,'复制内容无法唯一对应原片段（存在相同片段或不是单个视频），已停止，请核对片尾副本')
-            local old=matches[1];assert(s.position>=old.start and s.position<old.finish,'你选中的视频片段没有覆盖播放头，已停止，请核对副本')
-            assert(copy.start==s.insertStart,'副本没有粘贴到目标起点（'..tc(s.insertStart,s.fps)..'），已停止')
-            if s.mode=='fill_freeze' and copy.track~=s.targetVideoTrack then
-                restore_mode_b_tracks(t,s)
-                error('已有模板模式下，副本落在了 V'..copy.track..' 而非目标轨 V'..s.targetVideoTrack..'；请清理模板后用全自动模式或选择 V'..s.targetVideoTrack..' 上的源片段')
-            end
-            assert(old.clip:GetFusionCompCount()==0,'选中的Fusion片段暂不支持自动定格，请核对已复制的副本')
-            assert(t:GetIsTrackEnabled('video',old.track) and not t:GetIsTrackLocked('video',old.track),'选中片段所在视频轨已禁用或锁定')
-            local node=otio_clip(s.document,old.track,old.start,old.finish-old.start,s.fps);s.frozen=freeze_state(node)
-            s.sourceRate=node.source_range.start_time.rate;s.sourceFrame=node.source_range.start_time.value+(s.frozen and 0 or (s.position-old.start)*s.sourceRate/s.fps);s.original=old
-            s.copy=copy
-            if s.mode=='plain' then s.targetVideoTrack=copy.track end
-            -- Only newly pasted audio may be removed, with ripple explicitly off.
-            if #audios>0 then guard(req.projectId);assert(t:DeleteClips(audios,false),'新增音频未能清除，操作已停止') end
-            local after=snapshot(t);unchanged(s.baseline,after)
-            for key,value in pairs(after) do assert(s.baseline[key] or key==id(copy.clip),'复制后出现额外片段，操作已停止') end
-            -- In Mode B, disable non-target video tracks temporarily so GetCurrentVideoItem
-            -- and editSelectItemAtPlayhead target ONLY the newly pasted clip on V{targetVideoTrack}.
-            if s.mode=='fill_freeze' then
-                s.savedVideoEnables={}
-                for tr=1,t:GetTrackCount('video') do
-                    if tr~=s.targetVideoTrack then
-                        s.savedVideoEnables[tr]=t:GetIsTrackEnabled('video',tr)==true
-                        if s.savedVideoEnables[tr] then
-                            assert(t:SetTrackEnable('video',tr,false)==true,'无法临时隐藏已有模板轨 V'..tr)
+            local okPaste,errPaste=pcall(function()
+                if s.mode=='fill_freeze' then
+                    s.savedVideoLocks={}
+                    for tr=1,t:GetTrackCount('video') do
+                        if tr~=s.targetVideoTrack then
+                            local locked=t:GetIsTrackLocked('video',tr)==true
+                            s.savedVideoLocks[tr]=locked
+                            if not locked then
+                                assert(t:SetTrackLock('video',tr,true)==true,'无法锁定已有模板轨道 V'..tr..'，已停止')
+                            end
                         end
                     end
                 end
-            end
-            local at=copy.start+s.position-old.start;guard(req.projectId);assert(t:SetCurrentTimecode(tc(at,s.fps)),'无法定位副本取帧位置');assert(id(t:GetCurrentVideoItem())==id(copy.clip),'副本未在监看器中激活')
-            s.copyPosition=at;s.phase='freeze';return {message='已核对完整视频副本，准备冻结',frozen=s.frozen,copyTrack=copy.track,targetTrack=s.targetVideoTrack,needsMove=copy.track~=s.targetVideoTrack}
+                assert(t:SetCurrentTimecode(tc(s.insertStart,s.fps)),'无法定位目标插入位置');assert(frame(t:GetCurrentTimecode(),s.fps)==s.insertStart,'目标插入位置未确认')
+            end)
+            if not okPaste then restore_mode_b_tracks(t,s); error(errPaste,0) end
+            s.phase='paste';return {message='已定位片尾插入点'}
+        elseif step=='after_paste' then
+            assert(s.phase=='paste','执行阶段不匹配')
+            local okAfter,resultAfter=pcall(function()
+                s.phase='inspect';local all=snapshot(t);unchanged(s.baseline,all);local videos,audios={},{}
+                for key,value in pairs(all) do if not s.baseline[key] then if value.kind=='video' then videos[#videos+1]=value elseif value.kind=='audio' then audios[#audios+1]=value.clip else error('粘贴包含字幕，已停止，请撤销本次粘贴后重新预览') end end end
+                assert(#videos==1,'粘贴未得到唯一视频片段，已停止，请核对结果')
+                local copy=videos[1];local matches={}
+                -- GetCurrentVideoItem is the visible upper item, NOT UI selection.
+                -- Preserve native selection and identify the copied clip against the
+                -- baseline at the original playhead. Identical clips elsewhere are
+                -- irrelevant; overlapping matches remain ambiguous.
+                for _,entry in pairs(s.baseline) do if entry.kind=='video' and s.position>=entry.start and s.position<entry.finish and entry.media~='' and copy.media==entry.media and copy.name==entry.name and copy.sourceStart==entry.sourceStart and copy.sourceEnd==entry.sourceEnd and copy.finish-copy.start==entry.finish-entry.start then matches[#matches+1]=entry end end
+                assert(#matches==1,'复制内容无法唯一对应原片段（存在相同片段或不是单个视频），已停止，请核对片尾副本')
+                local old=matches[1];assert(s.position>=old.start and s.position<old.finish,'你选中的视频片段没有覆盖播放头，已停止，请核对副本')
+                assert(copy.start==s.insertStart,'副本没有粘贴到目标起点（'..tc(s.insertStart,s.fps)..'），已停止')
+                if s.mode=='fill_freeze' and copy.track~=s.targetVideoTrack then
+                    error('已有模板模式下，副本落在了 V'..copy.track..' 而非目标轨 V'..s.targetVideoTrack..'；请清理模板后用全自动模式或选择 V'..s.targetVideoTrack..' 上的源片段')
+                end
+                assert(old.clip:GetFusionCompCount()==0,'选中的Fusion片段暂不支持自动定格，请核对已复制的副本')
+                local oldWasLocked=(s.mode=='fill_freeze' and s.savedVideoLocks and s.savedVideoLocks[old.track]~=nil) and s.savedVideoLocks[old.track] or (t:GetIsTrackLocked('video',old.track)==true)
+                assert(t:GetIsTrackEnabled('video',old.track) and not oldWasLocked,'选中片段所在视频轨已禁用或锁定')
+                local node=otio_clip(s.document,old.track,old.start,old.finish-old.start,s.fps);s.frozen=freeze_state(node)
+                s.sourceRate=node.source_range.start_time.rate;s.sourceFrame=node.source_range.start_time.value+(s.frozen and 0 or (s.position-old.start)*s.sourceRate/s.fps);s.original=old
+                s.copy=copy
+                if s.mode=='plain' then s.targetVideoTrack=copy.track end
+                -- Only newly pasted audio may be removed, with ripple explicitly off.
+                if #audios>0 then guard(req.projectId);assert(t:DeleteClips(audios,false),'新增音频未能清除，操作已停止') end
+                local after=snapshot(t);unchanged(s.baseline,after)
+                for key,value in pairs(after) do assert(s.baseline[key] or key==id(copy.clip),'复制后出现额外片段，操作已停止') end
+                -- In Mode B, disable non-target video tracks temporarily so GetCurrentVideoItem
+                -- and editSelectItemAtPlayhead target ONLY the newly pasted clip on V{targetVideoTrack}.
+                if s.mode=='fill_freeze' then
+                    s.savedVideoEnables={}
+                    for tr=1,t:GetTrackCount('video') do
+                        if tr~=s.targetVideoTrack then
+                            s.savedVideoEnables[tr]=t:GetIsTrackEnabled('video',tr)==true
+                            if s.savedVideoEnables[tr] then
+                                assert(t:SetTrackEnable('video',tr,false)==true,'无法临时隐藏已有模板轨 V'..tr)
+                            end
+                        end
+                    end
+                end
+                local at=copy.start+s.position-old.start;guard(req.projectId);assert(t:SetCurrentTimecode(tc(at,s.fps)),'无法定位副本取帧位置');assert(id(t:GetCurrentVideoItem())==id(copy.clip),'副本未在监看器中激活')
+                s.copyPosition=at;s.phase='freeze';return {message='已核对完整视频副本，准备冻结',frozen=s.frozen,copyTrack=copy.track,targetTrack=s.targetVideoTrack,needsMove=copy.track~=s.targetVideoTrack}
+            end)
+            if not okAfter then restore_mode_b_tracks(t,s); error(resultAfter,0) end
+            return resultAfter
         elseif step=='paste_ready' then
             assert(s.phase=='paste','执行阶段不匹配')
             -- Readiness is not acceptance. after_paste immediately performs the
@@ -413,9 +427,13 @@ return function(M,decode,guard,getResolve,tplHelper)
             s.phase='done';local all=snapshot(t);unchanged(s.baseline,all);local copy=s.copy.clip
             local checkTrack=s.targetVideoTrack or s.copy.track
             assert(copy:GetStart()==s.insertStart and copy:GetDuration()==s.duration and copy:GetEnd()==s.insertStart+s.duration,'定格片段位置或目标时长未确认，请核对副本')
+            if s.mode=='full' then
+                tplHelper.check_video_pasted(t,s,true)
+                if s.templatePlan.template.hasAudio then tplHelper.check_audio_pasted(t,s,true) end
+            end
             local addedCount=0
             for key in pairs(all) do
-                if not s.baseline[key] then
+                if not s.baseline[key] and not (s.templateAudioTransitionIds and s.templateAudioTransitionIds[key]) then
                     addedCount=addedCount+1
                     assert(allowed_new_clip(s,key),'时间线出现额外片段')
                 end
@@ -424,8 +442,6 @@ return function(M,decode,guard,getResolve,tplHelper)
                 local expectedClips=s.mode=='full' and s.templatePlan.expectedNewClips or 1
                 assert(addedCount==expectedClips,'新增片段数量（'..addedCount..'）与预期（'..expectedClips..'）不一致')
                 if s.mode=='full' then
-                    tplHelper.check_video_pasted(t,s,true)
-                    if s.templatePlan.template.hasAudio then tplHelper.check_audio_pasted(t,s,true) end
                     assert(t:GetEndFrame()==s.templatePlan.expectedEnd,'时间线结尾存在额外变化，请核对')
                 else
                     assert(t:GetEndFrame()==math.max(s.finish,s.insertStart+s.duration),'时间线结尾存在额外变化，请核对')

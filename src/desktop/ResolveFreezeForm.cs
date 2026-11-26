@@ -4,6 +4,7 @@ using System.Drawing;
 using System.IO;
 using System.Linq;
 using System.Threading;
+using System.Threading.Tasks;
 using System.Windows.Forms;
 
 namespace Xiaolu.Desktop {
@@ -273,19 +274,26 @@ namespace Xiaolu.Desktop {
             audioTrackName.TextChanged+=(s,e)=>invalidate();
             audioAllowCreate.CheckedChanged+=(s,e)=>{invalidate();syncUiState();};
 
-            Action load=()=>{
+            bool readingKeys=false;
+            Func<Task> load=async()=>{
                 plan=null;apply.Enabled=false;
+                readingKeys=true;enable(false);
+                details.Editor.Text="正在读取达芬奇快捷键配置…";
                 try{
-                    keys=ResolveShortcuts.Read(directory);
+                    string source=directory;
+                    var loaded=await Task.Run(()=>ResolveShortcuts.Read(source));
+                    if(form.IsDisposed)return;
+                    keys=loaded;
                     grid.Rows.Clear();
                     for(int i=0;i<ResolveShortcuts.Actions.Length;i++)grid.Rows.Add(ResolveShortcuts.Labels[i],keys.Describe(ResolveShortcuts.Actions[i]));
                     for(int i=0;i<ResolveShortcuts.TemplateActions.Length;i++)grid.Rows.Add(ResolveShortcuts.TemplateLabels[i],keys.Describe(ResolveShortcuts.TemplateActions[i]));
                     foreach(var action in ResolveShortcuts.Actions)keys.Need(action);
                     details.Editor.Text="当前方案："+keys.Name+(keys.HasBinding("editSelectAll")?"":"（提示：未绑定全选 editSelectAll，套用模板前请在达芬奇绑定）");
-                }catch(Exception error){keys=null;details.Editor.Text=error.Message;}
+                }catch(Exception error){if(!form.IsDisposed){keys=null;details.Editor.Text=error.Message;}}
+                finally{readingKeys=false;if(!form.IsDisposed)enable(true);}
             };
-            read.Click+=(s,e)=>load();
-            select.Click+=(s,e)=>{string path=FolderPicker.Choose(form,"选择达芬奇 Preferences 配置目录",directory);if(path!=null){directory=path;load();}};
+            read.Click+=async(s,e)=>await load();
+            select.Click+=async(s,e)=>{try{string path=PathPicker.ChooseFolder(form,"选择达芬奇 Preferences 配置目录",directory);if(path!=null){directory=path;await load();}}catch(Exception error){if(!form.IsDisposed)details.Editor.Text=error.Message;}};
 
             Func<System.Threading.Tasks.Task> refreshCatalog=async()=>{
                 var cat=await Backend.Call("freeze_template_catalog",projectId);
@@ -352,12 +360,16 @@ namespace Xiaolu.Desktop {
 
             preview.Click+=async(s,e)=>{
                 if(working||busy||attempted)return;
+                bool acquired=false;
                 try{
-                    CheckContext(projectId);if(keys==null)load();if(keys==null)return;keys.CheckUnchanged();
+                    CheckContext(projectId);if(keys==null)await load();if(form.IsDisposed||keys==null)return;CheckContext(projectId);keys.CheckUnchanged();
                     var curCfg=readConfig();
                     if(curCfg.Enabled)keys.Need("editSelectAll");
-                    enable(false);busy=true;apply.Enabled=false;
-                    session=Path.Combine(Settings.Folder,"resolve-freeze",DateTime.Now.ToString("yyyyMMdd-HHmmss")+"-"+Guid.NewGuid().ToString("N").Substring(0,8));Directory.CreateDirectory(session);
+                    if(busy)throw new InvalidOperationException("后台正在处理其他任务，请稍候再试。");
+                    enable(false);acquired=busy=true;apply.Enabled=false;
+                    string freezeRoot=Path.Combine(Settings.Folder,"resolve-freeze");
+                    session=Path.Combine(freezeRoot,DateTime.Now.ToString("yyyyMMdd-HHmmss")+"-"+Guid.NewGuid().ToString("N").Substring(0,8));Directory.CreateDirectory(session);
+                    PruneOldFreezeSessions(freezeRoot,session);
                     details.Editor.Text="正在只读读取当前时间线、播放头、模板及轨道状态，请稍候…";
                     await refreshCatalog();
                     var args=Data.Map("path",Path.Combine(session,"核对.otio"),"seconds",seconds.Value);
@@ -368,8 +380,8 @@ namespace Xiaolu.Desktop {
                     }
                     details.Editor.Text=FreezeTemplateConfig.FormatPreview(plan,CurrentName);
                     apply.Enabled=!Data.Bool(Preferences.Project(projectId),"freezePending");
-                }catch(Exception error){plan=null;details.Editor.Text=error.Message;}
-                finally{busy=false;enable(true);}
+                }catch(Exception error){if(!form.IsDisposed){plan=null;details.Editor.Text=error.Message;}}
+                finally{if(acquired)busy=false;if(!form.IsDisposed)enable(true);}
             };
 
             stop.Click+=(s,e)=>{if(cancellation!=null)cancellation.Cancel();};
@@ -398,9 +410,21 @@ namespace Xiaolu.Desktop {
                 }
                 await RefreshCatalog(false);
             };
-            form.FormClosing+=(s,e)=>{if(working){e.Cancel=true;if(cancellation!=null)cancellation.Cancel();}};
+            form.FormClosing+=(s,e)=>{if(working&&!readingKeys){e.Cancel=true;if(cancellation!=null)cancellation.Cancel();}};
             StyleDialog(form);
             return form;
+        }
+        static void PruneOldFreezeSessions(string freezeRoot,string currentSession){
+            try{
+                if(!Directory.Exists(freezeRoot))return;
+                var dirs=new DirectoryInfo(freezeRoot).GetDirectories().OrderByDescending(d=>d.CreationTimeUtc).ToArray();
+                DateTime cutoff=DateTime.UtcNow.AddDays(-7);
+                for(int i=0;i<dirs.Length;i++){
+                    var dir=dirs[i];
+                    if(String.Equals(dir.FullName,currentSession,StringComparison.OrdinalIgnoreCase))continue;
+                    if(i>=20||dir.LastWriteTimeUtc<cutoff){try{dir.Delete(true);}catch{}}
+                }
+            }catch{}
         }
     }
 }

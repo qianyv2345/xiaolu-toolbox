@@ -46,6 +46,8 @@
         const picker=select([['','请选择分类'],['人物','人物'],['场景','场景'],['道具','道具'],...(value==='mixed'?[['mixed','逐张分类（混合）']]:[])],value,v=>{if(v==='mixed')return;folders[path]=v;const names=catalogue?.characters.map(c=>c.name)||[];for(const r of group){const parsed=core.mapping(r.path,category.value,names,separator.value,folders);Object.assign(r,{type:parsed.type,name:parsed.name,outfit:parsed.outfit,replace:false,manual:true});}invalidate();render();},'文件夹分类 '+path);line.append(picker);folderPanel.append(line);
       }
     }
+    const statusEls=new WeakMap();
+    function updateRowStatus(r){const item=statusEls.get(r);if(!item){update();return;}item.el.textContent=r.result||item.baseText;item.el.className='material-result'+(item.hasErr||r.result?.startsWith('未完成：')?' material-danger':'');update();}
     function render(append=false){
       if(!append){renderFolders();list.replaceChildren();}const errors=core.validate(rows,mode.value!=='names');
       const from=append?list.childElementCount:0;
@@ -57,7 +59,10 @@
         for(const [label,node]of [['类型',t],['人物／素材名',name],['穿搭名',outfit]]){const box=el('label',label);box.append(node);fields.append(box);}card.append(fields);
         if(mode.value!=='names'){const policy=select([['skip','已有图片：跳过'],['replace',r.type==='人物'?'已有图片：替换此穿搭':'已有图片：替换此素材']],r.replace?'replace':'skip',v=>{r.replace=v==='replace';changed();},'已有图片处理 '+r.path);card.append(policy);}
         const inspection=catalogue?core.inspect(r,catalogue,mode.value!=='names',mode.value!=='uploadOnly'):{};
-        card.append(el('div',r.result||errors.get(r)||inspection.error||inspection.text||'待核对','material-result'+(errors.has(r)||inspection.error?' material-danger':'')));list.append(card);
+        const baseText=errors.get(r)||inspection.error||inspection.text||'待核对',hasErr=errors.has(r)||!!inspection.error;
+        const statusEl=el('div',r.result||baseText,'material-result'+(hasErr||r.result?.startsWith('未完成：')?' material-danger':''));
+        statusEls.set(r,{el:statusEl,baseText,hasErr});
+        card.append(statusEl);list.append(card);
       }
       pageText.textContent=`已显示 ${Math.min(visibleCount,rows.length)}/${rows.length} 张 · ${rows.filter(r=>r.selected).length} 张已选${visibleCount<rows.length?' · 向下滚动继续加载':' · 已全部加载'}`;update();
     }
@@ -97,8 +102,8 @@
             const nk=core.target(row);
             if(!upload&&doneNames.has(nk))row.result='已创建（本批次已处理）';
             else row.result=await root.XiaoluMaterialEngine.runRow({row,project,upload,allowCreate:mode.value!=='uploadOnly',bytes,hash,journal,save:()=>storage.set({[key]:journal}),api:(op,p)=>call(op,{...p,project})});
-            doneNames.add(nk);finished++;render();
-          }catch(e){row.result='未完成：'+e.message;render();throw Error(`${row.path}：${e.message}\n批次已停止；其余未执行。成功记录已保留，重新选择原图片并核对后可继续。`);}
+            doneNames.add(nk);finished++;updateRowStatus(row);
+          }catch(e){row.result='未完成：'+e.message;updateRowStatus(row);throw Error(`${row.path}：${e.message}\n批次已停止；其余未执行。成功记录已保留，重新选择原图片并核对后可继续。`);}
         }
         state.textContent=`${stop?'已停止':'处理完成'}：已核验 ${finished}/${selected.length} 项。${mode.value!=='names'?'刷新网站后可在对应人物穿搭、场景或道具中查看图片。':'素材及人物穿搭已就绪，图片未上传。'}`;ready=false;summary.hidden=true;
       });

@@ -16,7 +16,7 @@ namespace Xiaolu.Desktop {
             SetStyle(ControlStyles.UserPaint|ControlStyles.AllPaintingInWmPaint|ControlStyles.OptimizedDoubleBuffer|ControlStyles.ResizeRedraw,true);
             animation.Tick+=(s,e)=>{phase=(phase+1)%60;Invalidate();};
         }
-        void UpdateAnimation(){animation.Enabled=Visible&&Enabled&&style==ProgressBarStyle.Marquee;}
+        void UpdateAnimation(){animation.Enabled=Visible&&Enabled&&style==ProgressBarStyle.Marquee&&NavigationEffects.Enabled;}
         protected override void OnVisibleChanged(EventArgs e){base.OnVisibleChanged(e);UpdateAnimation();}
         protected override void OnEnabledChanged(EventArgs e){base.OnEnabledChanged(e);UpdateAnimation();Invalidate();}
         protected override void OnPaint(PaintEventArgs e){

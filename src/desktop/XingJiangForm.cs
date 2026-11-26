@@ -383,8 +383,6 @@ namespace Xiaolu.Desktop {
                     PushCompletedXingJiangJobs(completedJobs);
                     return;
                 }
-                if(renderEnded)pendingRenderHandoff=null;
-                return;
             }
             if(!renderEnded)return;
             var watch=pendingRenderHandoff;
@@ -456,7 +454,7 @@ namespace Xiaolu.Desktop {
                     SetStatus("已发送 "+files.Length+" 个粗剪到星酱声幕");
                     return;
                 }
-                if(!allowLaunchIfOffline&&MessageBox.Show(this,"星酱声幕当前未启动（"+sent.Item2+"）。\n是否立即启动星酱声幕并载入这 "+files.Length+" 个粗剪视频？","发送到星酱声幕",MessageBoxButtons.YesNo,MessageBoxIcon.Question)!=DialogResult.Yes)return;
+                if(!allowLaunchIfOffline&&!UI.AskConfirm(this,CurrentPalette,"发送到星酱声幕","星酱声幕当前未启动（"+sent.Item2+"）。\n是否立即启动星酱声幕并载入这 "+files.Length+" 个粗剪视频？","立即启动","取消"))return;
                 string handoffJson=BuildXingJiangHandoffJson(CurrentName,projDir,roughDir,aspectHint,files,Preferences.XingJiangAutoStartBatch);
                 xjLastAutoLaunchUtc=DateTime.UtcNow;
                 StartXingJiangProcess(handoffJson);
@@ -465,7 +463,7 @@ namespace Xiaolu.Desktop {
             }catch(Exception error){
                 AppendXingJiangLog("发送粗剪失败："+error.Message);
                 SetStatus(error.Message);
-                MessageBox.Show(this,error.Message,"星酱联动",MessageBoxButtons.OK,MessageBoxIcon.Warning);
+                UI.ShowInfo(this,CurrentPalette,"星酱联动",error.Message,true);
             }
         }
 
@@ -487,7 +485,7 @@ namespace Xiaolu.Desktop {
                 SetStatus("正在启动星酱声幕...");
                 SyncXingJiangContext();
             }catch(Exception error){
-                MessageBox.Show(this,error.Message,"启动星酱",MessageBoxButtons.OK,MessageBoxIcon.Warning);
+                UI.ShowInfo(this,CurrentPalette,"启动星酱",error.Message,true);
             }
         }
 
@@ -503,7 +501,7 @@ namespace Xiaolu.Desktop {
             }catch(Exception error){
                 AppendXingJiangLog("导回失败："+error.Message);
                 SetStatus(error.Message);
-                MessageBox.Show(this,error.Message,"导回达芬奇媒体池",MessageBoxButtons.OK,MessageBoxIcon.Warning);
+                UI.ShowInfo(this,CurrentPalette,"导回达芬奇媒体池",error.Message,true);
             }
         }
 

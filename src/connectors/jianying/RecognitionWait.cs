@@ -10,7 +10,7 @@ namespace Xiaolu.Jianying {
             foreach(string error in new[]{"识别失败","匹配失败","积分不足","网络错误","请登录","立即购买"})
                 if(frame.Has(error,null,true))throw new InvalidOperationException("剪映提示："+error);
             if(frame.Window!=editor)return false;
-            foreach(string pending in new[]{"识别中","匹配中","正在识别","正在匹配"})if(frame.Has(pending,null,true))return false;
+            foreach(string pending in new[]{"识别中","匹配中","正在识别","正在匹配","生成中","正在生成"})if(frame.Has(pending,null,true))return false;
             var inspector=frame.Area(0.45,0.035,0.3,0.11);
             return frame.Has("字幕",inspector)||(frame.Has("文本",inspector)&&frame.Has("动画",inspector)&&frame.Has("朗读",inspector)&&frame.Has("数字人",inspector));
         }

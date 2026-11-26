@@ -71,7 +71,7 @@ namespace Xiaolu.Desktop {
     internal sealed class ResolveBackend:IDisposable {
         internal static readonly string Root=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"XiaoluToolbox","6.0");
         internal static readonly string Payload=Path.Combine(Root,"payload",typeof(ResolveBackend).Assembly.ManifestModule.ModuleVersionId.ToString("N")),Logs=Path.Combine(Root,"logs");
-        internal string LogFile;string logStem;Process worker;StreamWriter input;readonly SemaphoreSlim gate=new SemaphoreSlim(1,1);
+        internal string LogFile;string logStem;Process worker;StreamWriter input;readonly SemaphoreSlim gate=new SemaphoreSlim(1,1);readonly object logLock=new object();
         readonly Dictionary<string,TaskCompletionSource<object>> pending=new Dictionary<string,TaskCompletionSource<object>>();
         readonly Settings settings;readonly SyncRecovery recovery;int generation;bool disposed;DateTime nextCleanup;
         internal event Action<object> Progress;internal event Action<string> Disconnected;
@@ -112,7 +112,7 @@ namespace Xiaolu.Desktop {
         }
         void WriteLog(string line){
             if(line==null||logStem==null)return;line=DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss.fff")+" "+line;
-            try{lock(pending){LogFile=LogStore.Append(LogFile,logStem,line);if(DateTime.UtcNow>=nextCleanup){LogStore.Cleanup(new[]{Logs},LogFile,DateTime.Now);nextCleanup=DateTime.UtcNow.AddHours(1);}}}catch{}
+            try{lock(logLock){LogFile=LogStore.Append(LogFile,logStem,line);if(DateTime.UtcNow>=nextCleanup){LogStore.Cleanup(new[]{Logs},LogFile,DateTime.Now);nextCleanup=DateTime.UtcNow.AddHours(1);}}}catch{}
         }
         void Start(){
             if(worker!=null&&!worker.HasExited)return;
@@ -166,7 +166,11 @@ namespace Xiaolu.Desktop {
                 WriteLog("REQUEST "+Data.Serialize(Data.Map("action",action,"id",id,"projectId",projectId??"","args",args??Data.Map(),"generation",generation,"origin",action=="tick"?"background_poll":action=="sync_saved"?"recording_saved":action=="sync_now"?"manual_sync":action=="sync_stop"?"manual_stop":action=="sync_start"?"start_or_recovery":"ui_or_refresh")));
                 input.WriteLine(Data.Serialize(Data.Map("id",id,"action",action,"projectId",projectId??"","args",args??Data.Map())));
                 int timeout=(action=="tick"||action=="snapshot"||action=="audio_stems_rename_check")?120000:30*60*1000;
-                var finished=await Task.WhenAny(completion.Task,Task.Delay(timeout));
+                Task finished;
+                using(var timeoutCts=new CancellationTokenSource()){
+                    finished=await Task.WhenAny(completion.Task,Task.Delay(timeout,timeoutCts.Token));
+                    timeoutCts.Cancel();
+                }
                 if(finished!=completion.Task){StopProcess("timeout action="+action+" id="+id+" elapsedMs="+elapsed.ElapsedMilliseconds);throw new TimeoutException("达芬奇连接超时，正在重新连接；本次运行的自动同步将在原项目恢复。");}
                 var result=await completion.Task;
                 WriteLog("RESPONSE action="+action+" id="+id+" elapsedMs="+elapsed.ElapsedMilliseconds);

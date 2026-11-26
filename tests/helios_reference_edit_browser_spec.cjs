@@ -1,7 +1,7 @@
 // Isolated Edge, simulated snapshots/backup, real packaged panel and dropdowns.
 const assert=require('node:assert/strict'),path=require('node:path'),fs=require('node:fs');
 const {chromium}=require('playwright');
-const root=path.resolve('outputs/current/helios-extension-1.6.1');
+const root=path.resolve('outputs/current/helios-extension-1.6.2');
 (async()=>{
  const browser=await chromium.launch({headless:true,executablePath:'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe'});
  try{
@@ -12,7 +12,7 @@ const root=path.resolve('outputs/current/helios-extension-1.6.1');
    window.store={};window.timers={};window.offset=0;window.loads=0;window.snapshotVersion=1;
    const now=Date.now;Date.now=()=>now()+window.offset;
    window.setInterval=(fn,ms)=>{window.timers[ms]=fn;return ms;};
-   window.chrome={runtime:{getManifest:()=>({version:'1.6.1'}),onMessage:{addListener(){}},sendMessage:async()=>{
+   window.chrome={runtime:{getManifest:()=>({version:'1.6.2'}),onMessage:{addListener(){}},sendMessage:async()=>{
     window.loads++;if(window.holdBackup)await new Promise(resolve=>window.releaseBackup=resolve);
     return {ok:true,record:window.backupRecord||{version:'',state:{}}};
    }},storage:{onChanged:{addListener(){}},local:{get:async k=>({[k]:structuredClone(window.store[k])}),set:async v=>Object.assign(window.store,structuredClone(v))}}};

@@ -28,16 +28,16 @@ namespace Xiaolu.Desktop {
                 Check(!target.Enabled,"automatic placement disables explicit track input");videoMode.SelectedIndex=3;Check(target.Enabled&&OverlayMatching.TrackMode(3,false,true)=="track","explicit track remains selectable after adding new option");videoMode.SelectedIndex=2;Check(!target.Enabled&&OverlayMatching.TrackMode(2,false,true)=="new","always new track keeps original behavior");
                 Check(OverlayMatching.TrackMode(1,false,true)=="top"&&OverlayMatching.TrackMode(1,true,true)=="above"&&OverlayMatching.TrackMode(1,true,false)=="top","previous automatic modes keep their mappings");
                 var directory=(TextBox)dialog.Controls.Find("OverlayDirectory",true)[0];var matching=(ComboBox)dialog.Controls.Find("OverlayMatching",true)[0];var grid=(DataGridView)dialog.Controls.Find("OverlayGrid",true)[0];
-                directory.Text=inputs;matching.SelectedIndex=1;
+                directory.Text=inputs;matching.SelectedIndex=1;WaitForPickerSmoke(()=>matching.Enabled);
                 Check(Convert.ToString(grid.Rows[0].Cells[1].Value).EndsWith("文字2.mov")&&Convert.ToString(grid.Rows[1].Cells[1].Value).EndsWith("文字10.mov"),"sequence matching uses numeric filename order");
                 directory.Text=Path.Combine(folder,"another-directory");Check(grid.Rows.Cast<DataGridViewRow>().All(r=>Convert.ToString(r.Cells[1].Value)=="未选择"),"directory edits clear stale mappings");
-                File.WriteAllText(Path.Combine(inputs,"文字3.mov"),"fixture only");directory.Text=inputs;matching.SelectedIndex=0;matching.SelectedIndex=1;
+                File.WriteAllText(Path.Combine(inputs,"文字3.mov"),"fixture only");directory.Text=inputs;matching.SelectedIndex=0;WaitForPickerSmoke(()=>matching.Enabled);matching.SelectedIndex=1;WaitForPickerSmoke(()=>matching.Enabled);
                 Check(grid.Rows.Cast<DataGridViewRow>().All(r=>Convert.ToString(r.Cells[1].Value)=="未选择"),"sequence count mismatch refuses assignment");
             }
             string pictures=Path.Combine(folder,"image-inputs-"+Guid.NewGuid().ToString("N"));Directory.CreateDirectory(pictures);File.WriteAllText(Path.Combine(pictures,"61.png"),"matching fixture only");File.WriteAllText(Path.Combine(pictures,"62.jpg"),"matching fixture only");File.WriteAllText(Path.Combine(pictures,"61.mp4"),"matching fixture only");
             using(var dialog=CreateVideoOverlayDialog()){
                 var video=(SoftCheckBox)dialog.Controls.Find("OverlayVideo",true)[0];var image=(SoftCheckBox)dialog.Controls.Find("OverlayImage",true)[0];var directory=(TextBox)dialog.Controls.Find("OverlayDirectory",true)[0];var matching=(ComboBox)dialog.Controls.Find("OverlayMatching",true)[0];var grid=(DataGridView)dialog.Controls.Find("OverlayGrid",true)[0];
-                File.WriteAllText(Path.Combine(pictures,"62.mp4"),"matching fixture only");image.Checked=true;directory.Text=pictures;matching.SelectedIndex=1;
+                File.WriteAllText(Path.Combine(pictures,"62.mp4"),"matching fixture only");image.Checked=true;directory.Text=pictures;matching.SelectedIndex=1;WaitForPickerSmoke(()=>matching.Enabled);
                 Check(Convert.ToString(grid.Rows[0].Cells[2].Value).EndsWith("61.png")&&Convert.ToString(grid.Rows[1].Cells[2].Value).EndsWith("62.jpg"),"image sequence mode filters supported pictures");
                 Check(video.Checked&&image.Checked&&Convert.ToString(grid.Rows[1].Cells[1].Value).EndsWith("62.mp4"),"videos and images match simultaneously and separately");
                 video.Checked=false;Check(Convert.ToString(grid.Rows[0].Cells[1].Value)=="未启用"&&Convert.ToString(grid.Rows[0].Cells[2].Value).EndsWith("61.png"),"image-only mode retains picture mapping");

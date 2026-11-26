@@ -1,7 +1,12 @@
 -- Explicit preview/apply; the preview never imports media or changes selection.
 return function(M,guard,chosen,progress)
     local previews={}
-    local function number(value) return tonumber(tostring(value or ''):match('^%s*([%d%.]+)')) end
+    local function number(value)
+        local s=tostring(value or '')
+        local a,b=s:match('^%s*(%d+)%s*/%s*(%d+)')
+        if a and b and tonumber(b)>0 then return tonumber(a)/tonumber(b) end
+        return tonumber(s:match('^%s*([%d%.]+)'))
+    end
     local function exists(path,kind)
         assert(type(path)=='string' and path~='' and not path:find('%z'),'请选择素材文件')
         assert(path:match('^%a:[\\/]') or path:match('^\\\\'),'素材路径必须是绝对路径')
@@ -53,13 +58,18 @@ return function(M,guard,chosen,progress)
             assert(not (type(path)=='string' and path~='' and M.sync_key(path)==M.sync_key(mapping.path) and item:GetStart()==start and item:GetEnd()>=finish),'该素材已从起点覆盖这条时间线，请勿重复上轨')
         end end
         local actual=count;count=virtual.count or count
+        local trackStates={}
+        local function get_track_state(track)
+            if not trackStates[track] then trackStates[track]=track_state(p,t,track) end
+            return trackStates[track]
+        end
         local function available(track)
             if virtual.reserved[track] then return false end
             if track>actual then return true end
             if next(items(t,'video',track)) then return false end
-            local flags=track_state(p,t,track);return flags.enabled and not flags.locked
+            local flags=get_track_state(track);return flags.enabled and not flags.locked
         end
-        local target,state
+        local target
         if mode=='first' then
             target=math.max(highestContent+1,kind=='image' and virtual.video and virtual.video+1 or 1)
             while target<=count and not available(target) do target=target+1 end
@@ -74,7 +84,7 @@ return function(M,guard,chosen,progress)
         else error('未知轨道放置方式') end
         assert(not virtual.reserved[target],'图片和视频不能使用同一个目标轨道，请分别选择')
         if target<=actual then
-            state=state or track_state(p,t,target)
+            local state=get_track_state(target)
             assert(not state.locked,'时间线“'..entry.name..'”：目标 V'..target..' 已锁定')
             assert(state.enabled,'时间线“'..entry.name..'”：目标 V'..target..' 已禁用')
             assert(next(items(t,'video',target))==nil,'时间线“'..entry.name..'”：目标 V'..target..' 已有内容，请选择空轨道或新建最上方轨道')
@@ -130,7 +140,12 @@ return function(M,guard,chosen,progress)
         local folder=assert(p:GetMediaPool():GetRootFolder(),'无法读取素材库主目录')
         local folderId='unique:'..assert(folder:GetUniqueId(),'无法确认素材库目录身份')
         local base=tostring(a.binBaseName or '素材'):gsub('[\\/:*?"<>|%c]','_'):gsub('[%.%s]+$','');if base=='' then base='素材' end
-        local function suffix() return string.format('%04x%04x',math.random(0,65535),math.random(0,65535)) end
+        local binSeq=0
+        math.randomseed(os.time()+math.floor(os.clock()*1000))
+        local function suffix()
+            binSeq=binSeq+1
+            return string.format('%04x%04x',math.random(0,65535),(math.random(0,65535)+binSeq)%65536)
+        end
         local name=base..'_'..suffix()
         previews[req.projectId]={token=req.id,rows=rows,targets=targets,root=folder,rootId=folderId,folderName=name,base=base,suffix=suffix,next=1,results={}}
         return {token=req.id,rows=rows,folder=folder:GetName()..' / '..name,message='预览完成；执行时在素材库主目录新建独立文件夹，图片与视频共用。'}

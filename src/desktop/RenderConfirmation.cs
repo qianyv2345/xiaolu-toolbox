@@ -2,6 +2,7 @@ using System;
 using System.Drawing;
 using System.IO;
 using System.Linq;
+using System.Threading.Tasks;
 using System.Windows.Forms;
 
 namespace Xiaolu.Desktop {
@@ -17,20 +18,24 @@ namespace Xiaolu.Desktop {
             foreach(var config in configs)grid.Rows.Add(Data.Text(config,"preset"),Data.Text(config,"target"));layout.Controls.Add(grid,0,2);
             var start=new SoftCheckBox{Text="添加完成后自动开始渲染（仅本次新增任务）",Name="RenderAutoStart",Checked=autoStart,AutoSize=true,Margin=new Padding(0,12,0,0)};layout.Controls.Add(UI.Row(start),0,3);
             var hint=UI.Label("共 "+(timelines.Length*configs.Length)+" 个任务。双击渲染目录可重新选择；全部添加成功后才会自动开始。",930);layout.Controls.Add(hint,0,4);
-            grid.CellDoubleClick+=(s,e)=>{
+            Button confirm=null;
+            grid.CellDoubleClick+=async(s,e)=>{
                 if(e.RowIndex<0||e.ColumnIndex!=1)return;
                 try{
                     string old=Data.Text(configs[e.RowIndex],"target"),title="为【"+Data.Text(configs[e.RowIndex],"preset")+"】重新选择渲染目录";
-                    string startDir=directoryPicker==null?ExportDirectoryMatcher.ExistingPickerStart(old,Preferences.LastDirectory):old;
-                    string path=directoryPicker==null?FolderPicker.Choose(dialog,title,startDir):directoryPicker(dialog,title,old);
+                    string path=directoryPicker==null?PathPicker.ChooseFolder(dialog,title,old,Preferences.LastDirectory):directoryPicker(dialog,title,old);
                     if(path==null)return;path=Path.GetFullPath(path);
-                    if(!Directory.Exists(path))throw new InvalidOperationException("渲染目录不存在："+path);
+                    grid.Enabled=confirm.Enabled=false;hint.Text="正在检查渲染目录…";
+                    bool exists=await Task.Run(()=>Directory.Exists(path));
+                    if(dialog.IsDisposed||!dialog.Visible)return;
+                    if(!exists)throw new InvalidOperationException("渲染目录不存在："+path);
                     if(directoryChanged!=null)directoryChanged(e.RowIndex,path);
                     Data.Obj(configs[e.RowIndex])["target"]=path;grid.Rows[e.RowIndex].Cells[1].Value=path;
                     hint.Text="目录已更新并记住；请核对后确认添加。双击其他目录可继续修改。";
-                }catch(Exception error){hint.Text=error.Message;}
+                }catch(Exception error){if(!dialog.IsDisposed)hint.Text=error.Message;}
+                finally{if(!dialog.IsDisposed)grid.Enabled=confirm.Enabled=true;}
             };
-            var confirm=UI.Button("确认添加",(s,e)=>{
+            confirm=UI.Button("确认添加",(s,e)=>{
                 string[] deliveryTargets=DeliveryGuard.CollectDeliveryPaths(configs.Select(c=>Data.Text(c,"target")));
                 if(deliveryTargets.Length>0){
                     bool accepted=deliveryConfirm==null?ConfirmDeliveryIfNeeded(dialog,deliveryTargets,"好哒，确认添加"):deliveryConfirm(dialog,deliveryTargets);

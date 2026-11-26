@@ -50,6 +50,14 @@ namespace Xiaolu.Desktop {
                 (int)(c1.B + (c2.B - c1.B) * t)
             );
         }
+        internal static Color ContrastInk(Color bg) {
+            return (0.2126 * bg.R + 0.7152 * bg.G + 0.0722 * bg.B) >= 155.0 ? Color.FromArgb(24, 30, 42) : Color.White;
+        }
+        internal static float CubicOut(double elapsedMs, double durationMs) {
+            if (durationMs <= 0) return 1f;
+            double t = Math.Max(0.0, Math.Min(1.0, elapsedMs / durationMs));
+            return (float)(1.0 - Math.Pow(1.0 - t, 3.0));
+        }
     }
 
     internal sealed class OwnedIconFont:IDisposable {
@@ -67,8 +75,9 @@ namespace Xiaolu.Desktop {
         internal bool ShowBorder = true;
         internal bool HoverEffect = false;
         protected float hoverRatio = 0f;
-        float targetHover = 0f;
+        float targetHover = 0f, hoverFrom = 0f;
         Timer animTimer;
+        System.Diagnostics.Stopwatch animWatch;
         public RoundCardPanel() {
             SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
             Padding = new Padding(16);
@@ -77,26 +86,30 @@ namespace Xiaolu.Desktop {
             if (!HoverEffect) return;
             targetHover = enter ? 1f : 0f;
             if (!NavigationEffects.Enabled) {
-                hoverRatio = targetHover;
+                hoverRatio = hoverFrom = targetHover;
                 if (animTimer != null) animTimer.Stop();
                 Invalidate();
                 return;
             }
+            if (Math.Abs(hoverRatio - targetHover) < 0.001f) return;
+            hoverFrom = hoverRatio;
+            if (animWatch == null) animWatch = new System.Diagnostics.Stopwatch();
+            animWatch.Restart();
             if (animTimer == null) {
                 animTimer = new Timer { Interval = 16 };
                 animTimer.Tick += (s, e) => {
-                    if (Math.Abs(hoverRatio - targetHover) < 0.05f) {
+                    float eased = ModernUI.CubicOut(animWatch.Elapsed.TotalMilliseconds, 160);
+                    hoverRatio = hoverFrom + (targetHover - hoverFrom) * eased;
+                    if (eased >= 1f) {
                         hoverRatio = targetHover;
                         animTimer.Stop();
-                    } else {
-                        hoverRatio += (targetHover - hoverRatio) * 0.18f;
                     }
                     Invalidate();
                 };
             }
             if (!animTimer.Enabled) animTimer.Start();
         }
-        protected override void OnVisibleChanged(EventArgs e) { base.OnVisibleChanged(e); if(!Visible){if(animTimer!=null)animTimer.Stop();hoverRatio=targetHover=0;} }
+        protected override void OnVisibleChanged(EventArgs e) { base.OnVisibleChanged(e); if(!Visible){if(animTimer!=null)animTimer.Stop();hoverRatio=hoverFrom=targetHover=0;} }
         protected override void OnMouseEnter(EventArgs e) { base.OnMouseEnter(e); UpdateHover(true); }
         protected override void OnMouseLeave(EventArgs e) { base.OnMouseLeave(e); UpdateHover(false); }
         protected override void OnPaint(PaintEventArgs e) {
@@ -104,9 +117,11 @@ namespace Xiaolu.Desktop {
             e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
             e.Graphics.Clear(Parent == null ? p.Background : Parent.BackColor);
             Rectangle rect = new Rectangle(0, 0, Width - 1, Height - 1);
-            if (rect.Width <= Radius * 2 || rect.Height <= Radius * 2) return;
+            float scale = DeviceDpi / 96f;
+            int scaledRadius = Math.Max(4, (int)Math.Round(Radius * scale));
+            if (rect.Width <= scaledRadius * 2 || rect.Height <= scaledRadius * 2) return;
             Color bg = HoverEffect ? ModernUI.ColorLerp(p.Surface, p.Selection, hoverRatio) : p.Surface;
-            using (var path = RoundedTrayMenu.Shape(rect, Radius)) {
+            using (var path = RoundedTrayMenu.Shape(rect, scaledRadius)) {
                 using (var brush = new SolidBrush(bg)) e.Graphics.FillPath(brush, path);
                 if (ShowBorder) using (var pen = new Pen(p.Line, 1f)) e.Graphics.DrawPath(pen, path);
             }
@@ -212,11 +227,13 @@ namespace Xiaolu.Desktop {
             var p = Palette ?? Xiaolu.Desktop.Palette.Find("浅樱粉");
             e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
 
-            // 1. 图标胶囊：固定尺寸 48x48，完全居中，移除缩放抖动
-            int iconBoxSize = 48;
+            // 1. 图标胶囊：按 DPI 等比居中
+            float scale = DeviceDpi / 96f;
+            int iconBoxSize = Math.Max(32, (int)Math.Round(48 * scale));
+            int boxRadius = Math.Max(6, (int)Math.Round(14 * scale));
             int boxY = Padding.Top + (Height - Padding.Vertical - iconBoxSize) / 2;
             Rectangle iconBox = new Rectangle(Padding.Left, boxY, iconBoxSize, iconBoxSize);
-            using (var boxPath = RoundedTrayMenu.Shape(iconBox, 14)) {
+            using (var boxPath = RoundedTrayMenu.Shape(iconBox, boxRadius)) {
                 Color g1 = p.Selection, g2 = Color.FromArgb(Math.Min(255, p.Selection.R + 12), Math.Min(255, p.Selection.G + 10), Math.Min(255, p.Selection.B + 16));
                 using (var brush = new LinearGradientBrush(iconBox, g1, g2, 135f)) e.Graphics.FillPath(brush, boxPath);
                 using (var pen = new Pen(Color.FromArgb(160, p.Accent), 1f)) e.Graphics.DrawPath(pen, boxPath);
@@ -230,21 +247,24 @@ namespace Xiaolu.Desktop {
             }
 
             // 2. 绘制标题（大字号，悬浮时平滑染色）
-            int textX = Padding.Left + 48 + 14;
+            int textX = Padding.Left + iconBoxSize + Math.Max(10, (int)Math.Round(14 * scale));
             int textWidth = Width - textX - Padding.Right;
             if (textWidth < 10) return;
             Color titleColor = ModernUI.ColorLerp(p.Text, p.Accent, hoverRatio * 0.6f);
             if(titleFont==null)titleFont=new Font(Font.FontFamily,12.5f,FontStyle.Bold);
             {
-                TextRenderer.DrawText(e.Graphics, CardTitle ?? "", titleFont, new Rectangle(textX, Padding.Top + 6, textWidth, 28), titleColor, TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
+                int titleH = Math.Max(22, (int)Math.Round(28 * scale));
+                int titleTop = Padding.Top + Math.Max(4, (int)Math.Round(6 * scale));
+                TextRenderer.DrawText(e.Graphics, CardTitle ?? "", titleFont, new Rectangle(textX, titleTop, textWidth, titleH), titleColor, TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
             }
 
             // 3. 绘制副描述（按卡片高度自适应，避免 DPI 放大时被裁切）
             if(descriptionFont==null)descriptionFont=new Font(Font.FontFamily,9.5f);
             {
                 var descFont=descriptionFont;
-                int descHeight = Math.Max(40, Height - (Padding.Top + 36) - Padding.Bottom + 4);
-                TextRenderer.DrawText(e.Graphics, CardDescription ?? "", descFont, new Rectangle(textX, Padding.Top + 36, textWidth, descHeight), p.Muted, TextFormatFlags.Top | TextFormatFlags.WordBreak | TextFormatFlags.NoPrefix);
+                int descTop = Padding.Top + Math.Max(28, (int)Math.Round(36 * scale));
+                int descHeight = Math.Max(32, Height - descTop - Padding.Bottom + 4);
+                TextRenderer.DrawText(e.Graphics, CardDescription ?? "", descFont, new Rectangle(textX, descTop, textWidth, descHeight), p.Muted, TextFormatFlags.Top | TextFormatFlags.WordBreak | TextFormatFlags.NoPrefix);
             }
             if(Focused&&ShowFocusCues)ModernUI.DrawKeyboardFocus(e.Graphics,ClientRectangle,p.Accent,7);
         }

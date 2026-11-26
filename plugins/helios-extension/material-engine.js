@@ -57,7 +57,8 @@
     }
     if(!row.outfit?.trim())throw Error('穿搭名为空');
     const character=String(item.id);
-    const board=await ensure(async()=> (await api('boards',{character})).filter(x=>x.label===row.outfit),()=>api('createBoard',{character,label:row.outfit}),'boardCreate','穿搭');
+    let boards=null;
+    const board=await ensure(async()=>{boards=await api('boards',{character});return boards.filter(x=>x.label===row.outfit);},()=>api('createBoard',{character,label:row.outfit}),'boardCreate','穿搭');
     if(!upload){await record({stage:'done',itemId:item.id,boardId:board.id});return '人物与穿搭已就绪（未上传图片）';}
     const boardId=String(board.id),hasImage=board.hasImage;
     const confirmed=b=>b?.status==='done'&&b.hasImage&&b.key===j.key&&b.version!=null&&(!j.version||same(b.version,j.version));
@@ -72,7 +73,7 @@
     if(row.replace&&hasImage&&!same(row.expected,board.version))throw Error('穿搭图片在预览后已变化，请重新预览');
     if(j.boardId&&!same(j.boardId,boardId))throw Error('穿搭档案已变化，请重新核对映射');
     await record({boardId,character,originalVersion:version(board),version:null});
-    const others=(await api('boards',{character})).filter(b=>!same(b.id,boardId)).map(b=>({id:b.id,label:b.label,version:version(b)}));
+    const others=(boards||await api('boards',{character})).filter(b=>!same(b.id,boardId)).map(b=>({id:b.id,label:b.label,version:version(b)}));
     await record({others});
     // Signatures and file bytes are not journalled; restart before complete gets a fresh upload slot.
     await uploadOriginal();

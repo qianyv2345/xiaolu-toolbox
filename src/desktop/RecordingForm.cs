@@ -37,7 +37,7 @@ namespace Xiaolu.Desktop {
             layout.Height=Math.Max(640,page.ClientSize.Height);page.SizeChanged+=(s,e)=>layout.Height=Math.Max(640,page.ClientSize.Height);
             layout.Controls.Add(new Label{Text="录屏",Dock=DockStyle.Fill,Font=new Font(Font.FontFamily,18,FontStyle.Bold)},0,0);
             captureFolder=UI.Text(300);captureFolder.Text=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyVideos),"小鹿录屏");
-            var browse=UI.Button("选择文件夹",(s,e)=>{string path=FolderPicker.Choose(this,"选择录屏保存目录",captureFolder.Text);if(path!=null)captureFolder.Text=path;},130);browse.Icon=Icons.Folder;
+            var browse=UI.Button("选择文件夹",(s,e)=>{try{string path=PathPicker.ChooseFolder(this,"选择录屏保存目录",captureFolder.Text);if(path!=null)captureFolder.Text=path;}catch(Exception error){SetStatus(error.Message);}},130);browse.Icon=Icons.Folder;
             var openDir=UI.Button("打开目录",(s,e)=>OpenFolder(captureFolder.Text),110);openDir.Icon=Icons.Folder;openDir.Ghost=true;
             layout.Controls.Add(UI.FlexRow(new Control[]{UI.Label("保存位置",90),captureFolder,browse,openDir},0,100,0,0),0,1);
             captureMode=UI.Combo(150,"整个显示器","指定窗口","屏幕区域");captureTarget=UI.Combo(260);captureRefresh=UI.Button("刷新列表",(s,e)=>RefreshCaptureTargets(),120);captureRefresh.Icon=Icons.Refresh;captureRefresh.Ghost=true;
@@ -76,14 +76,26 @@ namespace Xiaolu.Desktop {
             captureTarget.SelectedIndexChanged+=(s,e)=>{if(captureFilling)return;captureCrop=Rectangle.Empty;captureNotice="";captureRememberedTarget=captureTarget.SelectedItem as CaptureTarget;InvalidateCapturePreview();UpdateCaptureUi();};
             captureResolution.SelectedIndexChanged+=(s,e)=>{InvalidateCapturePreview();UpdateCaptureUi();};
             captureTimer=new System.Windows.Forms.Timer{Interval=250};captureTimer.Tick+=(s,e)=>{AutoRefreshCaptureTargets();UpdateCaptureUi();FlushCaptureSync();MaintainCaptureBackend();};captureTimer.Start();
-            capturePreviewTimer=new System.Windows.Forms.Timer{Interval=100};capturePreviewTimer.Tick+=(s,e)=>RefreshCapturePreview();capturePreviewTimer.Start();
+            capturePreviewTimer=new System.Windows.Forms.Timer{Interval=100};capturePreviewTimer.Tick+=(s,e)=>RefreshCapturePreview();
             captureTarget.DropDown+=(s,e)=>RefreshCaptureTargets();
             InitializeCapturePreview();LoadCapturePreferences();
-            capturePreview.Visible=capturePreviewToggle.Checked;if(!capturePreviewToggle.Checked)capturePreviewHint.Text="预览已关闭，录制不受影响。";capturePreviewToggle.CheckedChanged+=(s,e)=>{InvalidateCapturePreview();capturePreview.Visible=capturePreviewToggle.Checked;if(capture!=null)capture.SetPreviewEnabled(capturePreviewToggle.Checked&&Visible&&pages["录屏"].Visible);if(!capturePreviewToggle.Checked)capturePreviewHint.Text="预览已关闭，录制不受影响。";SaveCapturePreferences();};RefreshCaptureTargets();UpdateCaptureUi();
+            capturePreview.Visible=capturePreviewToggle.Checked;if(!capturePreviewToggle.Checked)capturePreviewHint.Text="预览已关闭，录制不受影响。";capturePreviewToggle.CheckedChanged+=(s,e)=>{InvalidateCapturePreview();capturePreview.Visible=capturePreviewToggle.Checked;if(capture!=null)capture.SetPreviewEnabled(capturePreviewToggle.Checked&&Visible&&pages["录屏"].Visible);if(!capturePreviewToggle.Checked)capturePreviewHint.Text="预览已关闭，录制不受影响。";SyncCaptureTimers();SaveCapturePreferences();};RefreshCaptureTargets();UpdateCaptureUi();
             captureSystem.SelectedIndexChanged+=(s,e)=>{if(!captureFilling)SaveCapturePreferences();};
             captureMic.SelectedIndexChanged+=(s,e)=>{if(!captureFilling)SaveCapturePreferences();};
-            Shown+=async(s,e)=>{MaintainCaptureBackend();await RefreshCaptureAudio();};
+            VisibleChanged+=(s,e)=>SyncCaptureTimers();Resize+=(s,e)=>SyncCaptureTimers();
+            Shown+=async(s,e)=>{SyncCaptureTimers();MaintainCaptureBackend();await RefreshCaptureAudio();};
             HandleCreated+=(s,e)=>RegisterCaptureKeys();HandleDestroyed+=(s,e)=>UnregisterCaptureKeys();
+        }
+        void SyncCaptureTimers(){
+            if(capturePreviewTimer==null||IsDisposed||capturePreviewDisposed)return;
+            bool onRecordingPage=pages.ContainsKey("录屏")&&pages["录屏"].Visible&&Visible&&WindowState!=FormWindowState.Minimized;
+            bool active=capture!=null&&capture.Active;
+            bool wantPreview=onRecordingPage&&capturePreviewToggle!=null&&capturePreviewToggle.Checked&&!active;
+            if(capturePreviewTimer.Enabled!=wantPreview)capturePreviewTimer.Enabled=wantPreview;
+            if(captureTimer!=null){
+                int wantInterval=(onRecordingPage||active)?250:1000;
+                if(captureTimer.Interval!=wantInterval)captureTimer.Interval=wantInterval;
+            }
         }
         void EnsureCapture(){if(capture==null){capture=new RecordingSession();capture.Changed+=UpdateCaptureUi;capture.Saved+=CaptureSaved;capture.PreviewFrame+=bytes=>{if(capturePreviewToggle.Checked&&pages["录屏"].Visible&&Visible&&WindowState!=FormWindowState.Minimized){ShowCapturePreview(bytes);capturePreviewFrames++;}};}}
         void AutoRefreshCaptureTargets(){
@@ -167,7 +179,9 @@ namespace Xiaolu.Desktop {
             captureStop.Enabled=active&&capture.State!=CaptureState.Stopping;
             capturePause.Text=capture!=null&&capture.State==CaptureState.Paused?"继续":"暂停";
             if(captureTrayStop!=null){captureTrayStop.Visible=active;captureTrayStop.Enabled=active&&capture.State!=CaptureState.Stopping;}
-            if(active&&tray!=null)tray.Text="小鹿的妙妙工具箱 · "+(capture.State==CaptureState.Paused?"录屏已暂停":capture.State==CaptureState.Stopping?"录屏保存中":"正在录屏")+" "+capture.Elapsed.ToString(@"hh\:mm\:ss");
+            string nextCaptureTray=active?"小鹿的妙妙工具箱 · "+(capture.State==CaptureState.Paused?"录屏已暂停":capture.State==CaptureState.Stopping?"录屏保存中":"正在录屏")+" "+capture.Elapsed.ToString(@"hh\:mm\:ss"):null;
+            if(nextCaptureTray!=null&&tray!=null&&tray.Text!=nextCaptureTray)tray.Text=nextCaptureTray;
+            SyncCaptureTimers();
             UpdateCaptureFloating();
             if(capture==null){if(captureNotice!="")captureStatus.Text=captureNotice;return;}
             captureTime.Text=capture.Elapsed.ToString(@"hh\:mm\:ss");

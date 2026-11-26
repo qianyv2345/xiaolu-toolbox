@@ -21,7 +21,7 @@ namespace Xiaolu.Desktop {
         CaptionPin captionPin;readonly ToolTip statusTip=new ToolTip{AutoPopDelay=30000,InitialDelay=350,ReshowDelay=100};
         PageHost content;bool navigationMotionForTest;Label projectLabel,statusLabel,selectionLabel,homeProject,homeState;StatusBadge connectionBadge;SoftProgressBar progress;
         NotifyIcon tray;RoundedTrayMenu trayMenu;System.Windows.Forms.Timer timer;EventWaitHandle wake;
-        bool busy,polling,exiting,testMode,dragging,dragValue;int sortColumn=2;bool descending;
+        bool busy,polling,exiting,testMode,dragging,dragValue,suppressFilterBuild;int sortColumn=2;bool descending;
         TextBox syncSource,xingJiangExeBox;ComboBox syncTarget;NumericUpDown syncInterval;SoftButton syncStart,syncStop,syncNow,syncBrowse;
         DataGridView syncGrid;Label syncMessage;string syncState="stopped",lastSyncRows="";
         internal MainForm(EventWaitHandle wakeEvent,bool test=false){
@@ -37,7 +37,7 @@ namespace Xiaolu.Desktop {
                 if(OperationProgress!=null)OperationProgress(data);
             });
             Backend.Disconnected+=message=>Dispatch(()=>{SetConnectionState("连接已断开",BadgeTone.Danger);homeState.Text="达芬奇连接已断开";if(!exiting)SetStatus(message);});
-            trayMenu=new RoundedTrayMenu();trayMenu.Items.Add("打开工具箱",null,(s,e)=>Restore());trayMenu.Items.Add("隐藏到托盘",null,(s,e)=>Hide());trayMenu.Items.Add("查看日志",null,(s,e)=>OpenLogs());trayMenu.Items.Add(new ToolStripSeparator());trayMenu.Items.Add("退出工具箱",null,async(s,e)=>await ExitAsync()).ForeColor=Color.FromArgb(190,58,71);
+            trayMenu=new RoundedTrayMenu();trayMenu.Items.Add("打开工具箱",null,(s,e)=>Restore());trayMenu.Items.Add("隐藏到托盘",null,(s,e)=>Hide());trayMenu.Items.Add("查看日志",null,(s,e)=>OpenLogs());trayMenu.Items.Add(new ToolStripSeparator());var exitItem=trayMenu.Items.Add("退出工具箱",null,async(s,e)=>await ExitAsync());exitItem.Tag="exit";exitItem.ForeColor=Color.FromArgb(222,66,87);
             tray=new NotifyIcon{Icon=Icon,Text="小鹿的妙妙工具箱 · 独立版",ContextMenuStrip=trayMenu,Visible=!test};tray.DoubleClick+=(s,e)=>Restore();
             ConfigureRecordingTray();
             if(!testMode){
@@ -85,6 +85,9 @@ namespace Xiaolu.Desktop {
             currentPage=name;
             content.Switch(next,animate,direction==0?1:direction);
             navigationRail.Select(navigation[name],animate);
+#if RECORDING
+            SyncCaptureTimers();
+#endif
         }
         bool NavigationMotion {get{return (!testMode||navigationMotionForTest)&&Visible&&WindowState!=FormWindowState.Minimized&&(navigationMotionForTest||NavigationEffects.Enabled);}}
         void BuildHome(){
@@ -119,7 +122,7 @@ namespace Xiaolu.Desktop {
             cardsTable.Controls.Add(jianyingCard,cardCount-1,0);
             layout.Controls.Add(cardsTable,0,2);
         }
-        void ChooseRuntime(){using(var picker=new OpenFileDialog{Title="选择达芬奇安装目录中的 fuscript.exe",Filter="达芬奇脚本运行库|fuscript.exe"})if(picker.ShowDialog(this)==DialogResult.OK){Preferences.RuntimePath=picker.FileName;Preferences.Save();SetStatus("运行库位置已保存");}}
+        void ChooseRuntime(){try{string path=PathPicker.ChooseFile(this,"选择达芬奇安装目录中的 fuscript.exe","达芬奇脚本运行库|fuscript.exe");if(path!=null){Preferences.RuntimePath=path;Preferences.Save();SetStatus("运行库位置已保存");}}catch(Exception error){SetStatus(error.Message);}}
         string currentResolveView="时间线";
         static readonly string[] resolveViewOrder={"时间线","文件夹同步","星酱联动"};
         void BuildResolveModule(){
@@ -155,7 +158,7 @@ namespace Xiaolu.Desktop {
             var btnOverlay=UI.Button("素材上轨",(s,e)=>OpenVideoOverlay(),128);btnOverlay.Icon=Icons.Video;
             var btnFreeze=UI.Button("当前帧接片尾",(s,e)=>OpenFreezeFrame(),142);
             layout.Controls.Add(UI.WrapRow(50,btnTracks,btnManage,btnRender,btnExport,btnOverlay,btnFreeze),0,0);
-            FolderFilter=UI.Combo(240,"全部文件夹");Search=UI.Text(240);Search.TextChanged+=(s,e)=>BuildTimelineRows();FolderFilter.SelectedIndexChanged+=(s,e)=>BuildTimelineRows();
+            FolderFilter=UI.Combo(240,"全部文件夹");Search=UI.Text(240);Search.TextChanged+=(s,e)=>{if(!suppressFilterBuild)BuildTimelineRows();};FolderFilter.SelectedIndexChanged+=(s,e)=>{if(!suppressFilterBuild)BuildTimelineRows();};
             var btnClear=UI.Button("清除筛选",(s,e)=>{Search.Text="";FolderFilter.SelectedIndex=0;},112);btnClear.Icon=Icons.Clear;btnClear.Ghost=true;
             layout.Controls.Add(UI.FlexRow(new Control[]{UI.Label("文件夹",58),FolderFilter,UI.Label("查找",46),Search,btnClear},0,46,0,54,0),0,1);
             var btnCheckVis=UI.Button("勾选当前列表",(s,e)=>CheckVisible(1),130);
@@ -177,9 +180,22 @@ namespace Xiaolu.Desktop {
         internal void BuildTimelineRows(){
             if(TimelineGrid==null)return;int first=TimelineGrid.FirstDisplayedScrollingRowIndex;var selected=new HashSet<string>(TimelineGrid.SelectedRows.Cast<DataGridViewRow>().Select(r=>((Timeline)r.Tag).Id));
             var values=VisibleTimelines().ToList();if(sortColumn==1)values=descending?values.OrderByDescending(t=>t.Index).ToList():values.OrderBy(t=>t.Index).ToList();else values=descending?values.OrderByDescending(t=>t.Name,new NaturalComparer()).ToList():values.OrderBy(t=>t.Name,new NaturalComparer()).ToList();
-            TimelineGrid.Rows.Clear();foreach(var t in values){int index=TimelineGrid.Rows.Add(t.Checked,t.Index,t.Name,t.Folder,t.Tracks,t.Output,t.Result);TimelineGrid.Rows[index].Tag=t;TimelineGrid.Rows[index].Selected=selected.Contains(t.Id);}
-            if(first>=0&&first<TimelineGrid.Rows.Count)TimelineGrid.FirstDisplayedScrollingRowIndex=first;
-            TimelineGrid.Columns[1].HeaderText="编号"+(sortColumn==1?(descending?" ↓":" ↑"):"");TimelineGrid.Columns[2].HeaderText="时间线"+(sortColumn==2?(descending?" ↓":" ↑"):"");SelectionSummary();
+            TimelineGrid.SuspendLayout();
+            try{
+                TimelineGrid.Rows.Clear();
+                if(values.Count>0){
+                    var additions=new DataGridViewRow[values.Count];int h=TimelineGrid.RowTemplate.Height;
+                    for(int i=0;i<values.Count;i++){
+                        var t=values[i];var row=new DataGridViewRow{Height=h,Tag=t};
+                        row.CreateCells(TimelineGrid,t.Checked,t.Index,t.Name,t.Folder,t.Tracks,t.Output,t.Result);
+                        additions[i]=row;
+                    }
+                    TimelineGrid.Rows.AddRange(additions);
+                    foreach(DataGridViewRow row in additions)if(selected.Contains(((Timeline)row.Tag).Id))row.Selected=true;
+                }
+                if(first>=0&&first<TimelineGrid.Rows.Count)TimelineGrid.FirstDisplayedScrollingRowIndex=first;
+                TimelineGrid.Columns[1].HeaderText="编号"+(sortColumn==1?(descending?" ↓":" ↑"):"");TimelineGrid.Columns[2].HeaderText="时间线"+(sortColumn==2?(descending?" ↓":" ↑"):"");SelectionSummary();
+            }finally{TimelineGrid.ResumeLayout();}
         }
         void SetChecked(int row,bool value){var t=(Timeline)TimelineGrid.Rows[row].Tag;t.Checked=value;TimelineGrid.Rows[row].Cells[0].Value=value;SelectionSummary();}
         void CheckVisible(int mode){foreach(var t in VisibleTimelines())t.Checked=mode==2?!t.Checked:mode==1;BuildTimelineRows();}
@@ -226,15 +242,15 @@ namespace Xiaolu.Desktop {
             layout.Controls.Add(UI.WrapRow(52,UI.Label("素材右键菜单",110),UI.Button("启用第一层右键菜单",async(s,e)=>await ChangeModernExplorerMenu(true),220),UI.Button("移除右键菜单",async(s,e)=>await ChangeModernExplorerMenu(false),160),UI.Button("音乐／音效目录",(s,e)=>OpenImportTargets(),180)),0,3);
             importKeyLabel=UI.Label("",300);layout.Controls.Add(UI.Row(UI.Label("素材导入快捷键",110),importKeyLabel,UI.Button("自定义快捷键",(s,e)=>ConfigureImportShortcut(),160)),0,4);
             xingJiangExeBox=UI.Text(300);xingJiangExeBox.ReadOnly=true;xingJiangExeBox.Text=Preferences.XingJiangExePath;
-            var pickXjExe=UI.Button("选择程序",(s,e)=>{using(var picker=new OpenFileDialog{Title="选择星酱声幕程序（留空则自动查找）",Filter="可执行程序|*.exe|所有文件|*.*",CheckFileExists=true})if(picker.ShowDialog(this)==DialogResult.OK){Preferences.XingJiangExePath=picker.FileName;xingJiangExeBox.Text=picker.FileName;Preferences.Save();SetStatus("星酱声幕程序路径已保存");}},110);
+            var pickXjExe=UI.Button("选择程序",(s,e)=>{try{string path=PathPicker.ChooseFile(this,"选择星酱声幕程序（留空则自动查找）","可执行程序|*.exe|所有文件|*.*");if(path!=null){Preferences.XingJiangExePath=path;xingJiangExeBox.Text=path;Preferences.Save();SetStatus("星酱声幕程序路径已保存");}}catch(Exception error){SetStatus(error.Message);}},110);
             var resetXjExe=UI.Button("自动检测",(s,e)=>{Preferences.XingJiangExePath="";xingJiangExeBox.Text="";Preferences.Save();SetStatus("已切换为自动检测星酱声幕路径");},100);resetXjExe.Ghost=true;
             layout.Controls.Add(UI.FlexRow(new Control[]{UI.Label("星酱声幕程序",110),xingJiangExeBox,pickXjExe,resetXjExe},0,100,0,0),0,5);
             var note=new Label{Name="SettingsNote",Text="关闭窗口后在托盘运行，右键托盘可退出。星酱声幕程序留空时自动检测常见安装目录。",Dock=DockStyle.Fill,AutoSize=false,Padding=new Padding(0,12,0,0),AutoEllipsis=false,UseMnemonic=false};layout.Controls.Add(note,0,6);
         }
         void SetConnectionState(string text,BadgeTone tone){if(connectionBadge==null)return;if(connectionBadge.Text!=text)connectionBadge.Text=text;if(connectionBadge.Tone!=tone)connectionBadge.Tone=tone;}
-        internal void ApplyTheme(){content.Finish();resolveContent.Finish();navigationRail.Palette=CurrentPalette;navigationRail.Finish();CurrentPalette.Apply(this);ApplyWindowTheme(CurrentPalette);UpdateCaptureFloatingTheme();UpdatePin();homeProject.Parent.BackColor=CurrentPalette.Surface;homeProject.BackColor=CurrentPalette.Surface;homeState.BackColor=CurrentPalette.Surface;statusLabel.ForeColor=CurrentPalette.Muted;Invalidate(true);}
+        internal void ApplyTheme(){content.Finish();resolveContent.Finish();navigationRail.Palette=CurrentPalette;navigationRail.Finish();CurrentPalette.Apply(this);if(trayMenu!=null)trayMenu.ApplyTheme(CurrentPalette);ApplyWindowTheme(CurrentPalette);UpdateCaptureFloatingTheme();UpdatePin();homeProject.Parent.BackColor=CurrentPalette.Surface;homeProject.BackColor=CurrentPalette.Surface;homeState.BackColor=CurrentPalette.Surface;statusLabel.ForeColor=CurrentPalette.Muted;Invalidate(true);}
         internal void SetStatus(string message){statusLabel.Text=(message??"").Replace("\r\n","\n").Replace("\r","\n");statusTip.SetToolTip(statusLabel,statusLabel.Text);}
-        internal void Pick(TextBox target,string title){try{string initial=Directory.Exists(target.Text)?target.Text:Preferences.LastDirectory;string path=FolderPicker.Choose(this,title,initial);if(path!=null){target.Text=path;Preferences.LastDirectory=path;Preferences.Save();}}catch(Exception error){SetStatus("无法打开文件夹选择器："+error.Message);}}
+        internal void Pick(TextBox target,string title){try{string path=PathPicker.ChooseFolder(this,title,target.Text,Preferences.LastDirectory);if(path!=null){target.Text=path;Preferences.LastDirectory=path;Preferences.Save();}}catch(Exception error){SetStatus("无法打开文件夹选择器："+error.Message);}}
         internal async Task<object> RunCommand(string action,object args,bool refresh=true){
             if(upgradeExitRequested||exiting)return null;if(busy){SetStatus("任务正在处理中，请等待完成。");return null;}if(CurrentId==""){SetStatus("请先连接达芬奇并打开项目。");return null;}
             busy=true;progress.Visible=true;progress.Value=0;string id=CurrentId;
@@ -264,16 +280,34 @@ namespace Xiaolu.Desktop {
             finally{polling=false;}
         }
         void UpdateStatus(object state){
-            bool connected=Data.Bool(state,"connected");SetConnectionState(connected?"达芬奇已连接":"未连接达芬奇",connected?BadgeTone.Success:BadgeTone.Neutral);projectLabel.Text=CurrentId==""?"尚未打开项目":"当前项目："+CurrentName;homeProject.Text=projectLabel.Text;homeState.Text=connected?"达芬奇已就绪，共 "+Timelines.Count+" 条时间线。":"启动达芬奇后自动连接。";
-            string stateName=Data.Text(Data.Get(state,"sync"),"state");int paused=Data.Number(state,"paused");tray.Text=stateName=="running"?(Data.Bool(Data.Get(state,"sync"),"checking")?"小鹿的妙妙工具箱 · 正在检查文件夹":"小鹿的妙妙工具箱 · 自动监控中，等待变化"):paused>0?"小鹿的妙妙工具箱 · 原项目同步已暂停":"小鹿的妙妙工具箱 · 后台运行";
+            bool connected=Data.Bool(state,"connected");SetConnectionState(connected?"达芬奇已连接":"未连接达芬奇",connected?BadgeTone.Success:BadgeTone.Neutral);
+            string nextProj=CurrentId==""?"尚未打开项目":"当前项目："+CurrentName;
+            string nextHome=connected?"达芬奇已就绪，共 "+Timelines.Count+" 条时间线。":"启动达芬奇后自动连接。";
+            if(projectLabel.Text!=nextProj)projectLabel.Text=nextProj;
+            if(homeProject.Text!=nextProj)homeProject.Text=nextProj;
+            if(homeState.Text!=nextHome)homeState.Text=nextHome;
+            string stateName=Data.Text(Data.Get(state,"sync"),"state");int paused=Data.Number(state,"paused");
+            string nextTray=stateName=="running"?(Data.Bool(Data.Get(state,"sync"),"checking")?"小鹿的妙妙工具箱 · 正在检查文件夹":"小鹿的妙妙工具箱 · 自动监控中，等待变化"):paused>0?"小鹿的妙妙工具箱 · 原项目同步已暂停":"小鹿的妙妙工具箱 · 后台运行";
+            if(tray!=null&&tray.Text!=nextTray)tray.Text=nextTray;
         }
         internal void ApplySnapshot(object state){
             string id=Data.Text(state,"projectId");bool changed=id!=CurrentId;var old=Timelines.ToDictionary(t=>t.Id,t=>t);CurrentId=id;CurrentName=Data.Text(state,"projectName");
             Timelines.Clear();foreach(var value in Data.Items(Data.Get(state,"timelines"))){Timeline previous;var t=new Timeline{Id=Data.Text(value,"id"),Name=Data.Text(value,"name"),Index=Data.Number(value,"index"),Folder=Data.Text(value,"folder"),Output=Data.Text(value,"outputName"),Tracks=Data.Number(value,"tracks")};if(!changed&&old.TryGetValue(t.Id,out previous)){t.Checked=previous.Checked;t.Result=previous.Result;}Timelines.Add(t);}
-            string selected=changed?"":Convert.ToString(FolderFilter.SelectedItem);FolderFilter.Items.Clear();FolderFilter.Items.Add("全部文件夹");FolderFilter.Items.AddRange(Timelines.Select(t=>t.Folder).Distinct().OrderBy(f=>f).ToArray());FolderFilter.SelectedIndex=selected!=""&&FolderFilter.Items.Contains(selected)?FolderFilter.Items.IndexOf(selected):0;if(changed)Search.Text="";
+            suppressFilterBuild=true;
+            try{
+                string selected=changed?"":Convert.ToString(FolderFilter.SelectedItem);
+                var folderNames=new List<string>{"全部文件夹"};folderNames.AddRange(Timelines.Select(t=>t.Folder).Distinct().OrderBy(f=>f));
+                bool filterChanged=folderNames.Count!=FolderFilter.Items.Count||folderNames.Where((f,i)=>!String.Equals(Convert.ToString(FolderFilter.Items[i]),f,StringComparison.Ordinal)).Any();
+                if(filterChanged){FolderFilter.Items.Clear();FolderFilter.Items.AddRange(folderNames.ToArray());}
+                int wantedFilter=selected!=""&&FolderFilter.Items.Contains(selected)?FolderFilter.Items.IndexOf(selected):0;
+                if(FolderFilter.SelectedIndex!=wantedFilter)FolderFilter.SelectedIndex=wantedFilter;
+                if(changed&&Search.Text!="")Search.Text="";
+            }finally{suppressFilterBuild=false;}
             Folders.Clear();foreach(var value in Data.Items(Data.Get(state,"folders")))Folders.Add(new MediaFolder{Id=Data.Text(value,"id"),Path=Data.Text(value,"path")});Presets=Data.Items(Data.Get(state,"presets")).Select(Convert.ToString).ToArray();
             string target=changed?Data.Text(Preferences.Project(id),"syncTarget"):(syncTarget.SelectedItem as MediaFolder)==null?"":((MediaFolder)syncTarget.SelectedItem).Id;
-            syncTarget.Items.Clear();syncTarget.Items.AddRange(Folders.ToArray());if(Folders.Count>0)syncTarget.SelectedIndex=Math.Max(0,Folders.FindIndex(f=>f.Id==target));
+            bool targetFoldersChanged=Folders.Count!=syncTarget.Items.Count||Folders.Where((f,i)=>{var prev=syncTarget.Items[i] as MediaFolder;return prev==null||prev.Id!=f.Id||prev.Path!=f.Path;}).Any();
+            if(targetFoldersChanged){syncTarget.Items.Clear();syncTarget.Items.AddRange(Folders.ToArray());}
+            if(Folders.Count>0){int wantedTarget=Math.Max(0,Folders.FindIndex(f=>f.Id==target));if(syncTarget.SelectedIndex!=wantedTarget)syncTarget.SelectedIndex=wantedTarget;}
             if(changed){var saved=Preferences.Project(id);syncSourceTargets=SyncSources.ReadTargets(saved,"syncMappings");SetSyncSources(SyncSources.Read(saved,"syncSources","syncSource"));syncInterval.Value=Math.Max(2,Math.Min(300,Data.Number(saved,"syncInterval",5)));}
             BuildTimelineRows();UpdateSync(Data.Get(state,"sync"));RefreshXingJiangTargetBins();SyncXingJiangContext();HandleSnapshotXingJiangPresets(state);UpdateStatus(state);
         }

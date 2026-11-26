@@ -234,6 +234,9 @@ local function make_env(opts)
                 self:add_clip('audio', ac.track, startPos, ac.dur, mediaId, 0, ac.stem, {
                     filePath = ac.filePath, volumeDb = ac.volumeDb
                 })
+                if opts.nativeFadeFrames then
+                    self:add_clip('audio', ac.track, startPos + ac.dur - opts.nativeFadeFrames, opts.nativeFadeFrames, nil, 0, '交叉淡变 0dB')
+                end
             end
             return true
         end
@@ -608,7 +611,7 @@ end
 -- 7. Native AAF audio path: non-zero origin (01:00:00:00 = 86400), END_SFX stereo creation, stem name ('定帧' vs '定帧.mp3'), subfolder MPI match, and -6dB preserved
 do
     local origin = 86400
-    local e = make_env({ fps = 24, origin = origin, nativeAaf = true })
+    local e = make_env({ fps = 24, origin = origin, nativeAaf = true, nativeFadeFrames = 20 })
     local srcV3 = e.ep:add_clip('video', 3, origin + 200, 300, 'm-ep', 50, '36-4.mp4')
     local dlgA2 = e.ep:add_clip('audio', 2, origin + 200, 300, 'm-dlg', 0, '36-4.mp4')
     e.ep.position = origin + 350
@@ -636,11 +639,45 @@ do
     check(aPrep.applied == true and aPrep.method == 'native_aaf' and aPrep.targetTrack == 5, 'native AAF audio applied cleanly onto A5 END_SFX')
     check(e.ep:GetTrackCount('audio') == 5 and e.ep:GetTrackName('audio', 5) == 'END_SFX', 'no trailing extra tracks added')
     local a5 = e.ep:GetItemListInTrack('audio', 5)
-    check(#a5 == 1 and a5[1]:GetName() == '定帧' and a5[1]:GetStart() == origin + 500 - 8 and a5[1]:GetEnd() == origin + 500 + 76, 'AAF audio stem, -8f offset, and non-zero origin exact')
+    check(#a5 == 2 and a5[1]:GetName() == '定帧' and a5[1]:GetStart() == origin + 500 - 8 and a5[1]:GetEnd() == origin + 500 + 76, 'AAF audio stem, -8f offset, and non-zero origin exact')
+    check(a5[2]:GetName() == '交叉淡变 0dB' and a5[2]:GetDuration() == 20 and a5[2]:GetEnd() == a5[1]:GetEnd(), 'native AAF retains the 20-frame tail transition without counting it as a second audio clip')
     check(a5[1]:GetMediaPoolItem():GetUniqueId() == 'm-sfx' and a5[1].volumeDb == -6.0, 'AAF preserves subfolder MPI and -6.0dB volume')
     step('template_after_paste_audio')
     local fin = step('finish')
     check(fin.verified and #e.p.timelines == 2 and dlgA2.start == origin + 200, 'native AAF full workflow verified and clean')
+end
+
+-- Recognized transitions must belong to the new template audio. The name alone is insufficient.
+do
+    local e = make_env()
+    local t = e.ep
+    t:add_clip('audio', 2, 100, 55, 'sfx', 0, '定帧.mp3')
+    t:add_clip('audio', 2, 155, 40, 'logo', 0, '标志.mp3')
+    local session = {
+        baseline = {},
+        templatePlan = {
+            baseFrame = 100,
+            audioPlan = {trackIndex = 2, trackName = '片尾音效'},
+            template = {audioItems = {
+                {kind = 'audio', name = '定帧.mp3', hasMedia = true, mediaId = 'sfx', duration = 55, offset = 0, endOffset = 55},
+                {kind = 'audio', name = '标志.mp3', hasMedia = true, mediaId = 'logo', duration = 40, offset = 55, endOffset = 95}
+            }}
+        }
+    }
+    local function validate() return e.tplHelper.check_audio_pasted(t, session, true) end
+    local fade = t:add_clip('audio', 2, 145, 20, nil, 0, 'Cross Fade (+3 dB)')
+    check(validate() and session.templateAudioTransitionIds[fade.id], 'crossfade at the edit between matched template clips is accepted')
+    local function reject_extra(track, start, duration, media, name, label)
+        local extra = t:add_clip('audio', track, start, duration, media, 0, name)
+        reject(validate, '非预期音频片段', label)
+        t:DeleteClips({extra}, false)
+    end
+    reject_extra(1, 175, 20, nil, '交叉淡变 0dB', 'reject a fade on another audio track')
+    reject_extra(2, 175, 20, 'extra-sfx', '交叉淡变 0dB', 'reject a media-backed clip even if named like a transition')
+    reject_extra(2, 110, 20, nil, '交叉淡变 0dB', 'reject a transition that touches no matched clip edge')
+    reject_extra(2, 175, 25, nil, '交叉淡变 0dB', 'reject a transition extending past the matched template audio')
+    reject_extra(2, 145, 20, nil, '交叉淡变 0dB', 'reject a second transition on the same edit')
+    reject_extra(2, 175, 20, nil, '其他效果', 'reject an unknown item at the end of the template audio')
 end
 
 -- 8. Sequential first_free audio mode: scans from A1 down, picks first usable track (tail free or blank), falls back cleanly when all occupied

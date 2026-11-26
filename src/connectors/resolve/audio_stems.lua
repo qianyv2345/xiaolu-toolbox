@@ -28,7 +28,7 @@ return function(M)
     end
     function S.queue(p,entries,target,onResult,guard,cancelled,resolve,tempRoot,presetName,reportRoot,retryFile,onPageWait)
         guard=guard or function() end;cancelled=cancelled or function() return false end
-        presetName=presetName or '音频';local tempFile,check;local stopped=false;local completedJobs=0
+        presetName=presetName or '音频';local tempFile,tempDir,check;local stopped=false;local completedJobs=0
         local function page(name,restoring)
             local function pageCheck() if restoring then guard() else check() end end
             while true do
@@ -48,6 +48,7 @@ return function(M)
         local function cleanup()
             local errors={}
             if tempFile then local removed,reason=pcall(function() if M.exists(tempFile) then M.delete_temp_file(tempFile) end end);if not removed then errors[#errors+1]=clean(reason) end end
+            if tempDir and M.delete_temp_dir then pcall(M.delete_temp_dir,tempDir) end
             return errors
         end
         local ready,setup=pcall(function()
@@ -60,7 +61,7 @@ return function(M)
             local found=false;for _,name in ipairs(M.render_presets(p)) do if name==presetName then found=true end end
             assert(found,'未找到音频预设“'..presetName..'”，请在达芬奇保存对应预设后重试')
             local pool=assert(p:GetMediaPool(),'无法读取媒体池')
-            local cache=M.job(tempRoot or assert(os.getenv('TEMP')),'XiaoluWavSettings_');tempFile=cache..'\\'..presetName..'.xml'
+            local cache=M.job(tempRoot or assert(os.getenv('TEMP')),'XiaoluWavSettings_');tempDir=cache;tempFile=cache..'\\'..presetName..'.xml'
             assert(resolve:ExportRenderPreset(presetName,cache)==true,'无法导出音频预设以核对格式')
             assert(S.verify_wave_preset(M.read_text(tempFile)),'预设“'..presetName..'”须为 Wave / Linear PCM、24 bit、2声道，且启用音频；请核对后重试')
             return {projectId=p:GetUniqueId(),pool=pool,original=p:GetCurrentTimeline(),page=originalPage,oldFolder=assert(pool:GetCurrentFolder(),'无法读取原媒体池位置')}
@@ -170,7 +171,7 @@ return function(M)
                 check();page('deliver');assert(id(p:GetCurrentTimeline())==result.copyId,'复核后当前副本已变化')
                 assert(p:SetCurrentRenderMode(1)==true,'无法设置整集渲染')
                 local current=p:GetCurrentRenderFormatAndCodec() or {}
-                local actual=tostring(current.format):lower()
+                local actual=tostring(current.format or ''):lower()
                 assert(actual=='wav' or actual=='unknown','切换页面后不是 WAV 输出，已停止添加')
                 assert(p:SetRenderSettings({ExportVideo=false,ExportAudio=true,AudioBitDepth=24,AudioSampleRate=48000,
                     SelectAllFrames=false,MarkIn=plan.start,MarkOut=plan.finish-1,TargetDir=directories[group.name],CustomName=plan.name})==true,'无法设置 WAV 导出参数')

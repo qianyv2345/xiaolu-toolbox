@@ -9,6 +9,8 @@ int WriteFile(void*, const void*, unsigned long, unsigned long*, void*);
 int ReadFile(void*, void*, unsigned long, unsigned long*, void*);
 int CloseHandle(void*);
 int DeleteFileW(const wchar_t*);
+int RemoveDirectoryW(const wchar_t*);
+int MoveFileExW(const wchar_t*, const wchar_t*, unsigned long);
 unsigned long GetLastError(void);
 ]])
 local win = ffi.load('kernel32')
@@ -26,6 +28,11 @@ local function winpath(s)
     if s:sub(1,2) == '\\\\' then return wide('\\\\?\\UNC\\' .. s:sub(3)) end
     if s:match('^%a:\\') then return wide('\\\\?\\' .. s) end
     error('请选择绝对路径的输出文件夹')
+end
+function M.delete_temp_dir(path)
+    if type(path)~='string' or path=='' then return false end
+    local ok,w=pcall(winpath,path)
+    return ok and win.RemoveDirectoryW(w)~=0 or false
 end
 function M.basename(name)
     local s = tostring(name):gsub('[%z\1-\31<>:"/\\|?*]', '_'):gsub('[ %.]+$', '')
@@ -124,13 +131,15 @@ function M.write_new(path, data)
     if not ok or not closed then win.DeleteFileW(p); error('文件写入失败：' .. path) end
     -- Read back bytes before reporting success.
     local rh = win.CreateFileW(p, 0x80000000, 1, nil, 3, 0x80, nil)
-    if rh == invalid then error('文件已写入，但回读失败：' .. path) end
+    if rh == invalid then win.DeleteFileW(p); error('文件已写入，但回读失败：' .. path) end
     local buffer = ffi.new('char[?]', #data + 1)
     local count = ffi.new('unsigned long[1]')
     local read = win.ReadFile(rh, buffer, #data + 1, count, nil) ~= 0
     win.CloseHandle(rh)
-    assert(read and tonumber(count[0]) == #data and ffi.string(buffer,#data) == data,
-           '文件回读校验失败：' .. path)
+    if not (read and tonumber(count[0]) == #data and ffi.string(buffer,#data) == data) then
+        win.DeleteFileW(p)
+        error('文件回读校验失败：' .. path)
+    end
     return true
 end
 pcall(ffi.cdef, [[
@@ -167,6 +176,10 @@ function M.export_worker_state(job)
     return 'unknown'
 end
 local scriptdir = debug.getinfo(1,'S').source:sub(2):match('^(.*)[/\\]')
+local OBJECT_MT={}
+function M.object(t)
+    return setmetatable(t or {},OBJECT_MT)
+end
 function M.json(value)
     if type(value)=='string' then
         return '"' .. value:gsub('[%z\1-\31\\"]', function(c)
@@ -175,14 +188,32 @@ function M.json(value)
             return string.format('\\u%04x', c:byte())
         end) .. '"'
     end
-    if type(value)=='number' or type(value)=='boolean' then return tostring(value) end
+    if type(value)=='number' then
+        assert(value==value and value~=math.huge and value~=-math.huge,'不支持的清单数值')
+        return tostring(value)
+    end
+    if type(value)=='boolean' then return tostring(value) end
     if type(value)=='table' then
         local out={}
-        if #value>0 or next(value)==nil then
-            for _,v in ipairs(value) do out[#out+1]=M.json(v) end
+        if getmetatable(value)==OBJECT_MT then
+            for k,v in pairs(value) do out[#out+1]=M.json(type(k)=='string' and k or tostring(k))..':'..M.json(v) end
+            return '{' .. table.concat(out,',') .. '}'
+        end
+        local count,maxIndex,hasNonArrayKey=0,0,false
+        for k in pairs(value) do
+            count=count+1
+            if type(k)=='number' and k>=1 and math.floor(k)==k then
+                if k>maxIndex then maxIndex=k end
+            else
+                hasNonArrayKey=true
+            end
+        end
+        if count==0 then return '[]' end
+        if not hasNonArrayKey and maxIndex==count then
+            for i=1,count do out[i]=M.json(value[i]) end
             return '[' .. table.concat(out,',') .. ']'
         end
-        for k,v in pairs(value) do out[#out+1]=M.json(k)..':'..M.json(v) end
+        for k,v in pairs(value) do out[#out+1]=M.json(type(k)=='string' and k or tostring(k))..':'..M.json(v) end
         return '{' .. table.concat(out,',') .. '}'
     end
     error('不支持的清单类型')
@@ -317,7 +348,7 @@ function M.drt(timeline,resolve,stage,destination)
     local size=ffi.new('int64_t[1]')
     local ok=win.GetFileSizeEx(h,size)~=0 and size[0]>0
     win.CloseHandle(h)
-    assert(ok,'DRT 导出文件为空')
+    if not ok then pcall(M.delete_temp_file,stage); error('DRT 导出文件为空') end
     assert(win.MoveFileW(winpath(stage),winpath(destination))~=0,
         'DRT 已生成，但无法移入目标目录；暂存文件：'..stage)
     return '已导出'
@@ -332,9 +363,10 @@ local function identity(object)
     if ok and type(id)=='string' and id~='' then return 'media:'..id end
 end
 function M.catalog(project)
-    local locations, warnings = {}, {}
+    local locations, warnings, folders = {}, {}, {}
     local function walk(folder,parts)
         local path=table.concat(parts,' / ')
+        folders[#folders+1]={folder=folder,path=path,folderId=identity(folder)}
         for _,clip in ipairs(folder:GetClipList() or {}) do
             local id=identity(clip)
             if id then
@@ -342,7 +374,10 @@ function M.catalog(project)
                 else locations[id]={path=path,folder=folder} end
             end
         end
-        for _,child in ipairs(folder:GetSubFolderList() or {}) do
+        local children={}
+        for _,child in ipairs(folder:GetSubFolderList() or {}) do children[#children+1]=child end
+        table.sort(children,function(a,b) return a:GetName()<b:GetName() end)
+        for _,child in ipairs(children) do
             local nextparts={}; for _,p in ipairs(parts) do nextparts[#nextparts+1]=p end
             nextparts[#nextparts+1]=child:GetName()
             walk(child,nextparts)
@@ -366,14 +401,14 @@ function M.catalog(project)
             outputName=M.basename(name)}
         entries[#entries+1]=entry
     end
-    return entries,warnings
+    return entries,warnings,folders
 end
 
 function M.prepare(timeline,options,resolve,job,index,entry)
     local stem,paths=M.reserve(entry and entry.outputName or timeline:GetName(),options)
     local plan={name=timeline:GetName(),outputName=stem,sourceFolder=entry and entry.sourceFolder or '',
         timelineIndex=entry and entry.index or index,timelineId=entry and entry.timelineId or '',folder=paths.media or '',
-        files={},issues={},exports={}}
+        files={},issues={},exports=M.object({})}
     if options.drt then
         local ok,message=pcall(M.drt,timeline,resolve,join(job,'timeline_'..index..'.drt'),paths.drt)
         plan.exports.drt={status=ok and 'ok' or 'failed',path=paths.drt,message=tostring(message)}
@@ -681,17 +716,21 @@ function M.rename_validate(project,plan)
         end
     end
 end
-function M.rename_apply(project,plan)
-    M.rename_validate(project,plan)
+function M.rename_apply(project,plan,guard,onResult,context)
+    if not (context and context.validated) then M.rename_validate(project,plan) end
     local results={}
-    for _,entry in ipairs(plan) do
+    local total=#plan
+    for i,entry in ipairs(plan) do
+        if guard then guard() end
         local ok,message=pcall(function()
             if entry.newName==entry.oldName then return '未改变' end
             assert(entry.timeline:SetName(entry.newName)==true,'达芬奇拒绝改名')
             assert(entry.timeline:GetName()==entry.newName,'名称回读不一致')
             return '已改名'
         end)
-        results[#results+1]={entry=entry,ok=ok,message=tostring(message)}
+        local item={entry=entry,ok=ok,message=tostring(message)}
+        results[#results+1]=item
+        if onResult then onResult(i,item,total) end
     end
     return results
 end
@@ -839,7 +878,7 @@ function M.track_apply(project,entries,kind,indices,enabled,onResult,check)
 end
 
 
-function M.track_add(project,entries,kind,count,audioType,placement,anchor)
+function M.track_add(project,entries,kind,count,audioType,placement,anchor,guard,onResult)
     placement=placement or 0
     assert(placement==0 or placement==1 or placement==2,'插入位置无效')
     assert(placement==0 or (type(anchor)=='number' and anchor>=1 and anchor==math.floor(anchor)),'参考轨道编号无效')
@@ -853,10 +892,14 @@ function M.track_add(project,entries,kind,count,audioType,placement,anchor)
     local originalTimeline=project:GetCurrentTimeline()
     local results,totals={},{added=0,failed=0,skipped=0}
     local completed,fatal=pcall(function()
-        for _,entry in ipairs(entries) do
+        local totalEntries=#entries
+        for entryIndex,entry in ipairs(entries) do
+            if guard then guard() end
             local result={entry=entry,details={}}
             local switched,switchError=pcall(function()
-                project:SetCurrentTimeline(entry.timeline)
+                if identity(project:GetCurrentTimeline())~=entry.timelineId then
+                    project:SetCurrentTimeline(entry.timeline)
+                end
                 assert(identity(project:GetCurrentTimeline())==entry.timelineId,'无法切换到对应时间线')
             end)
             local initialCount=entry.timeline:GetTrackCount(kind)
@@ -865,6 +908,7 @@ function M.track_add(project,entries,kind,count,audioType,placement,anchor)
                 result.details[#result.details+1]=trackPrefix[kind]..anchor..' 不存在，已跳过'
             else
             for number=1,count do
+                if guard then guard() end
                 local ok,index=pcall(function()
                     assert(switched,track_error(switchError))
                     local before=assert(tonumber(entry.timeline:GetTrackCount(kind)),'无法读取轨道数量')
@@ -892,11 +936,13 @@ function M.track_add(project,entries,kind,count,audioType,placement,anchor)
             end
             end
             result.message=table.concat(result.details,'；'); results[#results+1]=result
+            if onResult then onResult(entry,result,entryIndex,totalEntries) end
         end
     end)
     local restoreWarning=nil
     if originalTimeline and not timelineReadScopes[identity(project)] then
         local restored=pcall(function()
+            if guard then guard() end
             project:SetCurrentTimeline(originalTimeline)
             assert(identity(project:GetCurrentTimeline())==identity(originalTimeline))
         end)
@@ -938,12 +984,15 @@ function M.load_render_directory(file)
     if ok then return M.render_directory_initial(nil,path) end
 end
 function M.save_render_directory(file,path)
-    local h=win.CreateFileW(winpath(file),0x40000000,7,nil,2,0x80,nil)
+    local tmp=file..'.tmp'
+    local wt=winpath(tmp)
+    local h=win.CreateFileW(wt,0x40000000,7,nil,2,0x80,nil)
     assert(h~=invalid,'无法保存上次选择的目录')
     local written=ffi.new('unsigned long[1]')
     local ok=win.WriteFile(h,path,#path,written,nil)~=0 and tonumber(written[0])==#path
     local closed=win.CloseHandle(h)~=0
-    assert(ok and closed,'目录记忆写入失败')
+    if not (ok and closed) then win.DeleteFileW(wt); error('目录记忆写入失败') end
+    if win.MoveFileExW(wt,winpath(file),1)==0 then win.DeleteFileW(wt); error('目录记忆保存失败') end
 end
 
 M.themes={
@@ -1076,32 +1125,51 @@ local function folderContains(folder,mediaId)
     for _,item in ipairs(folder:GetClipList() or {}) do if identity(item)==mediaId then return true end end
     return false
 end
-function M.copy_one(project,entry,guard)
+function M.copy_one(project,entry,guard,context)
     guard=guard or function() end
+    context=context or {}
     guard()
-    M.copy_validate(project,{entry})
-    local pool=project:GetMediaPool()
-    local target=M.copy_target(project,entry.targetFolder)
-    local before={}
-    for i=1,project:GetTimelineCount() do before[identity(project:GetTimelineByIndex(i)) or tostring(i)]=true end
-    guard();assert(project:SetCurrentTimeline(entry.timeline)==true,'无法切换到源时间线')
-    guard();assert(pool:SetCurrentFolder(target.folder)==true,'无法选择目标文件夹')
+    if not context.validated then M.copy_validate(project,{entry}) end
+    local pool=context.pool or project:GetMediaPool()
+    context.pool=pool
+    local target=context.target or M.copy_target(project,entry.targetFolder)
+    context.target=target
+    local before=context.before
+    if not before then
+        before={}
+        for i=1,project:GetTimelineCount() do before[identity(project:GetTimelineByIndex(i)) or tostring(i)]=true end
+        context.before=before
+    end
+    guard()
+    if identity(project:GetCurrentTimeline())~=entry.timelineId then
+        assert(project:SetCurrentTimeline(entry.timeline)==true,'无法切换到源时间线')
+    end
+    guard()
+    if not sameFolder(pool:GetCurrentFolder(),target.folder) then
+        assert(pool:SetCurrentFolder(target.folder)==true,'无法选择目标文件夹')
+    end
     assert(sameFolder(pool:GetCurrentFolder(),target.folder),'目标文件夹切换未生效，未执行复制')
     guard();local copy=assert(entry.timeline:DuplicateTimeline(entry.newName),'达芬奇未能复制时间线')
     guard()
     local id=identity(copy)
     assert(id and not before[id],'未能确认新副本，已停止后续复制')
+    before[id]=true
     if copy:GetName()~=entry.newName then
         guard();assert(copy:SetName(entry.newName)==true,'副本已创建，但命名失败：'..tostring(copy:GetName()))
     end
     assert(copy:GetName()==entry.newName,'副本已创建，但名称回读不一致')
     local found=false
-    for i=1,project:GetTimelineCount() do if identity(project:GetTimelineByIndex(i))==id then found=true; break end end
+    for i=project:GetTimelineCount(),1,-1 do if identity(project:GetTimelineByIndex(i))==id then found=true; break end end
     assert(found,'副本已返回，但未能在项目中确认，已停止后续复制')
     local media=assert(copy:GetMediaPoolItem(),'副本已创建，但无法读取其媒体池条目')
     local mediaId=assert(identity(media),'副本已创建，但无法确认其媒体池标识')
-    local sourceMedia=assert(entry.timeline:GetMediaPoolItem(),'无法确认源时间线的媒体池标识')
-    assert(identity(sourceMedia) and mediaId~=identity(sourceMedia),'副本标识与原时间线不区分，已停止放置')
+    local sourceMediaId=context.sourceMediaId
+    if not sourceMediaId then
+        local sourceMedia=assert(entry.timeline:GetMediaPoolItem(),'无法确认源时间线的媒体池标识')
+        sourceMediaId=assert(identity(sourceMedia),'无法确认源时间线的媒体池标识')
+        context.sourceMediaId=sourceMediaId
+    end
+    assert(mediaId~=sourceMediaId,'副本标识与原时间线不区分，已停止放置')
     if not folderContains(target.folder,mediaId) then
         guard();assert(pool:MoveClips({media},target.folder)==true,'副本已创建，但放入目标文件夹失败：'..entry.targetPath)
     end
@@ -1437,7 +1505,7 @@ function M.sync_file(pool,folder,node,records,observed,failed,retry,indexes,cont
     local ok,message=pcall(function()
         assert(pool:SetCurrentFolder(folder)==true and sameFolder(pool:GetCurrentFolder(),folder),'无法切换到同步文件夹')
         if M.sync_trace then M.sync_trace('import_request',{path=node.path,folderId=identity(folder),source=context and context.source or '',originalFolderId=identity(original)}) end
-        local clips=pool:ImportMedia({node.path});assert(type(clips)=='table' and next(clips),'格式不支持或导入失败')
+        local clips=pool:ImportMedia({node.path});assert(type(clips)=='table' and clips[1],'格式不支持或导入失败')
         if M.sync_trace then
             local returned={}
             for _,clip in pairs(clips) do returned[#returned+1]={id=identity(clip),path=syncClipPath(clip) or ''} end

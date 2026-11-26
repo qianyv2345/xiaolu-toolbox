@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Drawing;
 using System.IO;
 using System.Linq;
+using System.Threading.Tasks;
 using System.Windows.Forms;
 namespace Xiaolu.Desktop {
     internal static class SyncSources {
@@ -47,8 +48,11 @@ namespace Xiaolu.Desktop {
         void SetSyncSources(IEnumerable<string> paths){syncSources.Clear();syncSources.AddRange(paths);syncSource.Text=syncSources.Count>1?"已选择 "+syncSources.Count+" 个文件夹："+String.Join("；",syncSources):syncSources.FirstOrDefault()??"";}
         void EditSyncSources(){
             if(syncState=="running"||busy)return;
+            string project=CurrentId;
             using(var dialog=new SyncSourcesDialog(this,CurrentPalette,syncSources,Folders,syncSourceTargets,(syncTarget.SelectedItem as MediaFolder)==null?"":((MediaFolder)syncTarget.SelectedItem).Id)){
-                if(dialog.ShowDialog(this)!=DialogResult.OK)return;syncSourceTargets=dialog.Targets;SetSyncSources(dialog.Sources);if(!String.IsNullOrEmpty(CurrentId))SaveProjectSync();
+                if(dialog.ShowDialog(this)!=DialogResult.OK)return;
+                if(CurrentId!=project){SetStatus("达芬奇项目已切换，请重新选择同步源文件夹。");return;}
+                syncSourceTargets=dialog.Targets;SetSyncSources(dialog.Sources);if(!String.IsNullOrEmpty(CurrentId))SaveProjectSync();
             }
         }
     }
@@ -73,19 +77,27 @@ namespace Xiaolu.Desktop {
             mappingRow.Controls.Add(UI.Label("选中项的目标",105),0,0);mappingRow.Controls.Add(new RoundedInputFrame(destination){Dock=DockStyle.Top},1,0);mappingRow.Controls.Add(apply,2,0);layout.Controls.Add(mappingRow,0,2);
             var add=UI.Button("添加文件夹",(s,e)=>{
                 try{
-                    string initial=grid.Rows.Count==0?Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments):Convert.ToString(grid.Rows[0].Cells[0].Value);
-                    string[] paths=FolderPicker.ChooseMany(this,"选择同步源文件夹（Ctrl / Shift 可多选）",initial);if(paths==null)return;
+                    string initial=grid.Rows.Count==0?Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments,Environment.SpecialFolderOption.DoNotVerify):Convert.ToString(grid.Rows[0].Cells[0].Value);
+                    string[] paths=PathPicker.ChooseFolders(this,"选择同步源文件夹（Ctrl / Shift 可多选）",initial);if(paths==null)return;
                     var selected=new HashSet<string>(Rows().Select(SyncSources.Key),StringComparer.OrdinalIgnoreCase);foreach(string path in paths)if(selected.Add(SyncSources.Key(path)))AddSource(path);message.Text="已选择 "+grid.Rows.Count+" 个文件夹。";
                 }catch(Exception error){message.Text=error.Message;}
             },140);
             var remove=UI.Button("移除选中",(s,e)=>{foreach(int index in grid.SelectedRows.Cast<DataGridViewRow>().Select(row=>row.Index).OrderByDescending(i=>i))grid.Rows.RemoveAt(index);},120);
             var clear=UI.Button("清空",(s,e)=>grid.Rows.Clear(),90);
-            var confirm=UI.Button("确定",(s,e)=>{try{
-                Sources=grid.Rows.Count==0?new string[0]:SyncSources.Validated(Rows(),true,Targets,defaultTarget);
-                var retained=new HashSet<string>(Sources.Select(SyncSources.Key),StringComparer.OrdinalIgnoreCase);foreach(string key in Targets.Keys.ToArray())if(!retained.Contains(key))Targets.Remove(key);
-                foreach(var pair in Targets)if(!folders.Any(f=>f.Id==pair.Value))throw new InvalidOperationException("已指定的媒体池目录不可用，请重新选择："+pair.Key);
-                DialogResult=DialogResult.OK;Close();
-            }catch(Exception error){message.Text=error.Message;}},110,true);
+            var confirm=UI.Button("确定",null,110,true);
+            confirm.Click+=async(s,e)=>{
+                var paths=Rows().ToArray();
+                grid.Enabled=destination.Enabled=apply.Enabled=add.Enabled=remove.Enabled=clear.Enabled=confirm.Enabled=false;
+                try{
+                    message.Text="正在检查所选源文件夹…";
+                    Sources=paths.Length==0?paths:await Task.Run(()=>SyncSources.Validated(paths,true,Targets,defaultTarget));
+                    if(IsDisposed||!Visible)return;
+                    var retained=new HashSet<string>(Sources.Select(SyncSources.Key),StringComparer.OrdinalIgnoreCase);foreach(string key in Targets.Keys.ToArray())if(!retained.Contains(key))Targets.Remove(key);
+                    foreach(var pair in Targets)if(!folders.Any(f=>f.Id==pair.Value))throw new InvalidOperationException("已指定的媒体池目录不可用，请重新选择："+pair.Key);
+                    DialogResult=DialogResult.OK;Close();
+                }catch(Exception error){if(!IsDisposed)message.Text=error.Message;}
+                finally{if(!IsDisposed)grid.Enabled=destination.Enabled=apply.Enabled=add.Enabled=remove.Enabled=clear.Enabled=confirm.Enabled=true;}
+            };
             var cancel=UI.Button("取消",(s,e)=>{DialogResult=DialogResult.Cancel;Close();},100);
             layout.Controls.Add(UI.Row(add,remove,clear,confirm,cancel),0,3);message=new Label{Dock=DockStyle.Fill,AutoEllipsis=false};layout.Controls.Add(message,0,4);palette.Apply(this);ApplyWindowTheme(palette);
         }

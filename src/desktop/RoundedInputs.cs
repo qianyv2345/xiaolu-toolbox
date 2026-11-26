@@ -7,6 +7,7 @@ using System.Runtime.InteropServices;
 namespace Xiaolu.Desktop {
     internal sealed class RoundedInputFrame:Panel {
         internal readonly Control Input;internal Palette Palette;
+        float appliedScale=1f;
         internal RoundedInputFrame(Control input){
             Input=input;Width=input.Width;Height=38;Margin=new Padding(0,0,8,0);TabStop=false;
             SetStyle(ControlStyles.UserPaint|ControlStyles.AllPaintingInWmPaint|ControlStyles.OptimizedDoubleBuffer|ControlStyles.ResizeRedraw,true);
@@ -15,14 +16,26 @@ namespace Xiaolu.Desktop {
             input.Margin=Padding.Empty;Controls.Add(input);input.Enter+=(s,e)=>Invalidate();input.Leave+=(s,e)=>Invalidate();input.EnabledChanged+=(s,e)=>Invalidate();
             input.FontChanged+=(s,e)=>PerformLayout();
         }
+        void SyncDpiSize(){
+            float scale=DeviceDpi/96f;
+            if(Math.Abs(scale-appliedScale)<0.01f)return;
+            appliedScale=scale;
+            int minH=Math.Max(28,(int)Math.Round(38*scale));
+            if(Height<minH&&Dock==DockStyle.None)Height=minH;
+        }
+        protected override void OnHandleCreated(EventArgs e){base.OnHandleCreated(e);SyncDpiSize();}
+        protected override void OnDpiChangedAfterParent(EventArgs e){base.OnDpiChangedAfterParent(e);SyncDpiSize();PerformLayout();}
         protected override void OnLayout(LayoutEventArgs e){
             base.OnLayout(e);if(Input==null)return;
-            int height=Input is ComboBox?Input.PreferredSize.Height:Math.Max(22,Input.Font.Height+4);
-            Input.SetBounds(11,Math.Max(2,(Height-height)/2),Math.Max(12,Width-22),Math.Min(Height-4,height));
+            float scale=DeviceDpi/96f;
+            int padX=Math.Max(8,(int)Math.Round(11*scale)),padY=Math.Max(2,(int)Math.Round(2*scale));
+            int height=Input is ComboBox?Input.PreferredSize.Height:Math.Max((int)Math.Round(22*scale),Input.Font.Height+4);
+            Input.SetBounds(padX,Math.Max(padY,(Height-height)/2),Math.Max(12,Width-padX*2),Math.Min(Math.Max(4,Height-padY*2),height));
         }
         protected override void OnPaint(PaintEventArgs e){
             var p=Palette??Xiaolu.Desktop.Palette.Find("浅樱粉");e.Graphics.SmoothingMode=SmoothingMode.AntiAlias;e.Graphics.Clear(Parent==null?p.Background:Parent.BackColor);
-            using(var shape=RoundedTrayMenu.Shape(new Rectangle(0,0,Width-1,Height-1),9))using(var brush=new SolidBrush(p.Surface))using(var pen=new Pen(ContainsFocus?p.Accent:p.Line)){
+            int radius=Math.Max(4,(int)Math.Round(9*(DeviceDpi/96f)));
+            using(var shape=RoundedTrayMenu.Shape(new Rectangle(0,0,Width-1,Height-1),radius))using(var brush=new SolidBrush(p.Surface))using(var pen=new Pen(ContainsFocus?p.Accent:p.Line)){
                 e.Graphics.FillPath(brush,shape);e.Graphics.DrawPath(pen,shape);
             }
         }
@@ -135,8 +148,17 @@ namespace Xiaolu.Desktop {
         }
     }
     internal sealed class RoundedGrid:DataGridView {
-        readonly GridScrollThumb thumb;bool repaintQueued;
+        readonly GridScrollThumb thumb;bool repaintQueued;float appliedScale=1f;
         internal RoundedGrid(){DoubleBuffered=true;SetStyle(ControlStyles.ResizeRedraw,true);thumb=new GridScrollThumb(this);Controls.Add(thumb);}
+        void SyncDpiMetrics(){
+            float scale=DeviceDpi/96f;if(Math.Abs(scale-appliedScale)<0.01f)return;
+            float factor=scale/appliedScale;appliedScale=scale;
+            RowTemplate.Height=Math.Max(24,(int)Math.Round(RowTemplate.Height*factor));
+            ColumnHeadersHeight=Math.Max(28,(int)Math.Round(ColumnHeadersHeight*factor));
+            foreach(DataGridViewColumn col in Columns)if(col is DataGridViewCheckBoxColumn&&col.AutoSizeMode==DataGridViewAutoSizeColumnMode.None)col.Width=Math.Max(40,(int)Math.Round(col.Width*factor));
+        }
+        protected override void OnHandleCreated(EventArgs e){base.OnHandleCreated(e);SyncDpiMetrics();}
+        protected override void OnDpiChangedAfterParent(EventArgs e){base.OnDpiChangedAfterParent(e);SyncDpiMetrics();}
         protected override void OnLayout(LayoutEventArgs e){base.OnLayout(e);UpdateThumb();}
         protected override void OnScroll(ScrollEventArgs e){
             base.OnScroll(e);UpdateThumb();Invalidate(true);
@@ -151,17 +173,12 @@ namespace Xiaolu.Desktop {
             if(thumb.Visible){thumb.Bounds=native.Bounds;thumb.BringToFront();thumb.Invalidate();}
         }
         protected override void OnCellPainting(DataGridViewCellPaintingEventArgs e){
-            base.OnCellPainting(e);if(e.Handled||e.ColumnIndex<0)return;
-            // Explicitly omit the native cell border, including inherited advanced styles.
-            Color fill=e.RowIndex<0?ColumnHeadersDefaultCellStyle.BackColor:(e.State&DataGridViewElementStates.Selected)!=0?e.CellStyle.SelectionBackColor:e.CellStyle.BackColor;
-            using(var brush=new SolidBrush(fill))e.Graphics.FillRectangle(brush,e.CellBounds);
-            var palette=Tag as Palette??Palette.Find("浅樱粉");
-            var textBounds=e.CellBounds;textBounds.Inflate(-5,0);
-            TextRenderer.DrawText(e.Graphics,Convert.ToString(e.FormattedValue),e.CellStyle.Font??Font,textBounds,e.RowIndex<0?palette.Muted:e.CellStyle.ForeColor,TextFormatFlags.VerticalCenter|TextFormatFlags.EndEllipsis|TextFormatFlags.NoPrefix|TextFormatFlags.SingleLine);e.Handled=true;
+            base.OnCellPainting(e);if(e.ColumnIndex>=0)e.Handled=true;
         }
         protected override void OnSizeChanged(EventArgs e){
             base.OnSizeChanged(e);if(Width<24||Height<24)return;
-            using(var shape=RoundedTrayMenu.Shape(new Rectangle(0,0,Width,Height),10)){
+            int radius=Math.Max(4,(int)Math.Round(10*(DeviceDpi/96f)));
+            using(var shape=RoundedTrayMenu.Shape(new Rectangle(0,0,Width,Height),radius)){
                 Region previous=Region;Region=new Region(shape);if(previous!=null)previous.Dispose();
             }
         }
@@ -180,14 +197,17 @@ namespace Xiaolu.Desktop {
         }
         void DrawFlatCell(Graphics g,Rectangle rect,Color fill,Color text,string value,bool check,bool on,Palette p){
             if(rect.Width<=0||rect.Height<=0)return;var background=rect;background.Inflate(1,1);using(var brush=new SolidBrush(fill))g.FillRectangle(brush,background);
-            if(check){var box=new Rectangle(rect.Left+(rect.Width-16)/2,rect.Top+(rect.Height-16)/2,16,16);g.SmoothingMode=SmoothingMode.AntiAlias;
+            if(check){
+                int boxSize=Math.Max(14,(int)Math.Round(16*(DeviceDpi/96f)));
+                var box=new Rectangle(rect.Left+(rect.Width-boxSize)/2,rect.Top+(rect.Height-boxSize)/2,boxSize,boxSize);g.SmoothingMode=SmoothingMode.AntiAlias;
                 using(var path=RoundedTrayMenu.Shape(box,4))using(var brush=new SolidBrush(on?p.Accent:p.Surface))using(var pen=new Pen(on?p.Accent:p.Line)){g.FillPath(brush,path);g.DrawPath(pen,path);}
-                if(on)using(var pen=new Pen(Color.White,2))g.DrawLines(pen,new[]{new Point(box.Left+4,box.Top+8),new Point(box.Left+7,box.Top+11),new Point(box.Left+12,box.Top+5)});
-            }else{rect.Inflate(-5,0);TextRenderer.DrawText(g,value,Font,rect,text,TextFormatFlags.VerticalCenter|TextFormatFlags.EndEllipsis|TextFormatFlags.SingleLine|TextFormatFlags.NoPrefix);}
+                if(on)using(var pen=new Pen(ModernUI.ContrastInk(p.Accent),Math.Max(1.7f,boxSize/8f))){pen.StartCap=pen.EndCap=LineCap.Round;pen.LineJoin=LineJoin.Round;g.DrawLines(pen,new[]{new PointF(box.Left+boxSize*0.23f,box.Top+boxSize*0.5f),new PointF(box.Left+boxSize*0.43f,box.Top+boxSize*0.7f),new PointF(box.Left+boxSize*0.79f,box.Top+boxSize*0.3f)});}
+            }else{int pad=Math.Max(4,(int)Math.Round(5*(DeviceDpi/96f)));rect.Inflate(-pad,0);TextRenderer.DrawText(g,value,Font,rect,text,TextFormatFlags.VerticalCenter|TextFormatFlags.EndEllipsis|TextFormatFlags.SingleLine|TextFormatFlags.NoPrefix);}
         }
         protected override void OnPaint(PaintEventArgs e){
             base.OnPaint(e);PaintFlatCells(e.Graphics);UpdateThumb();if(Width<24||Height<24)return;var palette=Tag as Palette??Palette.Find("浅樱粉");e.Graphics.SmoothingMode=SmoothingMode.AntiAlias;
-            using(var shape=RoundedTrayMenu.Shape(new Rectangle(0,0,Width-1,Height-1),10)){
+            int radius=Math.Max(4,(int)Math.Round(10*(DeviceDpi/96f)));
+            using(var shape=RoundedTrayMenu.Shape(new Rectangle(0,0,Width-1,Height-1),radius)){
                 using(var corners=new Region(ClientRectangle)){corners.Exclude(shape);using(var brush=new SolidBrush(Parent==null?palette.Background:Parent.BackColor))e.Graphics.FillRegion(brush,corners);}
                 using(var pen=new Pen(palette.Line))e.Graphics.DrawPath(pen,shape);
             }
@@ -207,10 +227,9 @@ namespace Xiaolu.Desktop {
         }
         protected override void OnPaint(PaintEventArgs e){
             var p=grid.Tag as Palette??Palette.Find("浅樱粉");e.Graphics.Clear(p.Background);e.Graphics.SmoothingMode=SmoothingMode.AntiAlias;
-            Color ink=dragging?p.Accent:hover?Mix(p.Line,p.Accent,.55f):Mix(p.Line,p.Muted,.24f);
+            Color ink=dragging?p.Accent:hover?ModernUI.ColorLerp(p.Line,p.Accent,.55f):ModernUI.ColorLerp(p.Line,p.Muted,.24f);
             var thumb=Thumb;using(var shape=RoundedTrayMenu.Shape(thumb,Math.Max(3,thumb.Width/2)))using(var brush=new SolidBrush(ink))e.Graphics.FillPath(brush,shape);
         }
-        static Color Mix(Color a,Color b,float amount){return Color.FromArgb((int)(a.R+(b.R-a.R)*amount),(int)(a.G+(b.G-a.G)*amount),(int)(a.B+(b.B-a.B)*amount));}
         void MoveTo(int value){
             if(Native==null)return;value=Math.Max(Native.Minimum,Math.Min(Limit,value));
             int offset=0,target=0;for(int i=0;i<grid.Rows.Count;i++){if(!grid.Rows[i].Visible||grid.Rows[i].Frozen)continue;target=i;if(offset+grid.Rows[i].Height>value)break;offset+=grid.Rows[i].Height;}

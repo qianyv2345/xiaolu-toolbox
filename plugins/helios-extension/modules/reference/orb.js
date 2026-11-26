@@ -13,7 +13,8 @@
     for(const event of ['pointerup','pointercancel','lostpointercapture'])button.addEventListener(event,finish);
     button.addEventListener('click',event=>{if(suppress&&event.detail!==0){suppress=false;event.preventDefault();event.stopImmediatePropagation();}},true);
     root.addEventListener('resize',()=>{if(!drag)restore();});
-    storage.get(key).then(value=>{const p=value[key];if(touched||!p||!Number.isFinite(p.x)||!Number.isFinite(p.y))return;saved={x:Math.max(0,Math.min(1,p.x)),y:Math.max(0,Math.min(1,p.y))};restore();}).catch(onError);
+    root.addEventListener('blur',()=>{if(drag){drag=null;button.classList.remove('dragging');}});
+    storage.get(key).then(value=>{const p=value?.[key];if(touched||!p||!Number.isFinite(p.x)||!Number.isFinite(p.y))return;saved={x:Math.max(0,Math.min(1,p.x)),y:Math.max(0,Math.min(1,p.y))};restore();}).catch(onError);
   }
   root.XiaoluOrbDrag={install};if(typeof module!=='undefined')module.exports={install};
 })(typeof window!=='undefined'?window:globalThis);

@@ -1,6 +1,7 @@
 using System;
 using System.Drawing;
 using System.Drawing.Drawing2D;
+using System.IO;
 using System.Windows.Forms;
 using System.Collections.Generic;
 using System.Runtime.InteropServices;
@@ -35,24 +36,28 @@ namespace Xiaolu.Desktop {
     internal sealed class SoftButton:Button {
         internal Palette Palette;internal bool Primary,Navigation,Active,Ghost,Danger,ExternalIndicator;internal string Icon;
         internal float SelectionProgress=-1;readonly OwnedIconFont iconFont=new OwnedIconFont();
-        bool pressed;float hoverRatio=0f,targetHover=0f;Timer hoverTimer;
+        bool pressed;float hoverRatio=0f,targetHover=0f,hoverFrom=0f;Timer hoverTimer;System.Diagnostics.Stopwatch hoverWatch;
         public SoftButton(){FlatStyle=FlatStyle.Flat;FlatAppearance.BorderSize=0;Height=38;Width=120;Cursor=Cursors.Hand;SetStyle(ControlStyles.UserPaint|ControlStyles.AllPaintingInWmPaint|ControlStyles.OptimizedDoubleBuffer,true);}
         void UpdateHover(bool enter){
             targetHover=enter?1f:0f;
             if(!NavigationEffects.Enabled){
-                hoverRatio=targetHover;
+                hoverRatio=hoverFrom=targetHover;
                 if(hoverTimer!=null)hoverTimer.Stop();
                 Invalidate();
                 return;
             }
+            if(Math.Abs(hoverRatio-targetHover)<0.001f)return;
+            hoverFrom=hoverRatio;
+            if(hoverWatch==null)hoverWatch=new System.Diagnostics.Stopwatch();
+            hoverWatch.Restart();
             if(hoverTimer==null){
                 hoverTimer=new Timer{Interval=16};
                 hoverTimer.Tick+=(s,e)=>{
-                    if(Math.Abs(hoverRatio-targetHover)<0.05f){
+                    float eased=ModernUI.CubicOut(hoverWatch.Elapsed.TotalMilliseconds,160);
+                    hoverRatio=hoverFrom+(targetHover-hoverFrom)*eased;
+                    if(eased>=1f){
                         hoverRatio=targetHover;
                         hoverTimer.Stop();
-                    }else{
-                        hoverRatio+=(targetHover-hoverRatio)*0.20f;
                     }
                     Invalidate();
                 };
@@ -67,7 +72,7 @@ namespace Xiaolu.Desktop {
         protected override void OnLostFocus(EventArgs e){base.OnLostFocus(e);Invalidate();}
         protected override void OnChangeUICues(UICuesEventArgs e){base.OnChangeUICues(e);Invalidate();}
         protected override void Dispose(bool disposing){if(disposing){if(hoverTimer!=null)hoverTimer.Dispose();iconFont.Dispose();}base.Dispose(disposing);}
-        protected override void OnVisibleChanged(EventArgs e){base.OnVisibleChanged(e);if(!Visible){if(hoverTimer!=null)hoverTimer.Stop();hoverRatio=targetHover=0;pressed=false;}}
+        protected override void OnVisibleChanged(EventArgs e){base.OnVisibleChanged(e);if(!Visible){if(hoverTimer!=null)hoverTimer.Stop();hoverRatio=hoverFrom=targetHover=0;pressed=false;}}
         protected override void OnPaint(PaintEventArgs e){
             float selection=SelectionProgress>=0?SelectionProgress:(Active?1f:0f);
             float scale=DeviceDpi/96f;
@@ -104,7 +109,8 @@ namespace Xiaolu.Desktop {
                 Color pEnd=Color.FromArgb(Math.Min(255,p.Accent.R+22),Math.Min(255,p.Accent.G+16),Math.Min(255,p.Accent.B+18));
                 using(var pill=RoundedTrayMenu.Shape(pillRect,Math.Max(1,pillW/2)))using(var pillBrush=new LinearGradientBrush(pillRect,p.Accent,pEnd,90f))e.Graphics.FillPath(pillBrush,pill);
             }
-            Color fg=!Enabled?p.Muted:Primary?Color.White:Danger?Color.FromArgb(215,55,65):Navigation?ModernUI.ColorLerp(p.Text,p.Accent,selection):p.Text;
+            Color primaryInk=ModernUI.ContrastInk(p.Accent);
+            Color fg=!Enabled?p.Muted:Primary?primaryInk:Danger?Color.FromArgb(215,55,65):Navigation?ModernUI.ColorLerp(p.Text,p.Accent,selection):p.Text;
             TextFormatFlags textFlags=TextFormatFlags.VerticalCenter|TextFormatFlags.SingleLine|TextFormatFlags.NoPrefix|TextFormatFlags.EndEllipsis;
             if(Navigation){
                 int textLeft=(int)Math.Round(16*scale);
@@ -134,7 +140,7 @@ namespace Xiaolu.Desktop {
                 int pad=Math.Max(4,(int)Math.Round(6*scale));
                 TextRenderer.DrawText(e.Graphics,Text,Font,new Rectangle(pad,0,Math.Max(1,Width-pad*2),Height),fg,textFlags|TextFormatFlags.HorizontalCenter);
             }
-            if(Focused&&ShowFocusCues)ModernUI.DrawKeyboardFocus(e.Graphics,ClientRectangle,Primary?Color.White:p.Accent,Math.Max(2,(int)Math.Round(3*scale)));
+            if(Focused&&ShowFocusCues)ModernUI.DrawKeyboardFocus(e.Graphics,ClientRectangle,Primary?primaryInk:p.Accent,Math.Max(2,(int)Math.Round(3*scale)));
         }
     }
     internal sealed class WrapToolbar:FlowLayoutPanel {
@@ -250,25 +256,49 @@ namespace Xiaolu.Desktop {
         internal static TextBox Text(int width=180){return new TextBox{Width=width,Margin=new Padding(0,5,8,0)};}
         internal static NumericUpDown Number(int value,int min=0,int max=1000000000,int width=110){return new NumericUpDown{Minimum=min,Maximum=max,Value=value,Width=width,Margin=new Padding(0,4,8,0)};}
         internal static DataGridView Grid(){
-            var grid=new RoundedGrid{Dock=DockStyle.Fill,AllowUserToAddRows=false,AllowUserToDeleteRows=false,AllowUserToResizeRows=false,AutoGenerateColumns=false,AutoSizeColumnsMode=DataGridViewAutoSizeColumnsMode.Fill,RowHeadersVisible=false,SelectionMode=DataGridViewSelectionMode.FullRowSelect,MultiSelect=true,ReadOnly=true,BorderStyle=BorderStyle.None,CellBorderStyle=DataGridViewCellBorderStyle.None,ColumnHeadersBorderStyle=DataGridViewHeaderBorderStyle.None,ColumnHeadersHeight=40,ColumnHeadersHeightSizeMode=DataGridViewColumnHeadersHeightSizeMode.DisableResizing,RowTemplate={Height=34},Margin=new Padding(0,8,0,8)};
-            grid.CellPainting+=(s,e)=>{
-                if(e.RowIndex<0||e.ColumnIndex<0||!(grid.Columns[e.ColumnIndex] is DataGridViewCheckBoxColumn))return;
-                using(var background=new SolidBrush((e.State&DataGridViewElementStates.Selected)!=0?e.CellStyle.SelectionBackColor:e.CellStyle.BackColor))e.Graphics.FillRectangle(background,e.CellBounds);var p=grid.Tag as Palette??Palette.Find("浅樱粉");bool on=Convert.ToBoolean(e.Value??false);var rect=new Rectangle(e.CellBounds.Left+(e.CellBounds.Width-16)/2,e.CellBounds.Top+(e.CellBounds.Height-16)/2,16,16);e.Graphics.SmoothingMode=SmoothingMode.AntiAlias;
-                using(var shape=RoundedTrayMenu.Shape(rect,4))using(var brush=new SolidBrush(on?p.Accent:p.Surface))using(var pen=new Pen(on?p.Accent:p.Line)){e.Graphics.FillPath(brush,shape);e.Graphics.DrawPath(pen,shape);}
-                if(on)using(var pen=new Pen(Color.White,2)){e.Graphics.DrawLines(pen,new[]{new Point(rect.Left+4,rect.Top+8),new Point(rect.Left+7,rect.Top+11),new Point(rect.Left+12,rect.Top+5)});}e.Handled=true;
-            };return grid;
+            return new RoundedGrid{Dock=DockStyle.Fill,AllowUserToAddRows=false,AllowUserToDeleteRows=false,AllowUserToResizeRows=false,AutoGenerateColumns=false,AutoSizeColumnsMode=DataGridViewAutoSizeColumnsMode.Fill,RowHeadersVisible=false,SelectionMode=DataGridViewSelectionMode.FullRowSelect,MultiSelect=true,ReadOnly=true,BorderStyle=BorderStyle.None,CellBorderStyle=DataGridViewCellBorderStyle.None,ColumnHeadersBorderStyle=DataGridViewHeaderBorderStyle.None,ColumnHeadersHeight=40,ColumnHeadersHeightSizeMode=DataGridViewColumnHeadersHeightSizeMode.DisableResizing,RowTemplate={Height=34},Margin=new Padding(0,8,0,8)};
         }
         internal static void Column(DataGridView grid,string name,string title,int width=100){grid.Columns.Add(new DataGridViewTextBoxColumn{Name=name,HeaderText=title,FillWeight=width,SortMode=DataGridViewColumnSortMode.NotSortable});}
         internal static void CheckColumn(DataGridView grid){grid.Columns.Add(new DataGridViewCheckBoxColumn{Name="checked",HeaderText="全选",Width=62,AutoSizeMode=DataGridViewAutoSizeColumnMode.None,SortMode=DataGridViewColumnSortMode.NotSortable});}
-        internal static Form Dialog(Form owner,string title,int width=1100,int height=700){return new ThemedForm{Text=title,Icon=owner.Icon,Font=owner.Font,StartPosition=FormStartPosition.CenterParent,Size=new Size(width,height),MinimumSize=new Size(800,520)};}
+        internal static Form Dialog(Form owner,string title,int width=1100,int height=700){return new ThemedForm{Text=title,Icon=owner.Icon,Font=owner.Font,AutoScaleMode=AutoScaleMode.Dpi,StartPosition=FormStartPosition.CenterParent,Size=new Size(width,height),MinimumSize=new Size(800,520)};}
+        internal static void ShowInfo(Form owner,Palette palette,string title,string message,bool warning=false){
+            using(var dialog=Dialog(owner,title,520,240)){
+                dialog.MinimumSize=new Size(420,200);dialog.MaximizeBox=false;dialog.MinimizeBox=false;
+                var layout=Stack(dialog,0,46);
+                var body=new RoundedTextArea{Dock=DockStyle.Fill};body.Editor.ReadOnly=true;body.Editor.Text=(message??"").Replace("\r\n","\n").Replace("\n","\r\n");
+                layout.Controls.Add(body,0,0);
+                var ok=Button("知道了",(s,e)=>dialog.Close(),110,!warning);if(warning)ok.Danger=true;
+                layout.Controls.Add(Row(ok),0,1);dialog.AcceptButton=ok;dialog.CancelButton=ok;
+                var theme=palette??Palette.Find("浅樱粉");theme.Apply(dialog);((ThemedForm)dialog).ApplyWindowTheme(theme);
+                dialog.ShowDialog(owner);
+            }
+        }
+        internal static bool AskConfirm(Form owner,Palette palette,string title,string message,string yesText="确定",string noText="取消"){
+            using(var dialog=Dialog(owner,title,540,250)){
+                dialog.MinimumSize=new Size(440,210);dialog.MaximizeBox=false;dialog.MinimizeBox=false;
+                var layout=Stack(dialog,0,46);
+                var body=new RoundedTextArea{Dock=DockStyle.Fill};body.Editor.ReadOnly=true;body.Editor.Text=(message??"").Replace("\r\n","\n").Replace("\n","\r\n");
+                layout.Controls.Add(body,0,0);
+                var yes=Button(yesText,(s,e)=>{dialog.DialogResult=DialogResult.Yes;dialog.Close();},130,true);
+                var no=Button(noText,(s,e)=>{dialog.DialogResult=DialogResult.No;dialog.Close();},100);
+                layout.Controls.Add(Row(yes,no),0,1);dialog.AcceptButton=yes;dialog.CancelButton=no;
+                var theme=palette??Palette.Find("浅樱粉");theme.Apply(dialog);((ThemedForm)dialog).ApplyWindowTheme(theme);
+                return dialog.ShowDialog(owner)==DialogResult.Yes;
+            }
+        }
     }
-    internal static class FolderPicker {
+    internal static class PathPicker {
+        [StructLayout(LayoutKind.Sequential,CharSet=CharSet.Unicode)]
+        struct FileFilter{
+            [MarshalAs(UnmanagedType.LPWStr)]public string Name;
+            [MarshalAs(UnmanagedType.LPWStr)]public string Pattern;
+        }
         [ComImport,Guid("DC1C5A9C-E88A-4DDE-A5A1-60F82A20AEF7")]class FileOpenDialog{}
         [ComImport,Guid("43826D1E-E718-42EE-BC55-A1E261C37BFE"),InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]interface IShellItem{
             void BindToHandler(IntPtr a,IntPtr b,ref Guid c,out IntPtr d);void GetParent(out IShellItem item);void GetDisplayName(uint kind,out IntPtr text);void GetAttributes(uint mask,out uint attrs);void Compare(IShellItem item,uint hint,out int order);
         }
         [ComImport,Guid("D57C7288-D4AD-4768-BE02-9D969532D960"),InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]interface IFileOpenDialog{
-            [PreserveSig]int Show(IntPtr owner);void SetFileTypes(uint count,IntPtr specs);void SetFileTypeIndex(uint index);void GetFileTypeIndex(out uint index);void Advise(IntPtr sink,out uint cookie);void Unadvise(uint cookie);
+            [PreserveSig]int Show(IntPtr owner);void SetFileTypes(uint count,[MarshalAs(UnmanagedType.LPArray,SizeParamIndex=0)]FileFilter[] specs);void SetFileTypeIndex(uint index);void GetFileTypeIndex(out uint index);void Advise(IntPtr sink,out uint cookie);void Unadvise(uint cookie);
             void SetOptions(uint options);void GetOptions(out uint options);void SetDefaultFolder(IShellItem item);void SetFolder(IShellItem item);void GetFolder(out IShellItem item);void GetCurrentSelection(out IShellItem item);
             void SetFileName([MarshalAs(UnmanagedType.LPWStr)]string value);void GetFileName(out IntPtr value);void SetTitle([MarshalAs(UnmanagedType.LPWStr)]string title);void SetOkButtonLabel([MarshalAs(UnmanagedType.LPWStr)]string title);void SetFileNameLabel([MarshalAs(UnmanagedType.LPWStr)]string title);
             void GetResult(out IShellItem item);void AddPlace(IShellItem item,uint alignment);void SetDefaultExtension([MarshalAs(UnmanagedType.LPWStr)]string ext);void Close(int result);void SetClientGuid(ref Guid id);void ClearClientData();void SetFilter(IntPtr filter);void GetResults(out IShellItemArray results);void GetSelectedItems(out IntPtr results);
@@ -277,15 +307,67 @@ namespace Xiaolu.Desktop {
         [ComImport,Guid("B63EA76D-1F85-456F-A19C-48159EFA858B"),InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]interface IShellItemArray{
             void BindToHandler(IntPtr context,ref Guid handler,ref Guid iid,out IntPtr value);void GetPropertyStore(int flags,ref Guid iid,out IntPtr value);void GetPropertyDescriptionList(IntPtr key,ref Guid iid,out IntPtr value);void GetAttributes(uint flags,uint mask,out uint attributes);void GetCount(out uint count);void GetItemAt(uint index,out IShellItem item);void EnumItems(out IntPtr enumerator);
         }
-        internal static string Choose(IWin32Window owner,string title,string initial){var paths=ChooseFolders(owner,title,initial,false);return paths==null||paths.Length==0?null:paths[0];}
-        internal static string[] ChooseMany(IWin32Window owner,string title,string initial){return ChooseFolders(owner,title,initial,true);}
-        static string ItemPath(IShellItem item){IntPtr path;item.GetDisplayName(0x80058000,out path);try{return Marshal.PtrToStringUni(path);}finally{Marshal.FreeCoTaskMem(path);}}
-        static string[] ChooseFolders(IWin32Window owner,string title,string initial,bool multiple){
-            object dialog=null;try{
-                dialog=new FileOpenDialog();var picker=(IFileOpenDialog)dialog;uint flags;picker.GetOptions(out flags);picker.SetOptions(flags|0x20|0x40|0x800|0x1000|(multiple?0x200u:0u));picker.SetTitle(title);picker.SetOkButtonLabel(multiple?"选择文件夹":"选择此文件夹");
-                if(!String.IsNullOrWhiteSpace(initial)&&System.IO.Directory.Exists(initial)){
-                    IShellItem start;Guid iid=typeof(IShellItem).GUID;SHCreateItemFromParsingName(initial,IntPtr.Zero,ref iid,out start);try{picker.SetFolder(start);}finally{Marshal.ReleaseComObject(start);}
+        internal static string StartFolder(string preferred,string fallback="",bool useParent=false){
+            string start=LocalFolder(preferred,useParent);
+            if(start=="")start=LocalFolder(fallback,false);
+            return start!=""?start:Path.GetPathRoot(Environment.SystemDirectory);
+        }
+        static string LocalFolder(string path,bool useParent){
+            if(String.IsNullOrWhiteSpace(path))return "";
+            try{
+                string full=Path.GetFullPath(path.Trim());
+                string root=Path.GetPathRoot(full);
+                if(root.Length!=3||root[1]!=':'||new DriveInfo(root).DriveType!=DriveType.Fixed)return "";
+                string[] parts=full.Substring(root.Length).Split(new[]{'\\','/'},StringSplitOptions.RemoveEmptyEntries);
+                string current=root;
+                // Never descend into a junction, symbolic link, or another reparse point.
+                int count=useParent&&parts.Length>0?parts.Length-1:parts.Length;
+                for(int i=0;i<count;i++){
+                    string next=Path.Combine(current,parts[i]);
+                    FileAttributes attributes;
+                    try{attributes=File.GetAttributes(next);}
+                    catch(IOException){break;}
+                    catch(UnauthorizedAccessException){break;}
+                    if((attributes&FileAttributes.ReparsePoint)!=0||(attributes&FileAttributes.Directory)==0)break;
+                    current=next;
                 }
+                return current;
+            }catch(ArgumentException){return "";}
+            catch(NotSupportedException){return "";}
+            catch(IOException){return "";}
+            catch(UnauthorizedAccessException){return "";}
+        }
+        internal static string ChooseFolder(IWin32Window owner,string title,string preferred,string fallback="",bool useParent=false){
+            var paths=Choose(owner,title,StartFolder(preferred,fallback,useParent),false,null,"");
+            return paths==null||paths.Length==0?null:paths[0];
+        }
+        internal static string[] ChooseFolders(IWin32Window owner,string title,string preferred){
+            return Choose(owner,title,StartFolder(preferred),true,null,"");
+        }
+        internal static string ChooseFile(IWin32Window owner,string title,string filter,string start="",string fileName=""){
+            string[] parts=filter.Split('|');
+            var filters=new FileFilter[parts.Length/2];
+            for(int i=0;i<filters.Length;i++)filters[i]=new FileFilter{Name=parts[i*2],Pattern=parts[i*2+1]};
+            var paths=Choose(owner,title,StartFolder(start),false,filters,fileName);
+            return paths==null||paths.Length==0?null:paths[0];
+        }
+        static string ItemPath(IShellItem item){IntPtr path;item.GetDisplayName(0x80058000,out path);try{return Marshal.PtrToStringUni(path);}finally{Marshal.FreeCoTaskMem(path);}}
+        static string[] Choose(IWin32Window owner,string title,string initial,bool multiple,FileFilter[] filters,string fileName){
+            object dialog=null;try{
+                dialog=new FileOpenDialog();var picker=(IFileOpenDialog)dialog;
+                uint flags;picker.GetOptions(out flags);
+                bool folders=filters==null;
+                picker.SetOptions(flags|0x40|0x800|0x1000|(folders?0x20u:0u)|(multiple?0x200u:0u));
+                picker.SetTitle(title);
+                if(folders)picker.SetOkButtonLabel(multiple?"选择文件夹":"选择此文件夹");
+                else{
+                    picker.SetFileTypes((uint)filters.Length,filters);
+                    if(fileName!="")picker.SetFileName(fileName);
+                }
+                // SetFolder overrides Windows' remembered location, which may also be on an offline share.
+                IShellItem start;Guid iid=typeof(IShellItem).GUID;
+                SHCreateItemFromParsingName(initial,IntPtr.Zero,ref iid,out start);
+                try{picker.SetFolder(start);}finally{Marshal.ReleaseComObject(start);}
                 if(picker.Show(owner.Handle)!=0)return null;
                 var paths=new List<string>();
                 if(multiple){IShellItemArray results;picker.GetResults(out results);try{uint count;results.GetCount(out count);for(uint index=0;index<count;index++){IShellItem item;results.GetItemAt(index,out item);try{paths.Add(ItemPath(item));}finally{Marshal.ReleaseComObject(item);}}}finally{Marshal.ReleaseComObject(results);}}

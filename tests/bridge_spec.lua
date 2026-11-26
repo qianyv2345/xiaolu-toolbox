@@ -1,6 +1,7 @@
 local M=dofile('src/connectors/resolve/core.lua');TEST_CORE=M
 local decode=dofile('src/connectors/resolve/json.lua')
 assert(decode('{"名字":"\\u5c0f\\u9e7f\\ud83e\\udd8c","数组":[false,true,1]}')['名字']=='小鹿🦌')
+assert(decode('[1,null,3]')[3]==3);assert(M.json(M.object({}))=='{}')
 assert(not pcall(decode,'{"x":function()end}'));assert(not pcall(decode,'{"x":"\\ud800"}'))
 local root=assert(os.getenv('SYNC_TEST_ROOT'));local source=root..'\\SyncInput'
 local realTime=os.time;local now=realTime();os.time=function(value) if value then return realTime(value) end;return now end

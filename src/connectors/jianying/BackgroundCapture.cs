@@ -1,6 +1,7 @@
 using System;
 using System.ComponentModel;
 using System.Drawing;
+using System.Drawing.Imaging;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Threading;
@@ -71,10 +72,13 @@ namespace Xiaolu.Jianying {
             Task<Bitmap> pending;
             try{pending=Task.Run(()=>{try{return capture();}finally{captureSlot.Release();}});}
             catch{captureSlot.Release();throw;}
-            if(await Task.WhenAny(pending,Task.Delay(timeoutMilliseconds,token))!=pending){
-                DisposeLateResult(pending);
-                token.ThrowIfCancellationRequested();
-                throw new TimeoutException("后台截图超过 "+timeoutMilliseconds+" 毫秒未返回，已停止；未切换前台或发送输入。");
+            using(var delayCts=CancellationTokenSource.CreateLinkedTokenSource(token)){
+                if(await Task.WhenAny(pending,Task.Delay(timeoutMilliseconds,delayCts.Token))!=pending){
+                    DisposeLateResult(pending);
+                    token.ThrowIfCancellationRequested();
+                    throw new TimeoutException("后台截图超过 "+timeoutMilliseconds+" 毫秒未返回，已停止；未切换前台或发送输入。");
+                }
+                delayCts.Cancel();
             }
             Bitmap result=await pending;
             if(token.IsCancellationRequested){if(result!=null)result.Dispose();token.ThrowIfCancellationRequested();}
@@ -87,14 +91,31 @@ namespace Xiaolu.Jianying {
             },CancellationToken.None,TaskContinuationOptions.ExecuteSynchronously,TaskScheduler.Default);
         }
         internal static bool HasContent(Bitmap image){
+            if(image==null||image.Width<10||image.Height<10)return false;
             // Ignore the frame/title bar: a painted title above a black client is not usable OCR.
             int left=image.Width/10,top=image.Height/10,right=image.Width-left,bottom=image.Height-top;
+            if(right<=left||bottom<=top)return false;
             int stepX=Math.Max(1,(right-left)/64),stepY=Math.Max(1,(bottom-top)/64),dark=0,total=0,min=255,max=0;
             var colors=new System.Collections.Generic.HashSet<int>();
-            for(int y=top;y<bottom;y+=stepY)for(int x=left;x<right;x+=stepX){
-                Color pixel=image.GetPixel(x,y);int value=(299*pixel.R+587*pixel.G+114*pixel.B)/1000;
-                min=Math.Min(min,value);max=Math.Max(max,value);if(Math.Max(pixel.R,Math.Max(pixel.G,pixel.B))<8)dark++;total++;
-                colors.Add((pixel.R/8<<10)|(pixel.G/8<<5)|(pixel.B/8));
+            var data=image.LockBits(new Rectangle(0,0,image.Width,image.Height),ImageLockMode.ReadOnly,PixelFormat.Format32bppArgb);
+            try{
+                int stride=Math.Abs(data.Stride);
+                var bytes=new byte[stride*image.Height];
+                Marshal.Copy(data.Scan0,bytes,0,bytes.Length);
+                for(int y=top;y<bottom;y+=stepY){
+                    int row=y*stride;
+                    for(int x=left;x<right;x+=stepX){
+                        int offset=row+x*4;
+                        byte b=bytes[offset],g=bytes[offset+1],r=bytes[offset+2];
+                        int value=(299*r+587*g+114*b)/1000;
+                        min=Math.Min(min,value);max=Math.Max(max,value);
+                        if(Math.Max(r,Math.Max(g,b))<8)dark++;
+                        total++;
+                        colors.Add((r/8<<10)|(g/8<<5)|(b/8));
+                    }
+                }
+            }finally{
+                image.UnlockBits(data);
             }
             return total>0&&dark<total*0.98&&max-min>=12&&colors.Count>=3;
         }

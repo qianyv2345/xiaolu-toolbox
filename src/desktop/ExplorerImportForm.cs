@@ -27,7 +27,7 @@ namespace Xiaolu.Desktop {
                 Notify(category=="music"?"添加到达芬奇音乐":category=="sfx"?"添加到达芬奇音效":"添加到达芬奇",Path.GetFileName(path)+"\n"+message);
             }catch(Exception error){
                 string message="单素材导入未完成："+error.Message;SetStatus(message);Restore();
-                MessageBox.Show(this,Path.GetFileName(path)+"\n"+message,"添加到达芬奇",MessageBoxButtons.OK,MessageBoxIcon.Warning);
+                UI.ShowInfo(this,CurrentPalette,"添加到达芬奇",Path.GetFileName(path)+"\n"+message,true);
             }finally{busy=false;}
         }
     }

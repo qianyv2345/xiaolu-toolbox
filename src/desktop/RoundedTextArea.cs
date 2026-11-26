@@ -22,15 +22,18 @@ namespace Xiaolu.Desktop {
         internal void ApplyPalette(Palette palette){Palette=palette;Editor.BackColor=palette.Surface;Editor.ForeColor=palette.Text;thumb.Invalidate();Invalidate();}
         protected override void OnLayout(LayoutEventArgs e){
             base.OnLayout(e);if(Editor==null||thumb==null)return;
+            float scale=DeviceDpi/96f;
+            int padX=Math.Max(8,(int)Math.Round(11*scale)),padY=Math.Max(5,(int)Math.Round(8*scale)),railW=Math.Max(12,(int)Math.Round(16*scale)),railGap=Math.Max(4,(int)Math.Round(5*scale));
             // Reserve the narrow rail even when empty so wrapping never jumps.
-            Editor.SetBounds(11,8,Math.Max(1,Width-34),Math.Max(1,Height-16));
-            thumb.SetBounds(Math.Max(0,Width-21),5,16,Math.Max(1,Height-10));UpdateScroll();
+            Editor.SetBounds(padX,padY,Math.Max(1,Width-padX*2-railW),Math.Max(1,Height-padY*2));
+            thumb.SetBounds(Math.Max(0,Width-railW-railGap),railGap,railW,Math.Max(1,Height-railGap*2));UpdateScroll();
         }
         internal void UpdateScroll(){if(thumb==null||Editor==null)return;thumb.Visible=Editor.IsHandleCreated&&Editor.LineCount>Editor.VisibleLines;thumb.Enabled=Editor.Enabled;thumb.Invalidate();}
         protected override void OnPaint(PaintEventArgs e){
             var p=Palette??Xiaolu.Desktop.Palette.Find("浅樱粉");e.Graphics.Clear(Parent==null?p.Background:Parent.BackColor);e.Graphics.SmoothingMode=SmoothingMode.AntiAlias;
             if(Width<3||Height<3)return;
-            using(var shape=RoundedTrayMenu.Shape(new Rectangle(0,0,Width-1,Height-1),9))using(var fill=new SolidBrush(p.Surface))using(var pen=new Pen(ContainsFocus?p.Accent:p.Line)){
+            int radius=Math.Max(4,(int)Math.Round(9*(DeviceDpi/96f)));
+            using(var shape=RoundedTrayMenu.Shape(new Rectangle(0,0,Width-1,Height-1),radius))using(var fill=new SolidBrush(p.Surface))using(var pen=new Pen(ContainsFocus?p.Accent:p.Line)){
                 e.Graphics.FillPath(fill,shape);e.Graphics.DrawPath(pen,shape);
             }
         }

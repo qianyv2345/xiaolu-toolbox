@@ -106,25 +106,40 @@
     const dressed=new Set(active.filter(r=>r.type==='character'&&r.outfit).map(r=>norm(r.name)));
     active=active.filter(r=>!(r.type==='character'&&!r.outfit&&dressed.has(norm(r.name))));
     const grouped=new Map();for(const r of active){const k=ruleKey(r);if(!grouped.has(k))grouped.set(k,{...r,sources:[],scopes:[],ranges:[]});grouped.get(k).sources.push(r.source);grouped.get(k).scopes.push(r.scopeText);grouped.get(k).ranges.push(r.scope);}
+    const byExact=new Map(),byLocCore=new Map(),scopes=new Map();
+    const getScope=label=>{if(!scopes.has(label))scopes.set(label,labelScope(label));return scopes.get(label);};
+    for(const c of catalog){
+      if(!c.usable)continue;
+      const tk=c.ref.type+':'+norm(c.name);
+      let list=byExact.get(tk);if(!list){list=[];byExact.set(tk,list);}list.push(c);
+      if(c.ref.type==='location'){
+        const ck=coreName(c.name);let cl=byLocCore.get(ck);if(!cl){cl=[];byLocCore.set(ck,cl);}cl.push(c);
+      }
+    }
     return [...grouped.entries()].map(([key,r])=>{
-      const pool=catalog.filter(c=>c.ref.type===r.type&&c.usable);
-      const exact=pool.filter(c=>norm(c.name)===norm(r.name)||r.type==='location'&&coreName(c.name)===coreName(r.name));
+      const rNorm=norm(r.name);
+      let exact=byExact.get(r.type+':'+rNorm)||[];
+      if(r.type==='location'){
+        const coreHits=byLocCore.get(coreName(r.name))||[];
+        if(coreHits.length)exact=exact.length?[...new Set([...exact,...coreHits])]:coreHits;
+      }
       let hits=exact,reason='';
       if(r.type==='character'){
         const clothes=exact.filter(c=>c.ref.lookboardId!=null||c.ref.outfitIdx!=null);
         if(r.outfit){
-          const named=clothes.filter(c=>norm(c.label)===norm(r.outfit)||text(c.label).split(/[·、；;,\s]+/).some(x=>norm(x)===norm(r.outfit)));
+          const outfitNorm=norm(r.outfit);
+          const named=clothes.filter(c=>norm(c.label)===outfitNorm||text(c.label).split(/[·、；;,\s]+/).some(x=>norm(x)===outfitNorm));
           const scoped=clothes.filter(c=>r.scopes.some(s=>cleanScope(s)===cleanScope(c.label)));
-          const tag=norm(r.outfit).match(/(?:日常|特殊)\d+/)?.[0];
+          const tag=outfitNorm.match(/(?:日常|特殊)\d+/)?.[0];
           const ranged=clothes.filter(c=>{
             const other=norm(c.label).match(/(?:日常|特殊)\d+/)?.[0];if(tag&&other&&tag!==other)return false;
-            return r.ranges.some(s=>overlap(s,labelScope(c.label),episode,scene));
+            return r.ranges.some(s=>overlap(s,getScope(c.label),episode,scene));
           });
           hits=named.length?named:scoped.length?scoped:ranged;
           if(!hits.length)reason='未按服装名称或适用范围找到造型，请手动选';
         }else{
-          const ranged=clothes.filter(c=>applies(labelScope(c.label),episode,scene));
-          const unscoped=clothes.filter(c=>labelScope(c.label).error);
+          const ranged=clothes.filter(c=>applies(getScope(c.label),episode,scene));
+          const unscoped=clothes.filter(c=>getScope(c.label).error);
           hits=ranged.length?ranged:unscoped.length?unscoped:clothes.length?[]:exact;
           if(!hits.length&&clothes.length)reason='同名人物的造型范围不适用，请手动核对';
         }
@@ -143,22 +158,23 @@
     const inferred=[...new Set(marks)].filter(s=>Number(s.split('-')[0])===Number(episode));
     const chosenScene=scene||(inferred.length===1?inferred[0]:'');
     const entries=new Map();
-    for(const r of data.rules)entries.set(r.type+':'+coreName(r.name),{type:r.type,name:r.name});
-    for(const c of catalog)if(!entries.has(c.ref.type+':'+coreName(c.name)))entries.set(c.ref.type+':'+coreName(c.name),{type:c.ref.type,name:c.name});
+    for(const r of data.rules){const cn=coreName(r.name),k=r.type+':'+cn;if(cn)entries.set(k,{type:r.type,name:r.name,core:cn,key:k});}
+    for(const c of catalog){const cn=coreName(c.name),k=c.ref.type+':'+cn;if(cn&&!entries.has(k))entries.set(k,{type:c.ref.type,name:c.name,core:cn,key:k});}
     const found=[],normalized=norm(body),occupied=[];
-    const candidates=[...entries.values()].filter(r=>coreName(r.name)&&!/^\d+$/.test(coreName(r.name))).sort((a,b)=>coreName(b.name).length-coreName(a.name).length);
-    for(const r of candidates){const needle=coreName(r.name);let at=-1,hit=false;
+    const candidates=[...entries.values()].filter(r=>!/^\d+$/.test(r.core)).sort((a,b)=>b.core.length-a.core.length);
+    for(const r of candidates){const needle=r.core;let at=-1,hit=false;
       while((at=normalized.indexOf(needle,at+1))>=0){
         if(r.type==='character'&&normalized.includes('@')&&normalized[at-1]!=='@')continue;
         if(!occupied.some(([a,b])=>at>=a&&at+needle.length<=b)){hit=true;occupied.push([at,at+needle.length]);}
       }
       if(hit)found.push(r);
     }
-    const wanted=new Set(found.map(r=>r.type+':'+coreName(r.name)));
-    const rules=data.rules.filter(r=>wanted.has(r.type+':'+coreName(r.name)));
-    for(const r of found)if(!rules.some(x=>x.type===r.type&&coreName(x.name)===coreName(r.name)))rules.push({...r,outfit:'',scope:parseScope(String(episode)),scopeText:String(episode),source:'提示词名称（表格未列出）'});
+    const wanted=new Set(found.map(r=>r.key)),matchedKeys=new Set();
+    const rules=[];for(const r of data.rules){const k=r.type+':'+coreName(r.name);if(wanted.has(k)){rules.push(r);matchedKeys.add(k);}}
+    for(const r of found)if(!matchedKeys.has(r.key))rules.push({type:r.type,name:r.name,outfit:'',scope:parseScope(String(episode)),scopeText:String(episode),source:'提示词名称（表格未列出）'});
     const plan=makePlan({...data,rules},catalog,episode,chosenScene);
-    for(const r of found)if(!plan.some(p=>p.type===r.type&&coreName(p.name)===coreName(r.name)))plan.push({key:ruleKey(r),...r,outfit:'',scope:'范围待核对',sources:['提示词提及，但表格适用范围不符'],choice:'',suggested:[],reason:'提示词有此名称，但表格范围不符，请手动核对'});
+    const plannedKeys=new Set(plan.map(p=>p.type+':'+coreName(p.name)));
+    for(const r of found)if(!plannedKeys.has(r.key))plan.push({key:ruleKey(r),type:r.type,name:r.name,outfit:'',scope:'范围待核对',sources:['提示词提及，但表格适用范围不符'],choice:'',suggested:[],reason:'提示词有此名称，但表格范围不符，请手动核对'});
     return {plan,scene:chosenScene,warnings:[...(!chosenScene?['未确定场次，多套服装需要手动选场次或匹配。']:[]),'文字匹配会包含“不出现／画外”等提及，请在预览中取消不需要的项。']};
   }
   function nameOptions(catalog,type,name,query='',all=false){
@@ -185,6 +201,7 @@
   }
   function refreshDelta(before,after){
     if(!before||before.project!==after.project||before.chapter!==after.chapter)return {context:true,changed:true};
+    if(before.clips.length!==after.clips.length||before.catalog.length!==after.catalog.length)return {context:false,changed:true};
     const fields=c=>[c.id,c.version,c.status,c.prompt,c.refCount];
     return {context:false,changed:JSON.stringify(before.clips.map(fields))!==JSON.stringify(after.clips.map(fields))||JSON.stringify(before.catalog)!==JSON.stringify(after.catalog)};
   }
@@ -297,7 +314,8 @@
     for(const event of ['pointerup','pointercancel','lostpointercapture'])button.addEventListener(event,finish);
     button.addEventListener('click',event=>{if(suppress&&event.detail!==0){suppress=false;event.preventDefault();event.stopImmediatePropagation();}},true);
     root.addEventListener('resize',()=>{if(!drag)restore();});
-    storage.get(key).then(value=>{const p=value[key];if(touched||!p||!Number.isFinite(p.x)||!Number.isFinite(p.y))return;saved={x:Math.max(0,Math.min(1,p.x)),y:Math.max(0,Math.min(1,p.y))};restore();}).catch(onError);
+    root.addEventListener('blur',()=>{if(drag){drag=null;button.classList.remove('dragging');}});
+    storage.get(key).then(value=>{const p=value?.[key];if(touched||!p||!Number.isFinite(p.x)||!Number.isFinite(p.y))return;saved={x:Math.max(0,Math.min(1,p.x)),y:Math.max(0,Math.min(1,p.y))};restore();}).catch(onError);
   }
   root.XiaoluOrbDrag={install};if(typeof module!=='undefined')module.exports={install};
 })(typeof window!=='undefined'?window:globalThis);
@@ -618,8 +636,10 @@
       if((boundProject&&boundProject!==next.project)||(old&&old.project!==next.project)){mappingDirty=false;data=null;source=null;mappings=[];boundProject='';renderMappings();renderIssues();}
       current=next;
       if(!old||old.project!==next.project){
-        nameMap=(await storage.get('xiaolu-ref-names:'+next.project))['xiaolu-ref-names:'+next.project]||{};
-        remembered=(await storage.get('xiaolu-ref-selections:'+next.project))['xiaolu-ref-selections:'+next.project]||{scopes:{},clips:{},views:{}};
+        const nameKey='xiaolu-ref-names:'+next.project,selKey='xiaolu-ref-selections:'+next.project;
+        const [namesSaved,selSaved]=await Promise.all([storage.get(nameKey),storage.get(selKey)]);
+        nameMap=namesSaved[nameKey]||{};
+        remembered=selSaved[selKey]||{scopes:{},clips:{},views:{}};
       }
       if(!data&&!mappingDirty){const key='xiaolu-ref-data:'+next.project,saved=(await storage.get(key))[key];if(!mappingDirty&&saved?.boundProject===next.project){data=saved.data;source=saved.source||null;mappings=saved.mapping?.mappings||[];boundProject=next.project;renderMappings();}}
       const view=remembered.views[next.chapter]||{},choice=delta.context?view.clip:oldClip;
@@ -632,7 +652,7 @@
       if(!delta.context&&planMode==='prompt'&&sourceAfter&&data&&sourceBefore?.prompt!==sourceAfter.prompt){if(sourceAfter.prompt.trim()){const inferred=core.analyzePrompt(data,next.catalog,next.episode,sourceAfter.prompt,'').scene;if(inferred)setScene(inferred);buildPromptPlan(sourceAfter);}else{plan=[];selected.clear();planMode='';renderAssets();}}
       if(!delta.context&&planMode==='prompt'&&!sourceAfter){plan=[];selected.clear();planMode='';renderAssets();}
       for(const p of plan)if(p.choice&&!next.catalog.some(c=>c.key===p.choice&&c.usable&&c.ref.type===p.type)){p.choice='';selected.delete(p.key);p.reason='素材已删除或不可用，请重新选择';}
-      if(plan.length&&JSON.stringify(old?.catalog)!==JSON.stringify(next.catalog))renderAssets();
+      if(plan.length&&(!old||old.catalog?.length!==next.catalog.length||JSON.stringify(old.catalog)!==JSON.stringify(next.catalog)))renderAssets();
       $('context').textContent=(demo?'离线演示 · ':'')+next.projectName+' · 第'+next.episode+'集 · '+next.catalog.filter(c=>c.usable).length+' 项有图素材 · 项目ID：'+next.project;
       renderClips();renderIssues();
       if(!automatic||delta.changed)status(mappingDirty?'列对应尚未保存，当前设置已保留。请点击“按以上列重新解析”。':next.uncertain?'上一项保存结果待确认，请刷新网站后再操作':delta.changed&&!delta.context?'分镜数据已刷新，手动选择已保留；原确认预览已失效，请重新预览。':data?'本集素材已读取，已恢复本机记住的场次与分镜。':'本集素材已读取，请导入当前项目表格。');
@@ -673,7 +693,7 @@
       const left=el('div'),range=el('div',p.scope,'muted');range.style.cssText='max-height:3.1em;overflow:hidden';left.append(el('span',typeNames[p.type], 'tag'),el('strong',p.name+(p.outfit?' · '+p.outfit:'')),range);left.title=p.scope+'\n'+p.sources.join('\n');
       const right=el('div'),search=el('input'),all=el('input'),allLabel=el('label'),choice=el('select');choice.setAttribute('aria-label',p.name+' 网站素材');search.type='search';search.placeholder='搜索网站素材名称或造型';search.setAttribute('aria-label',p.name+' 素材名称搜索');search.style.width='100%';all.type='checkbox';allLabel.className='muted';allLabel.append(all,document.createTextNode(' 显示全部同类'));
       const fill=()=>{const hits=core.nameOptions(current.catalog,p.type,p.name,search.value,all.checked),chosen=current.catalog.find(c=>c.key===p.choice&&c.usable&&c.ref.type===p.type);if(chosen&&!hits.some(c=>c.key===chosen.key))hits.unshift(chosen);choice.replaceChildren();const empty=el('option',hits.length?'请选择网站素材':'没有匹配，可搜索其他名称');empty.value='';choice.append(empty);for(const c of hits){const o=el('option',c.name+(c.label?' · '+c.label:''));o.value=c.key;choice.append(o);}choice.value=p.choice;};
-      choice.onchange=()=>{const v=choice.value;p.choice=v;check.checked=!!v;if(v)selected.set(p.key,v);else selected.delete(p.key);invalidate();if(v)nameMap[mapKey(p)]=v;else delete nameMap[mapKey(p)];rememberRows([p]);storage.set({['xiaolu-ref-names:'+current.project]:nameMap}).catch(e=>status('名称对应保存失败：'+e.message,true));};search.oninput=fill;all.onchange=fill;fill();right.append(search,allLabel,choice,el('div',p.reason,'muted'));
+      let searchTimer=0;choice.onchange=()=>{const v=choice.value;p.choice=v;check.checked=!!v;if(v)selected.set(p.key,v);else selected.delete(p.key);invalidate();if(v)nameMap[mapKey(p)]=v;else delete nameMap[mapKey(p)];rememberRows([p]);storage.set({['xiaolu-ref-names:'+current.project]:nameMap}).catch(e=>status('名称对应保存失败：'+e.message,true));};search.oninput=()=>{clearTimeout(searchTimer);searchTimer=setTimeout(fill,120);};all.onchange=()=>{clearTimeout(searchTimer);fill();};fill();right.append(search,allLabel,choice,el('div',p.reason,'muted'));
       check.onchange=()=>{if(check.checked&&!p.choice){check.checked=false;status('请先为“'+p.name+'”选择网站素材',true);return;}check.checked?selected.set(p.key,p.choice):selected.delete(p.key);invalidate();rememberRows([p]);};row.append(check,left,right);$('assets').append(row);
     }
   }
@@ -716,8 +736,9 @@
     const file=$('file').files[0];if(!file)return;if(!/\.(xlsx|csv|tsv)$/i.test(file.name))throw Error('请选择 XLSX、CSV 或 TSV 表格');if(!/\.xlsx$/i.test(file.name)&&file.size>32*1024*1024)throw Error('CSV/TSV文字文件超过32MB，请拆分后导入');mappingChanged();status('正在本地读取表格文字，跳过图片……');
     const sheets=/\.xlsx$/i.test(file.name)?await fileApi.readXLSX(file):[{name:file.name,rows:fileApi.parseDelimited((await file.text()).replace(/^\ufeff/,''),/\.tsv$/i.test(file.name)?'\t':',')}];
     source={name:file.name,sheets};mappings=sheets.map(core.detect);boundProject='';
-    const projectMapping=current?(await storage.get('xiaolu-ref-mapping:'+current.project))['xiaolu-ref-mapping:'+current.project]:null;
-    const saved=projectMapping||(await storage.get('xiaolu-ref-column-mapping'))['xiaolu-ref-column-mapping'];
+    const projKey=current?'xiaolu-ref-mapping:'+current.project:'',defKey='xiaolu-ref-column-mapping';
+    const [projSaved,defSaved]=await Promise.all([projKey?storage.get(projKey):Promise.resolve({}),storage.get(defKey)]);
+    const saved=(projKey&&projSaved[projKey])||defSaved[defKey];
     if(saved){const signature=JSON.stringify(sheets.map(s=>({name:s.name,headers:s.rows[saved.mappings.find(m=>m.sheet===s.name)?.header||0]})));if(signature===saved.signature)mappings=JSON.parse(JSON.stringify(saved.mappings));}
     renderMappings();await parse();
   });

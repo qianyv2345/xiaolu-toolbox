@@ -467,7 +467,7 @@ return function(M)
             local okId,uid=pcall(function() return mpi:GetUniqueId() end)
             if okId and norm_id(uid)==tplItem.mediaId then return true end
             local livePath=clip_file_path(mpi)
-            return tplItem.filePath~='' and livePath~='' and livePath:lower()==tplItem.filePath:lower()
+            return type(tplItem.filePath)=='string' and tplItem.filePath~='' and livePath~='' and livePath:lower()==tplItem.filePath:lower()
         else
             return mpi==nil
         end
@@ -477,6 +477,12 @@ return function(M)
         if not videoMaxEnd then return {mode='full'} end
         local vCount=tonumber(t:GetTrackCount('video')) or 0
         local aCount=tonumber(t:GetTrackCount('audio')) or 0
+        local trackItemsCache={video={},audio={}}
+        local function cached_items(kind,tr)
+            local byTrack=trackItemsCache[kind]
+            if not byTrack[tr] then byTrack[tr]=items(t,kind,tr) end
+            return byTrack[tr]
+        end
 
         -- Prefer a clip backed by real MediaPoolItem as the anchor probe; fallback to first mapped video item.
         local probe=mappedVideos[1]
@@ -485,7 +491,7 @@ return function(M)
         local tailThreshold=videoMaxEnd-math.max(tpl.videoDurationFrames,durationFrames)-48
         local candidateAnchors,seenAnchors={},{}
         if probe.targetTrack<=vCount then
-            for _,clip in ipairs(items(t,'video',probe.targetTrack)) do
+            for _,clip in ipairs(cached_items('video',probe.targetTrack)) do
                 if clip:GetEnd()>=tailThreshold and match_clip(clip,probe) then
                     local anchor=clip:GetStart()-probe.offset
                     if not seenAnchors[anchor] then
@@ -500,7 +506,7 @@ return function(M)
             -- Check for partial template remnants near the very tail.
             for _,mv in ipairs(mappedVideos) do
                 if mv.hasMedia and mv.targetTrack<=vCount then
-                    for _,clip in ipairs(items(t,'video',mv.targetTrack)) do
+                    for _,clip in ipairs(cached_items('video',mv.targetTrack)) do
                         if clip:GetEnd()>=videoMaxEnd-tpl.videoDurationFrames and match_clip(clip,mv) then
                             error('检测到片尾存在不完整的模板素材（'..mv.name..'），请核对清理后再执行。')
                         end
@@ -518,7 +524,7 @@ return function(M)
                 local expectedStart=anchor+mv.offset
                 local expectedEnd=anchor+mv.endOffset
                 local found=false
-                for _,clip in ipairs(items(t,'video',mv.targetTrack)) do
+                for _,clip in ipairs(cached_items('video',mv.targetTrack)) do
                     if clip:GetStart()==expectedStart and clip:GetEnd()==expectedEnd and match_clip(clip,mv) then
                         found=true;break
                     end
@@ -532,7 +538,7 @@ return function(M)
                     local aStart=anchor+aTpl.offset
                     local aEnd=anchor+aTpl.endOffset
                     for tr=1,aCount do
-                        for _,clip in ipairs(items(t,'audio',tr)) do
+                        for _,clip in ipairs(cached_items('audio',tr)) do
                             if clip:GetStart()==aStart and clip:GetEnd()==aEnd and match_clip(clip,aTpl) then
                                 matchedAudioTrack=tr;break
                             end
@@ -609,7 +615,7 @@ return function(M)
             mappedVideos[#mappedVideos+1]={
                 key=v.key,kind='video',sourceTrack=v.track,targetTrack=targetTrack,
                 name=v.name,offset=v.offset,endOffset=v.endOffset,duration=v.duration,
-                hasMedia=v.hasMedia,mediaId=v.mediaId,isAdjustment=v.isAdjustment
+                hasMedia=v.hasMedia,mediaId=v.mediaId,filePath=v.filePath,isAdjustment=v.isAdjustment
             }
         end
 
@@ -1018,16 +1024,39 @@ return function(M)
         return {pasteTimecode=tc(plan.audioStart,s.fps)}
     end
 
+    local function audio_transition_edge(clip,matched)
+        local name=tostring(clip:GetName() or ''):lower():gsub('[%s()]','')
+        local level=name:match('^crossfade([+-]?%d+)db$') or name:match('^交叉淡变([+-]?%d+)db$')
+        if level~='0' and level~='+3' and level~='-3' then return nil end
+        local ok,media=pcall(function() return clip:GetMediaPoolItem() end)
+        if not ok or media then return nil end
+        local first,last=tonumber(clip:GetStart()),tonumber(clip:GetEnd())
+        if not first or not last or first>=last then return nil end
+        for _,range in ipairs(matched) do
+            if first>=range.first and last<=range.last then
+                if first==range.first then return first end
+                if last==range.last then return last end
+            end
+        end
+        for i=1,#matched-1 do
+            local left,right=matched[i],matched[i+1]
+            if left.last==right.first and left.first<=first and first<left.last and
+                right.first<last and last<=right.last then return left.last end
+        end
+        return nil
+    end
+
     function T.check_audio_pasted(t,s,strict)
         local plan=s.templatePlan
         local aPlan=plan.audioPlan
-        local foundMap={}
+        local foundMap,matched={},{}
+        local targetItems=items(t,'audio',aPlan.trackIndex)
         local matchedCount=0
         for _,aTpl in ipairs(plan.template.audioItems) do
             local targetStart=plan.baseFrame+aTpl.offset
             local targetEnd=plan.baseFrame+aTpl.endOffset
             local hit=nil
-            for _,clip in ipairs(items(t,'audio',aPlan.trackIndex)) do
+            for _,clip in ipairs(targetItems) do
                 local cid=raw_id(clip)
                 if not s.baseline[cid] and not foundMap[cid] then
                     if clip:GetStart()==targetStart and clip:GetEnd()==targetEnd and match_clip(clip,aTpl) then
@@ -1038,20 +1067,29 @@ return function(M)
             if hit then
                 matchedCount=matchedCount+1
                 foundMap[raw_id(hit)]=true
+                matched[#matched+1]={first=targetStart,last=targetEnd}
                 if not s.templateAudioId then s.templateAudioId=raw_id(hit) end
             end
             if strict then assert(hit,'片尾音效未在 A'..aPlan.trackIndex..'（'..aPlan.trackName..'）准确到位：'..aTpl.name) end
         end
         if not strict then return matchedCount==#plan.template.audioItems end
+        table.sort(matched,function(a,b) return a.first<b.first end)
+        local transitionIds,transitionEdges={},{}
         for tr=1,(t:GetTrackCount('audio') or 0) do
-            for _,clip in ipairs(items(t,'audio',tr)) do
+            for _,clip in ipairs(tr==aPlan.trackIndex and targetItems or items(t,'audio',tr)) do
                 local cid=raw_id(clip)
                 if not s.baseline[cid] and not foundMap[cid] then
-                    error('粘贴片尾音效后出现非预期音频片段：A'..tr..' '..tostring(clip:GetName()))
+                    local edge=tr==aPlan.trackIndex and audio_transition_edge(clip,matched)
+                    if not edge or transitionEdges[edge] then
+                        error('粘贴片尾音效后出现非预期音频片段：A'..tr..' '..tostring(clip:GetName()))
+                    end
+                    transitionIds[cid]=true
+                    transitionEdges[edge]=true
                 end
             end
         end
         s.templateAudioIds=foundMap
+        s.templateAudioTransitionIds=transitionIds
         return true
     end
 

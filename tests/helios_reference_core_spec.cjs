@@ -51,6 +51,12 @@ check('没有服装名称时也不回退到已知范围不符的唯一造型',()
  const a={name:'甲',label:'59-2~61-2',usable:true,key:'character:1:10',ref:{type:'character',id:1,name:'甲',lookboardId:10}};
  assert.equal(c.makePlan(d,[a],61,'61-3')[0].choice,'');
 });
+check('refreshDelta长度快路径与不变判定',()=>{
+ const a={project:'p1',chapter:1,clips:[{id:1,version:1,status:'draft',prompt:'a',refCount:0}],catalog:[cat[0]]};
+ assert.equal(c.refreshDelta(a,JSON.parse(JSON.stringify(a))).changed,false);
+ assert.equal(c.refreshDelta(a,{...a,clips:[...a.clips,{id:2,version:1,status:'draft',prompt:'b',refCount:0}]}).changed,true);
+ assert.equal(c.refreshDelta(a,{...a,catalog:[...a.catalog,cat[1]]}).changed,true);
+});
 const source=process.argv[2];
 if(source){const actual=JSON.parse(fs.readFileSync(source,'utf8')),mapped=actual.map(c.detect),result=c.compile(actual,mapped);check('真实项目表五张表按结构识别',()=>assert.deepEqual(mapped.map(m=>m.type),['continuity','ignore','character','location','item']));check('真实项目表可用规则超过500条',()=>assert(result.rules.length>500));check('真实表角色规则保留服装名称',()=>assert(result.rules.some(r=>r.type==='character'&&r.outfit==='日常2')));fs.writeFileSync('work/helios-ref-parsed-summary.json',JSON.stringify({sheets:mapped.map(m=>({name:m.sheet,type:m.type})),rules:result.rules.length,issues:result.issues,episode61:c.makePlan(result,[],61).map(r=>({type:r.type,name:r.name,outfit:r.outfit,scope:r.scope}))},null,2));}
 async function testApply(){

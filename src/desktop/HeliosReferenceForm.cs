@@ -25,14 +25,15 @@ namespace Xiaolu.Desktop {
                 grid.SelectionChanged+=(s,e)=>{if(loading||grid.SelectedRows.Count==0)return;var row=grid.SelectedRows[0];project.Text=Convert.ToString(row.Cells["project"].Value);name.Text=Convert.ToString(row.Cells["name"].Value);};
                 var note=new Label{Dock=DockStyle.Fill,AutoEllipsis=true,Text="项目 ID：网页地址 /projects/ 后的内容。"};
                 var import=UI.Button("导入 / 替换表格",async(s,e)=>{
-                    using(var picker=new OpenFileDialog{Title="为指定 Helios 项目导入顺场表",Filter="顺场表 (*.xlsx;*.csv;*.tsv)|*.xlsx;*.csv;*.tsv",CheckFileExists=true}){
-                        if(picker.ShowDialog(dialog)!=DialogResult.OK)return;
-                        string id=project.Text.Trim(),title=name.Text.Trim(),path=picker.FileName;
-                        layout.Enabled=false;
-                        try{await Task.Run(()=>heliosDownloads.References.Import(id,title,path));refresh();note.Text="已保存："+Path.GetFileName(path)+"。请在对应项目网页点击“同步工具箱”读取；原始表格已复制，移动源文件不影响使用。";}
-                        catch(Exception error){note.Text="导入失败："+error.Message;}
-                        finally{layout.Enabled=true;}
-                    }
+                    string path;
+                    try{path=PathPicker.ChooseFile(dialog,"为指定 Helios 项目导入顺场表","顺场表 (*.xlsx;*.csv;*.tsv)|*.xlsx;*.csv;*.tsv");}
+                    catch(Exception error){note.Text=error.Message;return;}
+                    if(path==null)return;
+                    string id=project.Text.Trim(),title=name.Text.Trim();
+                    layout.Enabled=false;
+                    try{await Task.Run(()=>heliosDownloads.References.Import(id,title,path));if(!dialog.IsDisposed){refresh();note.Text="已保存："+Path.GetFileName(path)+"。请在对应项目网页点击“同步工具箱”读取；原始表格已复制，移动源文件不影响使用。";}}
+                    catch(Exception error){if(!dialog.IsDisposed)note.Text="导入失败："+error.Message;}
+                    finally{if(!dialog.IsDisposed)layout.Enabled=true;}
                 },155,true);
                 layout.Controls.Add(UI.Row(import,UI.Button("刷新列表",(s,e)=>{try{refresh();}catch(Exception error){note.Text=error.Message;}},110),UI.Button("打开备份目录",(s,e)=>{Directory.CreateDirectory(heliosDownloads.References.Folder);OpenFolder(heliosDownloads.References.Folder);},145),UI.Button("更新插件固定目录",(s,e)=>{
                     try{

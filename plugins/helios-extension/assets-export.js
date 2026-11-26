@@ -2,8 +2,8 @@
   'use strict';
   const core=root.XiaoluAssetsCore||(typeof require==='function'?require('./assets-core.js'):null);
   const digest=async bytes=>Array.from(new Uint8Array(await root.crypto.subtle.digest('SHA-256',bytes)),b=>b.toString(16).padStart(2,'0')).join('');
-  async function directory(root,parts){let d=root;for(const p of parts){if(!p||p!==core.safe(p,200))throw Error('导出路径无效');d=await d.getDirectoryHandle(p,{create:true});}return d;}
-  async function read(root,parts){try{const d=await directory(root,parts.slice(0,-1));return await (await d.getFileHandle(parts.at(-1))).getFile();}catch(e){if(e.name==='NotFoundError')return null;throw e;}}
+  async function directory(root,parts,create=true){let d=root;for(const p of parts){if(!p||p!==core.safe(p,200))throw Error('导出路径无效');d=await d.getDirectoryHandle(p,{create});}return d;}
+  async function read(root,parts){try{const d=await directory(root,parts.slice(0,-1),false);return await (await d.getFileHandle(parts.at(-1))).getFile();}catch(e){if(e.name==='NotFoundError')return null;throw e;}}
   async function write(root,parts,bytes){const d=await directory(root,parts.slice(0,-1)),h=await d.getFileHandle(parts.at(-1),{create:true}),w=await h.createWritable();try{await w.write(bytes);await w.close();}catch(e){try{await w.abort();}catch{}throw e;}}
   async function run({folder,rows,configs,missing=[],fetchImage,concurrency=3,stopped=()=>false,progress=()=>{}}){
     const indexPath=['_导出清单','资产索引.json'];let index={schema:1,records:[]};const old=await read(folder,indexPath);if(old){try{index=JSON.parse(await old.text());if(index.schema!==1||!Array.isArray(index.records))throw Error();}catch{throw Error('资产索引损坏，请选择新目录或检查 _导出清单/资产索引.json');}}

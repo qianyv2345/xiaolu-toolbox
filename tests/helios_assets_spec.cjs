@@ -24,6 +24,10 @@ function handle(dir){return {async getDirectoryHandle(name,{create}={}){const p=
   const first=report.results[0].path;await fs.writeFile(path.join(dir,...first),other);
   report=await exporter.run({folder,rows:[row('1')],configs,fetchImage:async()=>png});assert.equal(report.results[0].status,'已下载');assert.match(report.results[0].path.at(-1),/_v[0-9a-f]{12}\.png$/);assert.deepEqual(new Uint8Array(await fs.readFile(path.join(dir,...first))),other);
   report=await exporter.run({folder,rows:[row('1'),row('bad')],configs,fetchImage:async r=>r.id==='bad'?new Uint8Array([1]):png});assert.equal(report.results[1].status,'失败');
+  const emptyDir=await fs.mkdtemp(path.resolve('work/assets-nocreate-'));
+  await exporter.run({folder:handle(emptyDir),rows:[{...row('fail-read'),'project':'p1'}],configs,fetchImage:async()=>new Uint8Array([1])});
+  assert.deepEqual(await fs.readdir(emptyDir),['_导出清单']);
+  await fs.rm(emptyDir,{recursive:true,force:true});await fs.rm(dir,{recursive:true,force:true});
   let stopped=false;report=await exporter.run({folder,rows:[row('cancel')],configs,fetchImage:async()=>{stopped=true;return png;},stopped:()=>stopped});assert(report.stopped);assert.equal(report.results.length,0);
   let active=0,peak=0;const speedRows=Array.from({length:20},(_,i)=>row('speed'+i));report=await exporter.run({folder,rows:speedRows,configs,fetchImage:async r=>{active++;peak=Math.max(peak,active);await new Promise(resolve=>setTimeout(resolve,5));active--;return Uint8Array.from([...png,Number(r.id.slice(5))]);}});assert.equal(peak,3);assert.equal(active,0);assert.equal(report.results.length,20);assert(report.results.every(r=>r.status==='已下载'&&r.path.at(-1).endsWith('.png')));
   // Exercise the actual MAIN bridge: only read requests, pagination and authorized catalogue images.

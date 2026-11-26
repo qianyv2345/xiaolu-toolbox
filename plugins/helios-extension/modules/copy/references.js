@@ -148,7 +148,7 @@
       if(!available.length){targets.append(make('p','本集没有其他目标分镜，请选择别的集数或先在网站创建分镜。','muted'));summary();return;}
       const all=checkRow('全选本集可用目标',targets,'row group');
       const update=()=>{const enabled=targetChecks.filter(c=>!c.input.disabled);all.disabled=!enabled.length;all.checked=!!enabled.length&&enabled.every(c=>c.input.checked);all.indeterminate=!all.checked&&enabled.some(c=>c.input.checked);summary();};
-      const next=available.find(c=>c.clip_number>source.clip_number&&!['queued','generating','processing'].includes(c.generation_status));
+      const next=currentSource?available.find(c=>c.clip_number>currentSource.clip_number&&!['queued','generating','processing'].includes(c.generation_status)):null;
       for(const clip of available){
         const generating=['queued','generating','processing'].includes(clip.generation_status),input=checkRow('分镜 #'+clip.clip_number+(clip.scene_name?' · '+clip.scene_name:'')+(generating?'（生成中）':''),targets);
         input.disabled=generating;input.checked=!generating&&(preselect?clip.id===next?.id:Number(targetChapter.value)===initialChapterId&&Number(sourceChapter.value)!==initialChapterId&&clip.id===initialSourceId);

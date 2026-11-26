@@ -23,8 +23,7 @@ def load_engine():
                   'EngineConfig.onnxruntime.intra_op_num_threads': 2,
                   'EngineConfig.onnxruntime.inter_op_num_threads': 1}
         for stage, filename in [('Det', 'ch_PP-OCRv5_det_mobile.onnx'),
-                                ('Rec', 'ch_PP-OCRv5_rec_mobile.onnx'),
-                                ('Cls', 'ch_PP-LCNet_x0_25_textline_ori_cls_mobile.onnx')]:
+                                ('Rec', 'ch_PP-OCRv5_rec_mobile.onnx')]:
             params.update({f'{stage}.engine_type': EngineType.ONNXRUNTIME,
                            f'{stage}.model_type': ModelType.MOBILE,
                            f'{stage}.ocr_version': OCRVersion.PPOCRV5,
@@ -50,7 +49,7 @@ def main():
             if request.get('action') == 'exit':
                 break
             image = Path(request['image'])
-            if not image.is_file() or image.suffix.lower() not in ('.png', '.bmp', '.jpg'):
+            if not image.is_file() or image.suffix.lower() not in ('.png', '.bmp', '.jpg', '.jpeg'):
                 raise ValueError('Expected an existing local image file')
             started = time.monotonic()
             with contextlib.redirect_stdout(sys.stderr):

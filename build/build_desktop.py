@@ -1,5 +1,7 @@
 from pathlib import Path
-import argparse,filecmp,hashlib,json,shutil,subprocess,zipfile
+import argparse,filecmp,hashlib,json,shutil,subprocess,sys,zipfile
+_build_dir=str(Path(__file__).resolve().parent)
+if _build_dir not in sys.path:sys.path.insert(0,_build_dir)
 parser=argparse.ArgumentParser()
 parser.add_argument('--recording',action='store_true',help='Build with the private portable OBS recording backend')
 parser.add_argument('--no-zip',action='store_true',help='Skip ZIP creation during local iteration')
@@ -11,8 +13,8 @@ parser.add_argument('--jianying-runtime',type=Path,help='Use an existing prepare
 parser.set_defaults(recording=True,jianying=True)
 options=parser.parse_args()
 root=Path(__file__).resolve().parents[1];build=root/'work/independent-build';build.mkdir(parents=True,exist_ok=True)
-name='小鹿的妙妙工具箱_独立EXE_v6.6.1_整合版' if options.jianying else '小鹿的妙妙工具箱_独立EXE_v6.6.1_OBS试用版'
-if not options.recording:name='小鹿的妙妙工具箱_独立EXE_v6.6.1_剪映版' if options.jianying else '小鹿的妙妙工具箱_独立EXE_v6.6.1_精简检查版'
+name='小鹿的妙妙工具箱_独立EXE_v6.6.3_整合版' if options.jianying else '小鹿的妙妙工具箱_独立EXE_v6.6.3_OBS试用版'
+if not options.recording:name='小鹿的妙妙工具箱_独立EXE_v6.6.3_剪映版' if options.jianying else '小鹿的妙妙工具箱_独立EXE_v6.6.3_精简检查版'
 out=(options.output or root/'outputs/current'/name).resolve()
 runtime=(options.jianying_runtime or root/'outputs/jianying-runtime').resolve()
 if options.jianying:

@@ -14,11 +14,12 @@ namespace Xiaolu.Desktop {
     // to the desktop, so tab navigation cannot interrupt an accepted download.
     internal sealed class HeliosDownloads:IDisposable {
         internal const int Port=18797;
-        readonly object gate=new object();
+        readonly object gate=new object(),ioGate=new object();
         string lastScan="";
         readonly string settingsPath,statePath;
         readonly Action<string,string> transfer;
         Dictionary<string,object> settings,state;
+        long settingsVersion,writtenSettingsVersion,stateVersion,writtenStateVersion;
         readonly Queue<Tuple<string,string>> queue=new Queue<Tuple<string,string>>();
         readonly HashSet<string> queued=new HashSet<string>();
         readonly Dictionary<string,object[]> numberingNotes=new Dictionary<string,object[]>();
@@ -81,8 +82,23 @@ namespace Xiaolu.Desktop {
             SaveState();
         }
         static Dictionary<string,object> Load(string path){return File.Exists(path)?Data.Obj(Data.Parse(File.ReadAllText(path,Encoding.UTF8))):Data.Obj(Data.Map());}
-        void SaveSettings(){SettingsFile.Write(settingsPath,Data.Serialize(settings));}
-        void SaveState(){SettingsFile.Write(statePath,Data.Serialize(state));}
+        void SaveSettings(){
+            long version;string payload;
+            lock(gate){version=++settingsVersion;payload=Data.Serialize(settings);}
+            WriteSettingsPayload(version,payload);
+        }
+        void WriteSettingsPayload(long version,string payload){
+            lock(ioGate){if(version<=writtenSettingsVersion)return;SettingsFile.Write(settingsPath,payload);writtenSettingsVersion=version;}
+        }
+        void SaveState(){
+            long version;string payload;
+            lock(gate){version=++stateVersion;payload=Data.Serialize(state);}
+            WriteStatePayload(version,payload);
+        }
+        void WriteStatePayload(long version,string payload){
+            lock(ioGate){if(version<=writtenStateVersion)return;SettingsFile.Write(statePath,payload);writtenStateVersion=version;}
+        }
+        void CaptureStateSnapshot(out long version,out string payload){version=++stateVersion;payload=Data.Serialize(state);}
         void Notify(){var changed=Changed;if(changed!=null)changed();}
         internal void Configure(string root,bool enabled){
             lock(gate){
@@ -189,8 +205,10 @@ namespace Xiaolu.Desktop {
         }
         void Work(){
             while(true){
-                Tuple<string,string> item;Dictionary<string,object> job;
-                lock(gate){if(disposed||queue.Count==0){working=false;return;}item=queue.Dequeue();job=Data.Obj(Data.Get(state["jobs"],item.Item1));job["status"]="下载中";SaveState();}Notify();
+                Tuple<string,string> item;Dictionary<string,object> job;long ver;string payload;
+                lock(gate){if(disposed||queue.Count==0){working=false;return;}item=queue.Dequeue();job=Data.Obj(Data.Get(state["jobs"],item.Item1));job["status"]="下载中";CaptureStateSnapshot(out ver,out payload);}
+                WriteStatePayload(ver,payload);
+                Notify();
                 string final=Data.Text(job,"path"),temp=final+".xiaolu-part";
                 try{
                     Directory.CreateDirectory(Path.GetDirectoryName(final));
@@ -198,10 +216,17 @@ namespace Xiaolu.Desktop {
                     if(File.Exists(temp))File.Delete(temp); // our reserved unfinished file
                     transfer(item.Item2,temp);
                     using(var stream=File.OpenRead(temp)){byte[] header=new byte[12];if(stream.Length<16||stream.Read(header,0,12)!=12||Encoding.ASCII.GetString(header,4,4)!="ftyp")throw new IOException("下载结果不是完整的 MP4 文件。");}
-                    lock(gate){if(disposed)throw new IOException("工具箱已退出，任务可补下载重试。");File.Move(temp,final);}
-                    lock(gate){job["status"]="已完成";job["bytes"]=new FileInfo(final).Length;job["error"]="";}
+                    lock(gate){if(disposed)throw new IOException("工具箱已退出，任务可补下载重试。");}
+                    File.Move(temp,final);
+                    long len=new FileInfo(final).Length;
+                    lock(gate){job["status"]="已完成";job["bytes"]=len;job["error"]="";}
                 }catch(Exception error){lock(gate){job["status"]="失败";job["error"]=error is WebException?"网络下载失败，请在插件补下载重试。":error.Message;}}
-                finally{try{if(File.Exists(temp))File.Delete(temp);}catch(IOException){}lock(gate){queued.Remove(item.Item1);SaveState();}Notify();}
+                finally{
+                    try{if(File.Exists(temp))File.Delete(temp);}catch(IOException){}
+                    lock(gate){queued.Remove(item.Item1);CaptureStateSnapshot(out ver,out payload);}
+                    WriteStatePayload(ver,payload);
+                    Notify();
+                }
             }
         }
         void Download(string url,string path){

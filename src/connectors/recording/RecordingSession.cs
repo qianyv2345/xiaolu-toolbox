@@ -21,7 +21,7 @@ namespace Xiaolu.Recording {
         readonly System.Windows.Forms.Timer timer=new System.Windows.Forms.Timer{Interval=100};
         ObsRuntime runtime;ObsClient client;RecordingName reservedName;
         TaskCompletionSource<bool> completion;TaskCompletionSource<string> recordStopped;TimeSpan elapsedBase;
-        bool disposed,pumpBusy,previewEnabled=true,stopRequested,commandBusy,forceSoftware,backendReady;
+        bool disposed,disposeAfterStop,pumpBusy,previewEnabled=true,stopRequested,commandBusy,forceSoftware,backendReady;
         int previewWidth=1280;
         string sessionLog="",sessionStem="",stageFolder="",stagePath="",videoSignature="",encoder="x264";
         string encoderPreference="auto",codecPreference="h264",hardwareEncoder;int[] bootVideo;
@@ -126,11 +126,14 @@ namespace Xiaolu.Recording {
             }
             var output=CaptureGeometry.OutputSize(width,height,request.Resolution);OutputWidth=output.Width;OutputHeight=output.Height;string signature=width+"|"+height+"|"+output.Width+"|"+output.Height+"|"+request.Fps;
             if(encoder=="nvenc"&&codecPreference=="h264"&&(output.Width>4096||output.Height>4096))throw new ObsException("该分辨率超过 NVENC H.264 范围，请在编码设置中选择 GPU HEVC，或降低分辨率。");
-            if(output.Width>4096||output.Height>4096||bootVideo!=null){
+            if(output.Width>4096||output.Height>4096){
                 var desired=new[]{width,height,output.Width,output.Height,request.Fps};
                 if(bootVideo==null||!bootVideo.SequenceEqual(desired)){Trace("VIDEO_RESTART "+signature);bootVideo=desired;Disconnect();await WarmAsync();await Configure(request);return;}
                 videoSignature=signature;
-            }else if(signature!=videoSignature){await client.RequestAsync("SetVideoSettings",Data.Map("baseWidth",width,"baseHeight",height,"outputWidth",output.Width,"outputHeight",output.Height,"fpsNumerator",request.Fps,"fpsDenominator",1));videoSignature=signature;}
+            }else{
+                if(bootVideo!=null){Trace("VIDEO_RESET "+signature);bootVideo=null;Disconnect();await WarmAsync();await Configure(request);return;}
+                if(signature!=videoSignature){await client.RequestAsync("SetVideoSettings",Data.Map("baseWidth",width,"baseHeight",height,"outputWidth",output.Width,"outputHeight",output.Height,"fpsNumerator",request.Fps,"fpsDenominator",1));videoSignature=signature;}
+            }
             var video=await client.RequestAsync("GetVideoSettings",null);OutputWidth=Convert.ToInt32(Data.Get(video,"outputWidth"));OutputHeight=Convert.ToInt32(Data.Get(video,"outputHeight"));
             // Changing OBS's base canvas rescales scene items. Set the final 1:1
             // transform only after that resize, then crop in physical source pixels.
@@ -153,8 +156,18 @@ namespace Xiaolu.Recording {
             string completedPath=await recordStopped.Task;if(String.IsNullOrEmpty(completedPath))throw new ObsException("OBS 未返回已完成录像路径。");
             var state=await client.RequestAsync("GetRecordStatus",null);for(int wait=0;wait<50&&Data.Bool(state,"outputActive");wait++){await Task.Delay(100);state=await client.RequestAsync("GetRecordStatus",null);}Trace("STOP_CONFIRMED "+Data.Serialize(state));if(Data.Bool(state,"outputActive"))throw new ObsException("OBS 仍在录制，尚未确认保存。");string actual=Data.Text(stopped,"outputPath");
             if(!String.Equals(Path.GetFullPath(actual),Path.GetFullPath(stagePath),StringComparison.OrdinalIgnoreCase))throw new ObsException("OBS 返回的文件不属于当前录制，未移动该文件。");if(!File.Exists(stagePath)||new FileInfo(stagePath).Length==0)throw new ObsException("OBS 未生成有效录像。");
-            string source=stagePath,destination=FilePath,pending=destination+".saving";await Task.Run(()=>{File.Copy(source,pending,false);File.Move(pending,destination);});
-            try{File.Delete(source);Directory.Delete(Path.GetDirectoryName(source));}catch(Exception cleanupError){Trace("STAGING_CLEANUP_FAILED "+cleanupError.Message);}
+            string source=stagePath,destination=FilePath,pending=destination+".saving";
+            await Task.Run(()=>{
+                bool moved=false;
+                if(String.Equals(Path.GetPathRoot(source),Path.GetPathRoot(destination),StringComparison.OrdinalIgnoreCase)){
+                    try{File.Move(source,destination);moved=true;}catch(IOException){}
+                }
+                if(!moved){
+                    try{File.Copy(source,pending,true);File.Move(pending,destination);}
+                    catch{try{if(File.Exists(pending))File.Delete(pending);}catch{}throw;}
+                }
+            });
+            try{if(File.Exists(source))File.Delete(source);Directory.Delete(Path.GetDirectoryName(source));}catch(Exception cleanupError){Trace("STAGING_CLEANUP_FAILED "+cleanupError.Message);}
             try{await ObsScene.SuspendAsync(client);}catch(Exception idleError){Trace("IDLE_RELEASE_FAILED "+idleError.Message);}
             Trace("PUBLISHED bytes="+new FileInfo(FilePath).Length+" saveMs="+watch.ElapsedMilliseconds);stageFolder=stagePath="";Finish("");
         }catch(Exception error){Abort("保存失败："+error.Message+"；可恢复文件目录："+stageFolder);}finally{gate.Release();}}
@@ -176,14 +189,15 @@ namespace Xiaolu.Recording {
             var status=await client.RequestAsync("GetRecordStatus",null);if(!Data.Bool(status,"outputActive"))throw new ObsException("OBS 意外停止录制，未确认保存；可恢复文件目录："+stageFolder);
             double milliseconds;if(State==CaptureState.Recording&&Double.TryParse(Data.Text(status,"outputDuration"),out milliseconds)){elapsedBase=TimeSpan.FromMilliseconds(milliseconds);clock.Restart();}
             if((DateTime.UtcNow-lastStats).TotalSeconds>=5){lastStats=DateTime.UtcNow;try{var stats=await connection.RequestAsync("GetStats",null);ObserveEncodingStats(stats);Trace("HEARTBEAT "+runtime.Resources()+" outputBytes="+Data.Text(status,"outputBytes")+" elapsedMs="+Data.Text(status,"outputDuration")+" stats="+Data.Serialize(stats));}catch(Exception statsError){Trace("STATS_FAILED "+statsError.Message);}}
-            if(previewEnabled&&PreviewFrame!=null){try{byte[] bytes=await ObsScene.ScreenshotAsync(connection,ObsScene.SceneName,Math.Min(previewWidth,OutputWidth));if(!disposed&&previewEnabled&&Active&&client==connection&&bytes!=null)PreviewFrame(bytes);}catch(Exception previewError){Trace("PREVIEW_FAILED "+previewError.Message);}}
+            if(previewEnabled&&PreviewFrame!=null){try{byte[] bytes=await ObsScene.ScreenshotAsync(connection,ObsScene.SceneName,Math.Min(previewWidth,OutputWidth),true);if(!disposed&&previewEnabled&&Active&&client==connection&&bytes!=null)PreviewFrame(bytes);}catch(Exception previewError){Trace("PREVIEW_FAILED "+previewError.Message);}}
         }catch(Exception error){if(!disposed&&client==connection&&State!=CaptureState.Stopping)Abort(error.Message);}finally{pumpBusy=false;gate.Release();}}
         void Disconnect(){backendReady=false;var old=client;client=null;if(old!=null)old.Dispose();var process=runtime;runtime=null;if(process!=null)process.Dispose();videoSignature="";}
         void Abort(string error){Trace("ABORT "+error);Disconnect();BackendStatus="OBS 已停止，下次开始时重新准备";Finish(error);}
         void Finish(string error){elapsedBase=Elapsed;clock.Reset();Error=error??"";if(reservedName!=null){reservedName.Dispose();reservedName=null;}Trace("FINISH "+(Error==""?"saved":"failed: "+Error));State=Error==""?CaptureState.Idle:CaptureState.Failed;
             var finished=completion;string path=FilePath;bool saved=Error=="";if(saved&&Saved!=null)try{Saved(path);}catch(Exception callbackError){Trace("SAVED notification failed: "+callbackError.Message);}Notify();if(finished!=null)finished.TrySetResult(saved);
+            if(disposeAfterStop&&!disposed){disposed=true;timer.Stop();timer.Dispose();Disconnect();}
         }
-        public void Dispose(){if(disposed)return;if(Active){Stop();return;}disposed=true;timer.Stop();timer.Dispose();Disconnect();}
+        public void Dispose(){if(disposed)return;if(Active){disposeAfterStop=true;Stop();return;}disposed=true;timer.Stop();timer.Dispose();Disconnect();}
     }
 }
 #endif
