@@ -13,8 +13,8 @@ parser.add_argument('--jianying-runtime',type=Path,help='Use an existing prepare
 parser.set_defaults(recording=True,jianying=True)
 options=parser.parse_args()
 root=Path(__file__).resolve().parents[1];build=root/'work/independent-build';build.mkdir(parents=True,exist_ok=True)
-name='小鹿的妙妙工具箱_独立EXE_v6.6.5_整合版' if options.jianying else '小鹿的妙妙工具箱_独立EXE_v6.6.5_OBS试用版'
-if not options.recording:name='小鹿的妙妙工具箱_独立EXE_v6.6.5_剪映版' if options.jianying else '小鹿的妙妙工具箱_独立EXE_v6.6.5_精简检查版'
+name='小鹿的妙妙工具箱_独立EXE_v6.6.7_整合版' if options.jianying else '小鹿的妙妙工具箱_独立EXE_v6.6.7_OBS试用版'
+if not options.recording:name='小鹿的妙妙工具箱_独立EXE_v6.6.7_剪映版' if options.jianying else '小鹿的妙妙工具箱_独立EXE_v6.6.7_精简检查版'
 out=(options.output or root/'outputs/current'/name).resolve()
 runtime=(options.jianying_runtime or root/'outputs/jianying-runtime').resolve()
 if options.jianying:
@@ -32,6 +32,7 @@ if options.jianying:
  except (OSError,ValueError,KeyError,TypeError) as error:raise SystemExit('剪映 OCR 运行库校验失败：'+str(error)) from error
  if out==runtime or out.is_relative_to(runtime):raise SystemExit('输出目录不能位于 OCR 运行库内部，请用 --output 选择独立目录。')
 elif (out/'jianying-runtime').exists():raise SystemExit('输出目录保留了旧剪映运行库，请用 --output 选择新目录以构建无 OCR 版本。')
+if (out/'Helios功能扩展').exists():raise SystemExit('输出目录包含旧扩展，请用 --output 选择新目录。')
 out.mkdir(parents=True,exist_ok=True)
 from prepare_explorer_runtime import prepare as prepare_explorer
 prepare_explorer(root,out)
@@ -65,9 +66,6 @@ if options.recording:
  cmd+=[str(p) for p in sorted((root/'src/connectors/recording').glob('*.cs'))]
  cmd+=[str(p) for p in sorted((root/'src/connectors/obs').glob('*.cs'))]
 subprocess.run(cmd,check=True)
-import runpy
-runpy.run_path(str(root/'build/build_helios_extension.py'))
-shutil.copytree(root/'outputs/current'/('helios-extension-'+json.loads((root/'plugins/helios-extension/manifest.json').read_text(encoding='utf-8'))['version']),out/'Helios功能扩展',dirs_exist_ok=True)
 shutil.copy2(root/'docs/PACKAGE_QUICK_START.txt',out/'使用说明.txt')
 if options.recording:
  helpers=out/'辅助工具';helpers.mkdir(exist_ok=True)

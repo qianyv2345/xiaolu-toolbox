@@ -20,15 +20,15 @@ namespace Xiaolu.Desktop {
                 if(capturePreparing||captureWakeBusy){response.TrySetResult(HandoffReply.Busy);return;}
 #endif
                 lock(explorerFiles){
-                    if(explorerFiles.Count>0||!heliosDownloads.TryPrepareUpgrade()){response.TrySetResult(HandoffReply.Busy);return;}
-                    if(!response.TrySetResult(HandoffReply.Accepted)){heliosDownloads.CancelUpgrade();return;}
+                    if(explorerFiles.Count>0){response.TrySetResult(HandoffReply.Busy);return;}
+                    if(!response.TrySetResult(HandoffReply.Accepted))return;
                     upgradeExitRequested=true;
                 }
                 // Do not start any new UI operation while recording is saved.
                 Enabled=false;
                 BeginInvoke(new Action(async()=>{
                     try{await ExitAsync();}catch(Exception error){SetStatus("版本切换未完成："+error.Message);}
-                    finally{if(!exiting&&!IsDisposed){upgradeExitFailed=true;upgradeExitRequested=false;heliosDownloads.CancelUpgrade();Enabled=true;}}
+                    finally{if(!exiting&&!IsDisposed){upgradeExitFailed=true;upgradeExitRequested=false;Enabled=true;}}
                 }));
             }));}catch{return HandoffReply.Busy;}
             if(!response.Task.Wait(1500)&&response.TrySetCanceled())return HandoffReply.Busy;

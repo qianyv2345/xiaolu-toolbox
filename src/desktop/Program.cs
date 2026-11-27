@@ -8,7 +8,7 @@ using System.Runtime.InteropServices;
 
 [assembly:AssemblyTitle("小鹿的妙妙工具箱")]
 [assembly:AssemblyProduct("小鹿的妙妙工具箱")]
-[assembly:AssemblyVersion("6.6.5.0")]
+[assembly:AssemblyVersion("6.6.7.0")]
 namespace Xiaolu.Desktop {
     internal static class Program {
         [DllImport("user32.dll")]static extern bool SetProcessDPIAware();
@@ -51,10 +51,6 @@ namespace Xiaolu.Desktop {
                     return !smoke||File.Exists(Path.Combine(folder,"result.txt"))?0:1;
                 }
 #endif
-                if(args.Length>1&&args[0]=="--helios-workbench"){
-                    string folder=Path.GetFullPath(args[1]);Settings.Folder=Path.Combine(folder,"settings");Settings.FilePath=Path.Combine(Settings.Folder,"设置.json");
-                    using(var form=new MainForm(null,true)){if(args.Length>2&&args[2]=="--pair")form.PrepareHeliosPairTest(folder);form.Shown+=(s,e)=>{form.Navigate("Helios");form.BeginInvoke(new Action(()=>WindowChrome.ShowWindow(form.Handle,5)));};Application.Run(form);}return 0;
-                }
                 if(args.Length>1&&args[0]=="--jianying-workbench"){
                     string config=Path.GetFullPath(args[1]);Settings.Folder=Path.Combine(Path.GetDirectoryName(config),"workbench-settings");Settings.FilePath=Path.Combine(Settings.Folder,"设置.json");
                     using(var form=new MainForm(null,true)){
@@ -100,7 +96,7 @@ namespace Xiaolu.Desktop {
                     string output=Path.GetFullPath(args[1]);Directory.CreateDirectory(output);Settings.Folder=Path.Combine(output,"settings");Settings.FilePath=Path.Combine(Settings.Folder,"设置.json");
                     File.Delete(Path.Combine(output,"result.txt"));File.Delete(Path.Combine(output,"error.txt"));
                     using(var form=new MainForm(null,true)){
-                        form.Shown+=(s,e)=>{try{form.RunUiSmoke(output,args.Length>2&&args[2]=="--skip-screen-capture");File.WriteAllText(Path.Combine(output,"result.txt"),"PASS: standalone pages, five themes, checkbox state, numeric sort, rename/copy live preview, management dialogs, project refresh and settings persistence");}catch(Exception error){File.WriteAllText(Path.Combine(output,"error.txt"),error.ToString());}finally{form.TestClose();}};
+                        form.Shown+=async(s,e)=>{try{await form.RunUiSmoke(output,args.Length>2&&args[2]=="--skip-screen-capture");File.WriteAllText(Path.Combine(output,"result.txt"),"PASS: standalone pages, five themes, checkbox state, numeric sort, rename/copy live preview, management dialogs, project refresh and settings persistence");}catch(Exception error){File.WriteAllText(Path.Combine(output,"error.txt"),error.ToString());}finally{form.TestClose();}};
                         Application.Run(form);
                     }
                     return File.Exists(Path.Combine(output,"result.txt"))?0:1;

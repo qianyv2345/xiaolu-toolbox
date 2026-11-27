@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.IO;
 using System.Linq;
 using System.Drawing;
@@ -41,7 +41,7 @@ namespace Xiaolu.Desktop {
             }
         }
 #endif
-        internal void RunUiSmoke(string folder,bool skipScreenCapture=false){
+        internal async Task RunUiSmoke(string folder,bool skipScreenCapture=false){
             WindowChrome.ShowWindow(Handle,5);Activate();Application.DoEvents();
             CheckThemedInputs(folder);
 #if RECORDING
@@ -65,26 +65,34 @@ namespace Xiaolu.Desktop {
             WindowState=FormWindowState.Minimized;Application.DoEvents();Restore();Check(TopMost&&WindowState==FormWindowState.Normal,"pin survives minimize and restore");
             captionPin.TestClick();Check(!TopMost&&!Settings.Load().AlwaysOnTop&&!captionPin.Pinned&&(WindowChrome.GetWindowLongW(Handle,-20)&8)==0,"unpin clears native topmost style and persists");
             CurrentPalette=Palette.Find(Preferences.Theme);ApplyTheme();
-            Check(navigation.Count==(RecordingBuild?7:6)&&navigation.ContainsKey("Helios")&&navigation.ContainsKey("文件工具")&&navigation.ContainsKey("达芬奇")&&!navigation.ContainsKey("文件夹同步"),"module navigation hierarchy");
+            Check(navigation.Count==(RecordingBuild?6:5)&&!navigation.ContainsKey("Helios")&&navigation.ContainsKey("文件工具")&&navigation.ContainsKey("达芬奇")&&!navigation.ContainsKey("文件夹同步"),"module navigation hierarchy");
             Check(!pages["首页"].Controls.Cast<Control>().SelectMany(Descendants).Any(c=>c is SoftButton),"home quick actions removed");
             Check(statusLabel.Text=="","no startup footer remark");
             string mixed=Path.Combine(folder,"中文 日志目录").Replace('\\','/');string prepared=FolderLauncher.Prepare(mixed);Check(Directory.Exists(prepared)&&!prepared.Contains("/"),"normalized directory path with spaces and Chinese");
             Navigate("首页");CaptureWindow(this,Path.Combine(folder,"01-home.png"));
-            Navigate("Helios");Check(!heliosDownloads.Enabled&&heliosGrid.Rows.Count==0,"Helios starts paused with no real downloads in UI tests");
-            var cleanupButtons=pages["Helios"].Controls.Cast<Control>().SelectMany(Descendants).Where(c=>c is SoftButton&&c.Text.StartsWith("清理")).ToArray();
-            Check(cleanupButtons.Length==2,"Helios offers skip and history cleanup");
-            foreach(var button in cleanupButtons)Check(button.Visible&&button.Right<=button.Parent.ClientSize.Width,"Helios cleanup fits row");
-            foreach(var palette in Palette.All){CurrentPalette=palette;ApplyTheme();CaptureWindow(this,Path.Combine(folder,"helios-"+palette.Name+".png"));Check(heliosGrid.DefaultCellStyle.BackColor==palette.Surface,"Helios grid follows all five themes");}
-            ShowHeliosReferences(dialog=>{
-                foreach(var palette in Palette.All){CurrentPalette=palette;palette.Apply(dialog);dialog.ApplyWindowTheme(palette);CaptureWindow(dialog,Path.Combine(folder,"helios-reference-"+palette.Name+".png"));Check(dialog.BackColor==palette.Background,"reference manager follows all five themes");}
-                dialog.Close();
-            });
-            CurrentPalette=Palette.Find(Preferences.Theme);ApplyTheme();Navigate("首页");
             var sample=new object[]{Data.Map("id","sample10","index",1,"name","10","folder","Master / 精剪","tracks",1,"outputName","10"),Data.Map("id","sample2","index",3,"name","2","folder","Master / 精剪","tracks",1,"outputName","2"),Data.Map("id","sample3","index",2,"name","0000","folder","Master / 模板","tracks",0,"outputName","0000")};
             var state=Data.Map("connected",true,"projectId","test-project","projectName","界面测试项目","timelines",sample,"folders",new[]{Data.Map("id","folder1","path","Master"),Data.Map("id","folder2","path","Master / 精剪")},"presets",new[]{"成片渲染","成片渲染720竖屏","成片渲染无字幕"},"sync",Data.Map("state","stopped","message","未启动","rows",new object[0]));
             ApplySnapshot(state);Check(TimelineGrid.Rows.Count==3,"timeline count");Check(((Timeline)TimelineGrid.Rows[1].Tag).Name=="2","natural numeric sorting");
             Check(FolderFilter.Text=="全部文件夹","folder selector default");
             var monitoring=Data.Map("state","running","checking",false,"message","自动监控中，等待下次检查","rows",new object[0]);
+            var syncReply=new TaskCompletionSource<object>();
+            var starting=RunCommand("sync_start",Data.Map(),false,()=>syncReply.Task);
+            Check(syncMessage.Text=="正在启动自动同步…"&&!syncStart.Enabled&&!syncNow.Enabled&&!syncStop.Enabled&&!syncBrowse.Enabled,
+                "sync feedback and controls update before backend acknowledgement");
+            UpdateSync(Data.Get(state,"sync"));
+            Check(syncMessage.Text=="正在启动自动同步…"&&!progress.Visible,"stale idle poll cannot replace pending state and no fake percentage is shown");
+            var duplicate=await RunCommand("sync_now",Data.Map(),false,()=>{throw new Exception("duplicate reached backend");});
+            Check(duplicate==null&&statusLabel.Text=="","duplicate sync click does not replace pending feedback");
+            syncReply.SetResult(Data.Map("sync",monitoring,"message","同步已启动"));
+            await starting;
+            Check(syncMessage.Text=="自动监控中，等待下次检查"&&syncStop.Enabled&&!syncStart.Enabled,"acknowledgement updates sync state before restoring controls");
+            syncReply=new TaskCompletionSource<object>();
+            var stopping=RunCommand("sync_stop",Data.Map(),false,()=>syncReply.Task);
+            Check(syncMessage.Text=="正在停止同步…"&&!syncStop.Enabled,"stop feedback appears immediately");
+            syncReply.SetException(new InvalidOperationException("测试同步错误"));
+            await stopping;
+            Check(syncStop.Enabled&&syncMessage.Text=="自动监控中，等待下次检查"&&statusLabel.Text=="测试同步错误","failed stop restores current state and allows retry");
+            SetStatus("");
             UpdateSync(monitoring);UpdateStatus(Data.Map("connected",true,"sync",monitoring));
             Check(syncStop.Enabled&&!syncStart.Enabled&&tray.Text.Contains("等待变化"),"idle monitoring remains stoppable and displays waiting");
             Data.Obj(monitoring)["checking"]=true;UpdateStatus(Data.Map("connected",true,"sync",monitoring));Check(tray.Text.Contains("正在检查文件夹"),"active scan displays checking");
@@ -180,7 +188,7 @@ namespace Xiaolu.Desktop {
                     }
                     CaptureWindow(this,Path.Combine(folder,"resolve-min-"+view+".png"));
                 }
-                foreach(var tab in new[]{"Helios","设置","文件工具"}){
+                foreach(var tab in new[]{"设置","文件工具"}){
                     Navigate(tab);content.Finish();Application.DoEvents();
                     foreach(var ctl in Descendants(pages[tab])){
                         if(!ctl.Visible||ctl.Parent==null||ctl.Parent is RoundedInputFrame||ctl.Parent is RoundedTextArea)continue;

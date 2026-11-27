@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.IO;
 using System.Linq;
 using System.Text;
@@ -23,12 +23,12 @@ namespace Xiaolu.Desktop {
         NotifyIcon tray;RoundedTrayMenu trayMenu;System.Windows.Forms.Timer timer;EventWaitHandle wake;
         bool busy,polling,exiting,testMode,dragging,dragValue,suppressFilterBuild;int sortColumn=2;bool descending;
         TextBox syncSource,xingJiangExeBox;ComboBox syncTarget;NumericUpDown syncInterval;SoftButton syncStart,syncStop,syncNow,syncBrowse;
-        DataGridView syncGrid;Label syncMessage;string syncState="stopped",lastSyncRows="";
+        DataGridView syncGrid;Label syncMessage;string syncState="stopped",syncStateMessage="未启动",syncPendingMessage="",lastSyncRows="";
         internal MainForm(EventWaitHandle wakeEvent,bool test=false){
             wake=wakeEvent;testMode=test;Preferences=Settings.Load();CurrentPalette=Palette.Find(Preferences.Theme);Backend=new ResolveBackend(Preferences);
             Text="小鹿的妙妙工具箱 · 独立版 "+typeof(MainForm).Assembly.GetName().Version.ToString(3);Icon=Icon.ExtractAssociatedIcon(Application.ExecutablePath);Font=new Font("Microsoft YaHei UI",10);TopMost=Preferences.AlwaysOnTop;
             Size=new Size(1360,880);MinimumSize=new Size(1100,720);StartPosition=FormStartPosition.CenterScreen;AutoScaleMode=AutoScaleMode.Dpi;
-            BuildShell();BuildHome();BuildResolveModule();BuildTimelines();BuildSync();BuildXingJiangSync();BuildJianying();BuildRecording();BuildSettings();BuildFileTools();BuildHelios();InitializeImportHotkey();InitializeFreezeHotkey();SelectResolveView("时间线");Navigate("首页");ApplyTheme();
+            BuildShell();BuildHome();BuildResolveModule();BuildTimelines();BuildSync();BuildXingJiangSync();BuildJianying();BuildRecording();BuildSettings();BuildFileTools();InitializeImportHotkey();InitializeFreezeHotkey();SelectResolveView("时间线");Navigate("首页");ApplyTheme();
             captionPin=new CaptionPin(this,TogglePin);UpdatePin();
             content.PreparePages();
             Backend.Progress+=data=>Dispatch(()=>{
@@ -48,7 +48,7 @@ namespace Xiaolu.Desktop {
             timer=new System.Windows.Forms.Timer{Interval=1000};timer.Tick+=async(s,e)=>{if(wake!=null&&wake.WaitOne(0))Restore();if(!testMode){await ProcessExplorerImport();await PollAsync();}};timer.Start();
             Shown+=async(s,e)=>{if(!testMode)await RefreshCatalog(false);};
             FormClosing+=(s,e)=>{if(!exiting&&e.CloseReason!=CloseReason.WindowsShutDown){e.Cancel=true;Hide();}};
-            FormClosed+=(s,e)=>{if(notification!=null)notification.Close();if(XingJiangBridge!=null)XingJiangBridge.Dispose();heliosDownloads.Dispose();captionPin.Dispose();statusTip.Dispose();StopJianyingBatch();if(jianyingWorkspace!=null)jianyingWorkspace.Dispose();DisposeRecording();timer.Stop();timer.Dispose();tray.Visible=false;tray.Dispose();trayMenu.Dispose();Backend.Dispose();};
+            FormClosed+=(s,e)=>{if(notification!=null)notification.Close();if(XingJiangBridge!=null)XingJiangBridge.Dispose();captionPin.Dispose();statusTip.Dispose();StopJianyingBatch();if(jianyingWorkspace!=null)jianyingWorkspace.Dispose();DisposeRecording();timer.Stop();timer.Dispose();tray.Visible=false;tray.Dispose();trayMenu.Dispose();Backend.Dispose();};
         }
         internal event Action<object> OperationProgress;
         void Dispatch(Action action){if(!IsDisposed&&IsHandleCreated)try{BeginInvoke(action);}catch{}}
@@ -62,8 +62,8 @@ namespace Xiaolu.Desktop {
             var verTag=new Label{Name="BrandVersionTag",Text="v"+typeof(MainForm).Assembly.GetName().Version.ToString(3)+" · 桌面端",AutoSize=true,Font=new Font(Font.FontFamily,8.5f),Margin=new Padding(0,2,0,0)};
             brandText.Controls.Add(verTag);brand.Controls.Add(brandText);sideTable.Controls.Add(brand,0,0);
             var rail=navigationRail=new NavigationRail{Dock=DockStyle.Fill,Padding=new Padding(12,10,6,12),FlowDirection=FlowDirection.TopDown,WrapContents=false};
-            var navIcons=new Dictionary<string,string>{{"首页",Icons.Home},{"达芬奇",Icons.Video},{"Helios",Icons.Video},{"录屏",Icons.Record},{"剪映",Icons.Cut},{"文件工具",Icons.Folder},{"设置",Icons.Settings}};
-            foreach(string title in (RecordingBuild?new[]{"首页","达芬奇","Helios","录屏","剪映","文件工具","设置"}:new[]{"首页","达芬奇","Helios","剪映","文件工具","设置"})){
+            var navIcons=new Dictionary<string,string>{{"首页",Icons.Home},{"达芬奇",Icons.Video},{"录屏",Icons.Record},{"剪映",Icons.Cut},{"文件工具",Icons.Folder},{"设置",Icons.Settings}};
+            foreach(string title in (RecordingBuild?new[]{"首页","达芬奇","录屏","剪映","文件工具","设置"}:new[]{"首页","达芬奇","剪映","文件工具","设置"})){
                 string name=title;var button=UI.Button(name,(s,e)=>Navigate(name),166);button.Navigation=true;button.ExternalIndicator=true;button.SelectionProgress=0;button.Height=46;button.Margin=new Padding(0,0,0,8);
                 if(navIcons.ContainsKey(name))button.Icon=navIcons[name];
                 rail.Controls.Add(button);navigation[name]=button;
@@ -232,19 +232,31 @@ namespace Xiaolu.Desktop {
             layout.Controls.Add(syncCard,0,1);
             syncGrid=UI.Grid();UI.Column(syncGrid,"kind","类型",55);UI.Column(syncGrid,"path","相对路径",200);UI.Column(syncGrid,"target","媒体池位置",220);UI.Column(syncGrid,"state","状态",130);layout.Controls.Add(syncGrid,0,2);
             syncMessage=new Label{Text="未启动",Dock=DockStyle.Fill,Padding=new Padding(0,12,0,0),AutoEllipsis=true,UseMnemonic=false};layout.Controls.Add(syncMessage,0,3);
+            UpdateSyncControls();
         }
         async Task StartSync(bool once){try{
+            if(syncPendingMessage!="")return;
+            if(busy){SetStatus("请等待当前达芬奇操作完成，再启动文件夹同步。");return;}
             var folder=syncTarget.SelectedItem as MediaFolder;if(folder==null)throw new InvalidOperationException("请连接达芬奇并选择媒体池父文件夹。");
             var sources=SyncSources.Validated(syncSources,true,syncSourceTargets,folder.Id);
-            SaveProjectSync();var result=await RunCommand(once?"sync_now":"sync_start",Data.Map("source",syncSources.Count==0?"":syncSources[0],"sources",sources,"mappings",SyncSources.Mappings(sources,syncSourceTargets),"targetId",folder.Id,"interval",(int)syncInterval.Value),false);if(result!=null)UpdateSync(Data.Get(result,"sync"));
+            SaveProjectSync();await RunCommand(once?"sync_now":"sync_start",Data.Map("source",syncSources.Count==0?"":syncSources[0],"sources",sources,"mappings",SyncSources.Mappings(sources,syncSourceTargets),"targetId",folder.Id,"interval",(int)syncInterval.Value),false);
         }catch(Exception error){SetStatus(error.Message);}}
-        async Task StopSync(){var result=await RunCommand("sync_stop",Data.Map(),false);if(result!=null)UpdateSync(Data.Get(result,"sync"));}
+        Task StopSync(){return RunCommand("sync_stop",Data.Map(),false);}
         void SaveProjectSync(){var existing=Data.Obj(Preferences.Project(CurrentId));existing["syncSource"]=syncSources.Count==0?"":syncSources[0];existing["syncSources"]=syncSources.ToArray();existing["syncMappings"]=SyncSources.Mappings(syncSources,syncSourceTargets);existing["syncTarget"]=(syncTarget.SelectedItem as MediaFolder)==null?"":((MediaFolder)syncTarget.SelectedItem).Id;existing["syncInterval"]=(int)syncInterval.Value;Preferences.Projects[CurrentId]=existing;Preferences.Save();}
+        void UpdateSyncControls(){
+            string message=syncPendingMessage!=""?syncPendingMessage:syncStateMessage;
+            if(syncMessage.Text!=message)syncMessage.Text=message;
+            bool running=syncState=="running",pending=syncPendingMessage!="";
+            syncStart.Enabled=!running&&!busy&&!pending;
+            syncStop.Enabled=running&&!busy&&!pending;
+            syncNow.Enabled=!busy&&!pending;
+            syncSource.Enabled=syncTarget.Enabled=syncBrowse.Enabled=syncInterval.Enabled=!running&&!pending;
+        }
         void UpdateSync(object state){
             if(timer!=null)timer.Interval=Data.Bool(state,"checking")?250:1000;
-            syncState=Data.Text(state,"state");string message=Data.Text(state,"message");syncMessage.Text=String.IsNullOrEmpty(message)?"未启动":message;
-            bool running=syncState=="running";syncStart.Enabled=!running&&!busy;syncStop.Enabled=running&&!busy;syncSource.Enabled=!running;syncTarget.Enabled=!running;syncBrowse.Enabled=!running;syncInterval.Enabled=!running;syncNow.Enabled=!busy;
-            if(running){syncSourceTargets=SyncSources.ReadTargets(state,"mappings");SetSyncSources(SyncSources.Read(state,"sources","source"));syncInterval.Value=Math.Max(2,Math.Min(300,Data.Number(state,"interval",5)));string id=Data.Text(state,"targetId");for(int i=0;i<syncTarget.Items.Count;i++)if(((MediaFolder)syncTarget.Items[i]).Id==id)syncTarget.SelectedIndex=i;}
+            syncState=Data.Text(state,"state");string message=Data.Text(state,"message");syncStateMessage=String.IsNullOrEmpty(message)?"未启动":message;
+            UpdateSyncControls();
+            if(syncState=="running"){syncSourceTargets=SyncSources.ReadTargets(state,"mappings");SetSyncSources(SyncSources.Read(state,"sources","source"));syncInterval.Value=Math.Max(2,Math.Min(300,Data.Number(state,"interval",5)));string id=Data.Text(state,"targetId");for(int i=0;i<syncTarget.Items.Count;i++)if(((MediaFolder)syncTarget.Items[i]).Id==id)syncTarget.SelectedIndex=i;}
             object[] rows=Data.Items(Data.Get(state,"rows"));string encoded=Data.Serialize(rows);if(encoded!=lastSyncRows){
                 bool append=rows.Length>=syncGrid.Rows.Count;
                 for(int index=0;append&&index<syncGrid.Rows.Count;index++)append=Convert.ToString(syncGrid.Rows[index].Tag)==Data.Serialize(rows[index]);
@@ -284,12 +296,26 @@ namespace Xiaolu.Desktop {
         }
         internal void SetStatus(string message){statusLabel.Text=(message??"").Replace("\r\n","\n").Replace("\r","\n");statusTip.SetToolTip(statusLabel,statusLabel.Text);}
         internal void Pick(TextBox target,string title){try{string path=PathPicker.ChooseFolder(this,title,target.Text,Preferences.LastDirectory);if(path!=null){target.Text=path;Preferences.LastDirectory=path;Preferences.Save();}}catch(Exception error){SetStatus("无法打开文件夹选择器："+error.Message);}}
-        internal async Task<object> RunCommand(string action,object args,bool refresh=true){
-            if(upgradeExitRequested||exiting)return null;if(busy){SetStatus("任务正在处理中，请等待完成。");return null;}if(CurrentId==""){SetStatus("请先连接达芬奇并打开项目。");return null;}
-            busy=true;progress.Visible=true;progress.Value=0;string id=CurrentId;
-            try{var result=await Backend.Call(action,id,args);ApplyResults(Data.Get(result,"results"));if(refresh)await RefreshCatalog(false);SetStatus(Data.Text(result,"message"));return result;}
+        internal async Task<object> RunCommand(string action,object args,bool refresh=true,Func<Task<object>> submit=null){
+            string syncPending=action=="sync_start"?"正在启动自动同步…":action=="sync_now"?"正在请求检查文件夹…":action=="sync_stop"?"正在停止同步…":"";
+            bool isSync=syncPending!="";
+            if(upgradeExitRequested||exiting||(isSync&&syncPendingMessage!=""))return null;
+            if(busy){SetStatus("任务正在处理中，请等待完成。");return null;}if(CurrentId==""){SetStatus("请先连接达芬奇并打开项目。");return null;}
+            busy=true;syncPendingMessage=syncPending;UpdateSyncControls();
+            progress.Visible=!isSync;progress.Value=0;string id=CurrentId;
+            if(isSync)SetStatus("");
+            try{
+                var result=await (submit==null?Backend.Call(action,id,args):submit());
+                if(isSync){
+                    if(CurrentId==id)UpdateSync(Data.Get(result,"sync"));
+                }else{
+                    ApplyResults(Data.Get(result,"results"));
+                    if(refresh)await RefreshCatalog(false);
+                }
+                SetStatus(Data.Text(result,"message"));return result;
+            }
             catch(Exception error){SetStatus(error.Message);if(OperationError!=null)OperationError(error.Message);return null;}
-            finally{busy=false;progress.Visible=false;syncStart.Enabled=syncState!="running";syncStop.Enabled=syncState=="running";syncNow.Enabled=true;}
+            finally{busy=false;syncPendingMessage="";progress.Visible=false;UpdateSyncControls();}
         }
         internal event Action<string> OperationError;
         void ApplyResults(object values){foreach(var result in Data.Items(values)){var t=Timelines.FirstOrDefault(item=>item.Id==Data.Text(result,"id"));if(t!=null)t.Result=Data.Text(result,"message");}BuildTimelineRows();}
