@@ -73,7 +73,7 @@ results,warnings,stopped=M.queue_configs(f.project,f.entries,{{preset='A'}},func
 check(stopped and #results==1,'stop after final addition still suppresses automatic rendering')
 local root=M.job(assert(os.getenv('TEMP')),'XiaoluRenderSpec_')
 local exported={}
-local xml='<SyRecordInfo><RecordFormatType>mp4</RecordFormatType><FormatOption>-1</FormatOption>'
+local xml='<SyRecordInfo><FieldsBlob>0000000100000000</FieldsBlob><RecordFormatType>mp4</RecordFormatType><FormatOption>-1</FormatOption>'
     ..'<RenderAtSourceResolution>false</RenderAtSourceResolution><FormatWidth>854</FormatWidth><FormatHeight>480</FormatHeight></SyRecordInfo>'
 local resolve={ExportRenderPreset=function(_,name,dir)
     exported[#exported+1]=dir
@@ -96,16 +96,29 @@ check(not ok,'queue size is verified again before auto-start')
 f=fixture(2);f.resetSize=true
 results=M.queue_configs(f.project,f.entries,{{preset='A'}},nil,f.check,nil,resolve,root)
 check(results[1].status=='unverified' and results[1].jobId=='job1' and results[1].message:find('1920×1080',1,true),'mismatch preserves job ID and reports actual dimensions')
+local timelineFlag='00000001000000010000002a00550073006500540069006d0065006c0069006e0065005200650073006f006c007500740069006f006e000000010001'
 for _,variant in ipairs({
     xml:gsub('<FormatOption>%-1</FormatOption>','<FormatOption>0</FormatOption>'),
     xml:gsub('<RenderAtSourceResolution>false','<RenderAtSourceResolution>true'),
-    (xml:gsub('<RecordFormatType>mp4','<RecordFormatType>wav'))
+    xml:gsub('<RecordFormatType>mp4','<RecordFormatType>wav'),
+    xml:gsub('0000000100000000',timelineFlag),
+    xml:gsub('0000000100000000',timelineFlag:sub(1,-7)..'020001'),
+    xml:gsub('<FieldsBlob>.-</FieldsBlob>',''),
+    (xml:gsub('<FormatWidth>','<UseTimelineResolution>true</UseTimelineResolution><FormatWidth>'))
 }) do
     local originalXml=xml;xml=variant
-    f=fixture(1);results=M.queue_configs(f.project,f.entries,{{preset='A'}},nil,f.check,nil,resolve,root)
-    check(f.settings.FormatWidth==nil and results[1].status=='ok','native sizing preserved for dynamic and audio presets')
+    f=fixture(2);results=M.queue_configs(f.project,f.entries,{{preset='A'}},nil,f.check,nil,resolve,root)
+    check(f.settings.FormatWidth==nil and f.settings.FormatHeight==nil and results[1].status=='ok'
+        and results[2].status=='ok','native sizing preserved for dynamic, unknown and audio presets')
+    check(f.settings.ExportSubtitle==nil and f.settings.ExportAudio==nil and f.settings.AudioCodec==nil,
+        'render settings preserve native audio and subtitle configuration')
     xml=originalXml
 end
+local originalXml=xml
+xml=xml:gsub('0000000100000000',timelineFlag:sub(1,-3)..'00')
+f=fixture(2);results=M.queue_configs(f.project,f.entries,{{preset='A'}},nil,f.check,nil,resolve,root)
+check(f.jobs[1].FormatWidth==854 and f.jobs[2].FormatHeight==480,'explicit false timeline flag still permits a fixed custom size')
+xml=originalXml
 f=fixture(2);xml=xml:gsub('854','invalid')
 ok=pcall(M.queue_configs,f.project,f.entries,{{preset='A'}},nil,f.check,nil,resolve,root)
 check(not ok and f.adds==0 and #f.switches==0 and not M.exists(exported[#exported]),'invalid custom settings abort before queue changes and clean up')

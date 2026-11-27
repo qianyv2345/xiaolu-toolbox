@@ -466,6 +466,21 @@ function M.render_presets(project)
     table.sort(names); return names
 end
 local audio_render_formats={aac=true,aif=true,aiff=true,flac=true,m4a=true,mp3=true,ogg=true,wav=true,wave=true}
+local function preset_uses_timeline_resolution(xml)
+    local explicit=xml:match('<UseTimelineResolution>%s*(%w+)%s*</UseTimelineResolution>')
+    if explicit then return explicit~='false' and explicit~='0' end
+    local blob=xml:match('<FieldsBlob>(.-)</FieldsBlob>')
+    if not blob then return true end
+    blob=blob:gsub('%s',''):lower()
+    -- Resolve stores extended settings as a versioned Qt data stream in this field.
+    -- Keep native sizing if the stream or the flag's type is unrecognized.
+    if #blob<16 or #blob%2~=0 or blob:find('[^%x]') or blob:sub(1,8)~='00000001' then return true end
+    local key=('UseTimelineResolution'):gsub('.',function(c) return ('00%02x'):format(c:byte()) end)
+    local start,finish=blob:find(key,17,true)
+    if not start then return false end
+    if blob:sub(start-8,start-1)~='0000002a' or blob:sub(finish+1,finish+10)~='0000000100' then return true end
+    return blob:sub(finish+11,finish+12)~='00'
+end
 local function custom_render_size(resolve,preset,tempRoot)
     if not resolve or not resolve.ExportRenderPreset then return end
     assert(M.basename(preset)==preset,'渲染预设名称无法用于临时校验：'..preset)
@@ -477,9 +492,9 @@ local function custom_render_size(resolve,preset,tempRoot)
         local xml=M.read_text(path)
         local function field(name) return xml:match('<'..name..'>%s*(.-)%s*</'..name..'>') end
         local format=field('RecordFormatType')
-        -- FormatOption -1 is Custom. Leave timeline/source-dependent modes to Resolve.
+        -- Timeline resolution can also store a width/height and FormatOption=-1.
         if not format or audio_render_formats[format:lower()] or field('FormatOption')~='-1'
-            or field('RenderAtSourceResolution')~='false' then return end
+            or field('RenderAtSourceResolution')~='false' or preset_uses_timeline_resolution(xml) then return end
         local width,height=tonumber(field('FormatWidth')),tonumber(field('FormatHeight'))
         assert(width and width>0 and width%1==0 and height and height>0 and height%1==0,
             '预设的自定义分辨率无效')
