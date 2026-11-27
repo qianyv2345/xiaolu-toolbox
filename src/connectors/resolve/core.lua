@@ -465,6 +465,40 @@ function M.render_presets(project)
     end
     table.sort(names); return names
 end
+local audio_render_formats={aac=true,aif=true,aiff=true,flac=true,m4a=true,mp3=true,ogg=true,wav=true,wave=true}
+local function custom_render_size(resolve,preset,tempRoot)
+    if not resolve or not resolve.ExportRenderPreset then return end
+    assert(M.basename(preset)==preset,'渲染预设名称无法用于临时校验：'..preset)
+    local dir=M.job(tempRoot or assert(os.getenv('TEMP')),'XiaoluRenderPreset_')
+    local path=join(dir,preset..'.xml')
+    local ok,size=pcall(function()
+        -- Resolve exports user presets. Built-in presets return false and use native loading.
+        if resolve:ExportRenderPreset(preset,dir)~=true then return end
+        local xml=M.read_text(path)
+        local function field(name) return xml:match('<'..name..'>%s*(.-)%s*</'..name..'>') end
+        local format=field('RecordFormatType')
+        -- FormatOption -1 is Custom. Leave timeline/source-dependent modes to Resolve.
+        if not format or audio_render_formats[format:lower()] or field('FormatOption')~='-1'
+            or field('RenderAtSourceResolution')~='false' then return end
+        local width,height=tonumber(field('FormatWidth')),tonumber(field('FormatHeight'))
+        assert(width and width>0 and width%1==0 and height and height>0 and height%1==0,
+            '预设的自定义分辨率无效')
+        return {width=width,height=height}
+    end)
+    local cleaned,cleanupError=pcall(function()
+        if M.exists(path) then M.delete_temp_file(path) end
+        assert(M.delete_temp_dir(dir),'无法清理临时预设目录')
+    end)
+    assert(ok and cleaned,'无法核对渲染预设“'..preset..'”：'..tostring(ok and cleanupError or size))
+    return size
+end
+local function check_render_size(job,size)
+    if not size or job.IsExportVideo==false then return end
+    local width,height=tonumber(job.FormatWidth),tonumber(job.FormatHeight)
+    assert(width==size.width and height==size.height,
+        '队列分辨率与预设不符（预设 '..size.width..'×'..size.height..'，队列 '
+        ..tostring(width or '?')..'×'..tostring(height or '?')..'）')
+end
 local function restore_render_timeline(project,original,check)
     if not original then return end
     local ok,err=pcall(function()
@@ -509,6 +543,10 @@ function M.queue_render(project,entries,preset,target,onResult,context)
                 assert(project:LoadRenderPreset(preset)==true,'无法加载渲染预设')
                 local settings={CustomName=entry.name,SelectAllFrames=true}
                 if target and target~='' then settings.TargetDir=target end
+                if context.size then
+                    settings.FormatWidth=context.size.width;settings.FormatHeight=context.size.height
+                    result.expectedSize=context.size
+                end
                 assert(project:SetRenderSettings(settings)==true,'无法设置渲染文件名/范围')
                 local id=project:AddRenderJob()
                 assert(type(id)=='string' and id~='','添加渲染任务失败，请检查预设和输出目录')
@@ -516,7 +554,10 @@ function M.queue_render(project,entries,preset,target,onResult,context)
                 local verified,list=pcall(function() return project:GetRenderJobList() end)
                 assert(verified and type(list)=='table','任务已添加，但无法读取队列确认；任务 ID：'..id)
                 for _,job in pairs(list) do
-                    if type(job)=='table' and (job.JobId==id or job.JobID==id or job.jobId==id) then return id end
+                    if type(job)=='table' and (job.JobId==id or job.JobID==id or job.jobId==id) then
+                        check_render_size(job,context.size)
+                        return id
+                    end
                 end
                 error('任务已添加，但队列中未能确认；任务 ID：'..id)
             end)
@@ -555,10 +596,11 @@ function M.start_render_batch(project,results,expected,guard)
     assert(not project:IsRenderingInProgress(),'已有渲染正在进行，本批任务已添加但未启动')
     local ids,seen={},{}
     local jobs=project:GetRenderJobList();assert(type(jobs)=='table','无法读取渲染队列，本批任务未启动')
-    local available={};for _,job in pairs(jobs) do if type(job)=='table' then available[job.JobId or job.JobID or job.jobId or '']=true end end
+    local available={};for _,job in pairs(jobs) do if type(job)=='table' then available[job.JobId or job.JobID or job.jobId or '']=job end end
     for _,result in ipairs(results) do
         local id=result.jobId
         assert(result.status=='ok' and type(id)=='string' and id~='' and not seen[id] and available[id],'新增任务未全部确认，本批任务未启动')
+        check_render_size(available[id],result.expectedSize)
         seen[id]=true;ids[#ids+1]=id
     end
     -- Always supply explicit IDs; calling without IDs would render old queued jobs too.
@@ -566,17 +608,23 @@ function M.start_render_batch(project,results,expected,guard)
     assert(project:StartRendering(ids)==true,'达芬奇未接受开始渲染；任务已保留在队列中，请在达芬奇中检查后启动')
     return true
 end
-function M.queue_configs(project,entries,configs,onResult,check,cancelled)
+function M.queue_configs(project,entries,configs,onResult,check,cancelled,resolve,tempRoot)
     if check then check() end
     M.render_validate(project,entries,configs)
     local original=project:GetCurrentTimeline()
     local results,warnings,stopped={},{},false
     local ok,err=pcall(function()
+        local sizes={}
+        for _,config in ipairs(configs) do
+            if cancelled and cancelled() then stopped=true;return end
+            if check then check() end
+            if sizes[config.preset]==nil then sizes[config.preset]=custom_render_size(resolve,config.preset,tempRoot) or false end
+        end
         for _,config in ipairs(configs) do
             local batch=M.queue_render(project,entries,config.preset,config.target or '',function(entry,result)
                 result.target=config.target or ''
                 if onResult then onResult(entry,result) end
-            end,{validated=true,deferRestore=true,check=check,cancelled=cancelled})
+            end,{validated=true,deferRestore=true,check=check,cancelled=cancelled,size=sizes[config.preset]})
             for _,result in ipairs(batch) do results[#results+1]=result end
             if batch.stopped then stopped=true;break end
         end

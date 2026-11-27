@@ -623,7 +623,7 @@ local function execute(req)
         local total=#entries*#a.configs;local n=0
         local results,warnings,stopped=M.queue_configs(p,entries,a.configs,function(entry,result)
             result.id=entry.timelineId;n=n+1;progress(req,n,total,result.message,entry)
-        end,function() guard(req.projectId) end,function() return type(a.cancelFile)=='string' and a.cancelFile~='' and M.exists(a.cancelFile) end)
+        end,function() guard(req.projectId) end,function() return type(a.cancelFile)=='string' and a.cancelFile~='' and M.exists(a.cancelFile) end,resolve,a.tempDir)
         local failed=0;for _,result in ipairs(results) do if result.status~='ok' then failed=failed+1 end end
         local added=0;for _,result in ipairs(results) do if result.jobId then added=added+1 end end
         local started,startError=false,nil

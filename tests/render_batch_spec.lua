@@ -21,7 +21,8 @@ local function fixture(count)
         SetRenderSettings=function(_,settings) f.settings=settings;return true end,
         AddRenderJob=function()
             f.adds=f.adds+1;if f.failAdd==f.adds then return nil end
-            local id='job'..f.adds;f.jobs[#f.jobs+1]={JobId=id,timeline=f.current,preset=f.preset,name=f.settings.CustomName}
+            local id='job'..f.adds;f.jobs[#f.jobs+1]={JobId=id,timeline=f.current,preset=f.preset,name=f.settings.CustomName,
+                FormatWidth=not f.resetSize and f.settings.FormatWidth or 1920,FormatHeight=not f.resetSize and f.settings.FormatHeight or 1080}
             if f.switchProject then f.active=false end
             return id
         end,
@@ -70,4 +71,43 @@ check(stopped and #results==0 and f.adds==0 and f.current==f.original,'pre-cance
 f=fixture(1);stop=false
 results,warnings,stopped=M.queue_configs(f.project,f.entries,{{preset='A'}},function() stop=true end,f.check,function() return stop end)
 check(stopped and #results==1,'stop after final addition still suppresses automatic rendering')
+local root=M.job(assert(os.getenv('TEMP')),'XiaoluRenderSpec_')
+local exported={}
+local xml='<SyRecordInfo><RecordFormatType>mp4</RecordFormatType><FormatOption>-1</FormatOption>'
+    ..'<RenderAtSourceResolution>false</RenderAtSourceResolution><FormatWidth>854</FormatWidth><FormatHeight>480</FormatHeight></SyRecordInfo>'
+local resolve={ExportRenderPreset=function(_,name,dir)
+    exported[#exported+1]=dir
+    if name=='B' then return false end
+    M.write_new(dir..'\\'..name..'.xml',xml)
+    return true
+end}
+f=fixture(2);local first=M.job(root,'out_');local second=M.job(root,'out_')
+results=M.queue_configs(f.project,f.entries,{{preset='A',target=first},{preset='A',target=second},{preset='B'}},nil,f.check,nil,resolve,root)
+check(#exported==2,'export once per distinct preset, even with multiple destinations')
+for _,dir in ipairs(exported) do check(not M.exists(dir),'temporary XML and directory cleaned') end
+for i=1,4 do
+    check(results[i].status=='ok' and f.jobs[i].FormatWidth==854 and f.jobs[i].FormatHeight==480,'custom dimensions survive timeline switches')
+end
+check(f.jobs[5].FormatWidth==1920 and not results[5].expectedSize,'built-in preset keeps Resolve sizing')
+f.project.StartRendering=function() error('must not start a mismatched batch') end
+f.jobs[1].FormatWidth=1920
+ok=pcall(M.start_render_batch,f.project,results,6)
+check(not ok,'queue size is verified again before auto-start')
+f=fixture(2);f.resetSize=true
+results=M.queue_configs(f.project,f.entries,{{preset='A'}},nil,f.check,nil,resolve,root)
+check(results[1].status=='unverified' and results[1].jobId=='job1' and results[1].message:find('1920×1080',1,true),'mismatch preserves job ID and reports actual dimensions')
+for _,variant in ipairs({
+    xml:gsub('<FormatOption>%-1</FormatOption>','<FormatOption>0</FormatOption>'),
+    xml:gsub('<RenderAtSourceResolution>false','<RenderAtSourceResolution>true'),
+    (xml:gsub('<RecordFormatType>mp4','<RecordFormatType>wav'))
+}) do
+    local originalXml=xml;xml=variant
+    f=fixture(1);results=M.queue_configs(f.project,f.entries,{{preset='A'}},nil,f.check,nil,resolve,root)
+    check(f.settings.FormatWidth==nil and results[1].status=='ok','native sizing preserved for dynamic and audio presets')
+    xml=originalXml
+end
+f=fixture(2);xml=xml:gsub('854','invalid')
+ok=pcall(M.queue_configs,f.project,f.entries,{{preset='A'}},nil,f.check,nil,resolve,root)
+check(not ok and f.adds==0 and #f.switches==0 and not M.exists(exported[#exported]),'invalid custom settings abort before queue changes and clean up')
+assert(M.delete_temp_dir(first) and M.delete_temp_dir(second) and M.delete_temp_dir(root))
 print('PASS '..checks..' render batch checks')
