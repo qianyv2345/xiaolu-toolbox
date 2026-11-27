@@ -7,10 +7,23 @@ using System.Collections.Generic;
 using System.Runtime.InteropServices;
 
 namespace Xiaolu.Desktop {
+    internal sealed class ChromePanel:Panel {
+        internal bool RightDivider;
+        internal ChromePanel(){DoubleBuffered=true;ResizeRedraw=true;}
+        protected override void OnPaint(PaintEventArgs e){
+            base.OnPaint(e);
+            if(!RightDivider||Width<4||Height<4)return;
+            var p=Tag as Palette??Palette.Find("浅樱粉");
+            using(var pen=new Pen(Color.FromArgb(145,p.Line),1f))e.Graphics.DrawLine(pen,Width-1,0,Width-1,Height);
+        }
+    }
     internal sealed class Palette {
         internal string Name;internal Color Background,Surface,Text,Muted,Line,Accent,Selection;
         internal Palette(string name,string background,string surface,string text,string muted,string line,string accent,string selection){Name=name;Background=C(background);Surface=C(surface);Text=C(text);Muted=C(muted);Line=C(line);Accent=C(accent);Selection=C(selection);}
         static Color C(string hex){return ColorTranslator.FromHtml(hex);}
+        internal Color ChromeSurface{get{return ModernUI.ColorLerp(Background,Surface,0.52f);}}
+        internal Color SubtleRow{get{return ModernUI.ColorLerp(Surface,Background,0.36f);}}
+        internal Color HeaderRow{get{return ModernUI.ColorLerp(Surface,Background,0.58f);}}
         internal static readonly Palette[] All={
             new Palette("曜石黑","#17191E","#22252C","#EEEEF3","#A3A9B6","#383D48","#879DF5","#394362"),
             new Palette("纯净白","#F4F5F8","#FFFFFF","#252A35","#778091","#DDE1E9","#5E76D6","#E5EBFF"),
@@ -18,8 +31,11 @@ namespace Xiaolu.Desktop {
             new Palette("浅樱粉","#F6EDF2","#FFFFFF","#3E222D","#916575","#E5D3DB","#FC6C85","#FFE6EE"),
             new Palette("浅薄荷","#EFF8F3","#FCFFFD","#2B493B","#7B9587","#CFE4D6","#3DA574","#DCEFE3")};
         internal static Palette Find(string name){foreach(var p in All)if(p.Name==name)return p;return All[3];}
-        internal void Apply(Control root){
-            root.BackColor=root is TextBoxBase||root is ComboBox||root is DataGridView?Surface:Background;root.ForeColor=Text;
+        internal void Apply(Control root){Apply(root,Background);}
+        void Apply(Control root,Color surface){
+            Color nextSurface=root is RoundCardPanel?Surface:root is ChromePanel?ChromeSurface:surface;
+            root.BackColor=root is TextBoxBase||root is ComboBox||root is DataGridView?Surface:nextSurface;root.ForeColor=Text;
+            var chrome=root as ChromePanel;if(chrome!=null){chrome.Tag=this;chrome.Invalidate();}
             var check=root as SoftCheckBox;if(check!=null){check.Palette=this;check.Invalidate();}
             var progress=root as SoftProgressBar;if(progress!=null){progress.Palette=this;progress.Invalidate();}
             var button=root as SoftButton;if(button!=null){button.Palette=this;button.Invalidate();}
@@ -29,88 +45,150 @@ namespace Xiaolu.Desktop {
             var frame=root as RoundedInputFrame;if(frame!=null){frame.Palette=this;frame.Invalidate();}
             var textArea=root as RoundedTextArea;if(textArea!=null)textArea.ApplyPalette(this);
             var combo=root as ComboBox;if(combo!=null){combo.Tag=this;var rounded=combo as SoftComboBox;if(rounded!=null)rounded.Palette=this;combo.Invalidate();}
-            var grid=root as DataGridView;if(grid!=null){grid.Tag=this;grid.CellBorderStyle=DataGridViewCellBorderStyle.None;grid.AdvancedCellBorderStyle.All=DataGridViewAdvancedCellBorderStyle.None;grid.AdvancedColumnHeadersBorderStyle.All=DataGridViewAdvancedCellBorderStyle.None;grid.BackgroundColor=Surface;grid.GridColor=Surface;grid.DefaultCellStyle.BackColor=Surface;grid.DefaultCellStyle.ForeColor=Text;grid.DefaultCellStyle.SelectionBackColor=Selection;grid.DefaultCellStyle.SelectionForeColor=Text;grid.AlternatingRowsDefaultCellStyle.BackColor=Background;grid.ColumnHeadersDefaultCellStyle.BackColor=Background;grid.ColumnHeadersDefaultCellStyle.ForeColor=Muted;grid.EnableHeadersVisualStyles=false;}
-            foreach(Control child in root.Controls)Apply(child);
+            var grid=root as DataGridView;if(grid!=null){grid.Tag=this;grid.CellBorderStyle=DataGridViewCellBorderStyle.None;grid.AdvancedCellBorderStyle.All=DataGridViewAdvancedCellBorderStyle.None;grid.AdvancedColumnHeadersBorderStyle.All=DataGridViewAdvancedCellBorderStyle.None;grid.BackgroundColor=Surface;grid.GridColor=Surface;grid.DefaultCellStyle.BackColor=Surface;grid.DefaultCellStyle.ForeColor=Text;grid.DefaultCellStyle.SelectionBackColor=Selection;grid.DefaultCellStyle.SelectionForeColor=Text;grid.AlternatingRowsDefaultCellStyle.BackColor=SubtleRow;grid.ColumnHeadersDefaultCellStyle.BackColor=HeaderRow;grid.ColumnHeadersDefaultCellStyle.ForeColor=Muted;grid.EnableHeadersVisualStyles=false;}
+            foreach(Control child in root.Controls)Apply(child,nextSurface);
         }
     }
     internal sealed class SoftButton:Button {
-        internal Palette Palette;internal bool Primary,Navigation,Active,Ghost,Danger,ExternalIndicator;internal string Icon;
+        internal Palette Palette;internal bool Primary,Navigation,Ghost,Danger,ExternalIndicator;internal string Icon;
         internal float SelectionProgress=-1;readonly OwnedIconFont iconFont=new OwnedIconFont();
-        bool pressed;float hoverRatio=0f,targetHover=0f,hoverFrom=0f;Timer hoverTimer;System.Diagnostics.Stopwatch hoverWatch;
+        bool active,pressed,hoverActive,pressActive,selActive;
+        float hoverRatio=0f,targetHover=0f,hoverFrom=0f,pressRatio=0f,pressFrom=0f,targetPress=0f,selRatio=0f,selFrom=0f,targetSel=0f;
+        Timer animTimer;System.Diagnostics.Stopwatch hoverWatch,pressWatch,selWatch;
+        internal bool Active {
+            get{return active;}
+            set{
+                if(active==value)return;
+                active=value;
+                if(Navigation&&!ExternalIndicator)StartSelection(value?1f:0f);
+                else Invalidate();
+            }
+        }
         public SoftButton(){FlatStyle=FlatStyle.Flat;FlatAppearance.BorderSize=0;Height=38;Width=120;Cursor=Cursors.Hand;SetStyle(ControlStyles.UserPaint|ControlStyles.AllPaintingInWmPaint|ControlStyles.OptimizedDoubleBuffer,true);}
+        void EnsureTimer(){
+            if(animTimer!=null)return;
+            animTimer=new Timer{Interval=10};
+            animTimer.Tick+=(s,e)=>TickAnimations();
+        }
+        void TickAnimations(){
+            if(hoverActive){
+                float eased=ModernUI.CubicOut(hoverWatch.Elapsed.TotalMilliseconds,160);
+                hoverRatio=hoverFrom+(targetHover-hoverFrom)*eased;
+                if(eased>=1f){hoverRatio=targetHover;hoverActive=false;}
+            }
+            if(pressActive){
+                float eased=ModernUI.CubicOut(pressWatch.Elapsed.TotalMilliseconds,100);
+                pressRatio=pressFrom+(targetPress-pressFrom)*eased;
+                if(eased>=1f){pressRatio=targetPress;pressActive=false;}
+            }
+            if(selActive){
+                float eased=ModernUI.CubicOut(selWatch.Elapsed.TotalMilliseconds,180);
+                selRatio=selFrom+(targetSel-selFrom)*eased;
+                SelectionProgress=selRatio;
+                if(eased>=1f){selRatio=targetSel;SelectionProgress=targetSel;selActive=false;}
+            }
+            if(!hoverActive&&!pressActive&&!selActive)animTimer.Stop();
+            Invalidate();
+        }
+        void StartSelection(float target){
+            targetSel=target;
+            if(!NavigationEffects.Enabled||!Visible||!IsHandleCreated){
+                selRatio=selFrom=SelectionProgress=target;selActive=false;Invalidate();return;
+            }
+            float cur=SelectionProgress>=0?SelectionProgress:(active?0f:1f);
+            if(Math.Abs(cur-target)<0.001f){SelectionProgress=target;selActive=false;Invalidate();return;}
+            selFrom=cur;selRatio=cur;selActive=true;
+            if(selWatch==null)selWatch=new System.Diagnostics.Stopwatch();
+            selWatch.Restart();EnsureTimer();if(!animTimer.Enabled)animTimer.Start();
+        }
         void UpdateHover(bool enter){
             targetHover=enter?1f:0f;
             if(!NavigationEffects.Enabled){
-                hoverRatio=hoverFrom=targetHover;
-                if(hoverTimer!=null)hoverTimer.Stop();
-                Invalidate();
-                return;
+                hoverRatio=hoverFrom=targetHover;hoverActive=false;Invalidate();return;
             }
             if(Math.Abs(hoverRatio-targetHover)<0.001f)return;
-            hoverFrom=hoverRatio;
+            hoverFrom=hoverRatio;hoverActive=true;
             if(hoverWatch==null)hoverWatch=new System.Diagnostics.Stopwatch();
-            hoverWatch.Restart();
-            if(hoverTimer==null){
-                hoverTimer=new Timer{Interval=16};
-                hoverTimer.Tick+=(s,e)=>{
-                    float eased=ModernUI.CubicOut(hoverWatch.Elapsed.TotalMilliseconds,160);
-                    hoverRatio=hoverFrom+(targetHover-hoverFrom)*eased;
-                    if(eased>=1f){
-                        hoverRatio=targetHover;
-                        hoverTimer.Stop();
-                    }
-                    Invalidate();
-                };
+            hoverWatch.Restart();EnsureTimer();if(!animTimer.Enabled)animTimer.Start();
+        }
+        void UpdatePress(bool down){
+            pressed=down;targetPress=down?1f:0f;
+            if(down||!NavigationEffects.Enabled){
+                pressRatio=pressFrom=targetPress;pressActive=false;Invalidate();return;
             }
-            if(!hoverTimer.Enabled)hoverTimer.Start();
+            if(Math.Abs(pressRatio-targetPress)<0.001f){pressActive=false;Invalidate();return;}
+            pressFrom=pressRatio;pressActive=true;
+            if(pressWatch==null)pressWatch=new System.Diagnostics.Stopwatch();
+            pressWatch.Restart();EnsureTimer();if(!animTimer.Enabled)animTimer.Start();
         }
         protected override void OnMouseEnter(EventArgs e){base.OnMouseEnter(e);UpdateHover(true);}
-        protected override void OnMouseLeave(EventArgs e){base.OnMouseLeave(e);pressed=false;UpdateHover(false);}
-        protected override void OnMouseDown(MouseEventArgs e){base.OnMouseDown(e);pressed=true;Invalidate();}
-        protected override void OnMouseUp(MouseEventArgs e){base.OnMouseUp(e);pressed=false;Invalidate();}
+        protected override void OnMouseLeave(EventArgs e){base.OnMouseLeave(e);UpdatePress(false);UpdateHover(false);}
+        protected override void OnMouseDown(MouseEventArgs e){base.OnMouseDown(e);if(e.Button==MouseButtons.Left)UpdatePress(true);}
+        protected override void OnMouseUp(MouseEventArgs e){base.OnMouseUp(e);UpdatePress(false);}
         protected override void OnGotFocus(EventArgs e){base.OnGotFocus(e);Invalidate();}
         protected override void OnLostFocus(EventArgs e){base.OnLostFocus(e);Invalidate();}
         protected override void OnChangeUICues(UICuesEventArgs e){base.OnChangeUICues(e);Invalidate();}
-        protected override void Dispose(bool disposing){if(disposing){if(hoverTimer!=null)hoverTimer.Dispose();iconFont.Dispose();}base.Dispose(disposing);}
-        protected override void OnVisibleChanged(EventArgs e){base.OnVisibleChanged(e);if(!Visible){if(hoverTimer!=null)hoverTimer.Stop();hoverRatio=hoverFrom=targetHover=0;pressed=false;}}
+        protected override void Dispose(bool disposing){if(disposing){if(animTimer!=null)animTimer.Dispose();iconFont.Dispose();}base.Dispose(disposing);}
+        protected override void OnVisibleChanged(EventArgs e){base.OnVisibleChanged(e);if(!Visible){if(animTimer!=null)animTimer.Stop();hoverActive=pressActive=selActive=false;hoverRatio=hoverFrom=targetHover=0;pressRatio=pressFrom=targetPress=0;pressed=false;}}
+        static Color Shift(Color c,int delta){return Color.FromArgb(c.A,Math.Max(0,Math.Min(255,c.R+delta)),Math.Max(0,Math.Min(255,c.G+delta)),Math.Max(0,Math.Min(255,c.B+delta)));}
         protected override void OnPaint(PaintEventArgs e){
             float selection=SelectionProgress>=0?SelectionProgress:(Active?1f:0f);
             float scale=DeviceDpi/96f;
             var p=Palette??Xiaolu.Desktop.Palette.Find("纯净白");e.Graphics.SmoothingMode=SmoothingMode.AntiAlias;e.Graphics.Clear(Parent==null?p.Background:Parent.BackColor);
             Rectangle rect=new Rectangle(0,0,Width-1,Height-1);if(rect.Width<2||rect.Height<2)return;
-            int radius=Math.Max(4,(int)Math.Round((Navigation?9:8)*scale));
+            int radius=Math.Max(4,(int)Math.Round((Navigation?10:8)*scale));
+            Color parentBg=Parent==null?p.Background:Parent.BackColor;
             using(var path=RoundedTrayMenu.Shape(rect,radius)){
                 if(Primary&&!Enabled){
-                    using(var brush=new SolidBrush(p.Selection))e.Graphics.FillPath(brush,path);
+                    using(var brush=new SolidBrush(ModernUI.ColorLerp(p.Selection,p.Line,0.35f)))e.Graphics.FillPath(brush,path);
+                    using(var pen=new Pen(p.Line,1f))e.Graphics.DrawPath(pen,path);
                 }else if(Primary){
-                    Color c1=p.Accent,c2=Color.FromArgb(Math.Min(255,p.Accent.R+12),Math.Min(255,p.Accent.G+28),Math.Min(255,p.Accent.B+26));
-                    if(pressed){c1=Color.FromArgb(Math.Max(0,c1.R-30),Math.Max(0,c1.G-30),Math.Max(0,c1.B-30));c2=Color.FromArgb(Math.Max(0,c2.R-30),Math.Max(0,c2.G-30),Math.Max(0,c2.B-30));}
-                    else if(hoverRatio>0.01f){c1=ModernUI.ColorLerp(c1,Color.FromArgb(Math.Min(255,c1.R+18),Math.Min(255,c1.G+18),Math.Min(255,c1.B+18)),hoverRatio);}
+                    Color c1=p.Accent,c2=Shift(p.Accent,22);
+                    if(hoverRatio>0.01f){c1=ModernUI.ColorLerp(c1,Shift(c1,16),hoverRatio);c2=ModernUI.ColorLerp(c2,Shift(c2,16),hoverRatio);}
+                    if(pressRatio>0.01f){c1=ModernUI.ColorLerp(c1,Shift(c1,-26),pressRatio);c2=ModernUI.ColorLerp(c2,Shift(c2,-26),pressRatio);}
                     using(var brush=new LinearGradientBrush(rect,c1,c2,135f))e.Graphics.FillPath(brush,path);
+                    using(var pen=new Pen(Color.FromArgb(65,Shift(p.Accent,-25)),1f))e.Graphics.DrawPath(pen,path);
                 }else if(Navigation){
-                    Color background=Parent==null?p.Background:Parent.BackColor;
-                    Color idle=ModernUI.ColorLerp(background,p.Selection,hoverRatio*0.6f);
-                    Color c1=ModernUI.ColorLerp(idle,p.Selection,selection),c2=ModernUI.ColorLerp(idle,Color.FromArgb(Math.Min(255,p.Selection.R+10),Math.Min(255,p.Selection.G+10),Math.Min(255,p.Selection.B+12)),selection);
+                    Color idle=ModernUI.ColorLerp(parentBg,p.Selection,hoverRatio*0.65f);
+                    Color activeTop=p.Selection,activeBottom=Shift(p.Selection,8);
+                    Color c1=ModernUI.ColorLerp(idle,activeTop,selection),c2=ModernUI.ColorLerp(idle,activeBottom,selection);
+                    if(pressRatio>0.01f){c1=ModernUI.ColorLerp(c1,Shift(c1,-14),pressRatio);c2=ModernUI.ColorLerp(c2,Shift(c2,-14),pressRatio);}
                     using(var brush=new LinearGradientBrush(rect,c1,c2,90f))e.Graphics.FillPath(brush,path);
+                    if(selection>0.05f)using(var pen=new Pen(Color.FromArgb((int)(85*selection),p.Accent),1f))e.Graphics.DrawPath(pen,path);
                 }else{
-                    Color baseFill=(Navigation||Ghost)?Color.Transparent:p.Surface;
-                    Color targetFill=p.Selection;
-                    Color fill=ModernUI.ColorLerp(baseFill,targetFill,hoverRatio);
-                    if(pressed&&Enabled&&fill!=Color.Transparent){int r=Math.Max(0,fill.R-20),g=Math.Max(0,fill.G-20),b=Math.Max(0,fill.B-20);fill=Color.FromArgb(fill.A,r,g,b);}
-                    using(var brush=new SolidBrush(fill)){
-                        e.Graphics.FillPath(brush,path);
-                        if(!Navigation&&!Ghost)using(var pen=new Pen(p.Line))e.Graphics.DrawPath(pen,path);
+                    bool dark=p.Background.GetBrightness()<0.4f;
+                    Color baseFill=Ghost?parentBg:p.Surface;
+                    Color targetFill=Danger?(dark?Color.FromArgb(78,34,42):Color.FromArgb(255,235,238)):p.Selection;
+                    Color fill=ModernUI.ColorLerp(baseFill,targetFill,Ghost?hoverRatio*0.78f:hoverRatio);
+                    if(pressRatio>0.01f)fill=ModernUI.ColorLerp(fill,Shift(fill,-16),pressRatio);
+                    if(Ghost){
+                        if(hoverRatio>0.01f||pressRatio>0.01f){
+                            using(var brush=new SolidBrush(fill))e.Graphics.FillPath(brush,path);
+                            using(var pen=new Pen(Color.FromArgb((int)(110*Math.Max(hoverRatio,pressRatio)),p.Line),1f))e.Graphics.DrawPath(pen,path);
+                        }
+                    }else{
+                        Color topSheen=ModernUI.ColorLerp(Shift(fill,dark?8:5),fill,hoverRatio);
+                        using(var brush=new LinearGradientBrush(rect,topSheen,fill,90f))e.Graphics.FillPath(brush,path);
+                        Color edgeColor=!Enabled?p.Line:Danger?ModernUI.ColorLerp(p.Line,Color.FromArgb(215,55,65),0.45f+hoverRatio*0.5f):ModernUI.ColorLerp(p.Line,p.Accent,hoverRatio*0.65f);
+                        using(var pen=new Pen(edgeColor,1f))e.Graphics.DrawPath(pen,path);
                     }
                 }
             }
-            if(Navigation&&Active&&!ExternalIndicator){
+            if(Navigation&&!ExternalIndicator&&selection>0.05f){
+                int barW=(int)Math.Round(Math.Max(18,Math.Min(Width*0.42f,44*scale))*selection);
+                int barH=Math.Max(3,(int)Math.Round(3*scale));
+                Rectangle barRect=new Rectangle((Width-barW)/2,Height-barH-1,barW,barH);
+                using(var bar=RoundedTrayMenu.Shape(barRect,Math.Max(1,barH/2)))using(var barBrush=new SolidBrush(Color.FromArgb((int)(255*selection),p.Accent)))e.Graphics.FillPath(barBrush,bar);
+            }
+            if(Navigation&&Active&&!ExternalIndicator&&selection<0f){
                 int pillW=Math.Max(3,(int)Math.Round(3*scale)),pillH=Math.Max(14,(int)Math.Round(20*scale));
                 Rectangle pillRect=new Rectangle((int)Math.Round(4*scale),(Height-pillH)/2,pillW,pillH);
-                Color pEnd=Color.FromArgb(Math.Min(255,p.Accent.R+22),Math.Min(255,p.Accent.G+16),Math.Min(255,p.Accent.B+18));
+                Color pEnd=Shift(p.Accent,18);
                 using(var pill=RoundedTrayMenu.Shape(pillRect,Math.Max(1,pillW/2)))using(var pillBrush=new LinearGradientBrush(pillRect,p.Accent,pEnd,90f))e.Graphics.FillPath(pillBrush,pill);
             }
             Color primaryInk=ModernUI.ContrastInk(p.Accent);
             Color fg=!Enabled?p.Muted:Primary?primaryInk:Danger?Color.FromArgb(215,55,65):Navigation?ModernUI.ColorLerp(p.Text,p.Accent,selection):p.Text;
+            Color iconInk=!Enabled?p.Muted:Primary?primaryInk:Danger?fg:Navigation?ModernUI.ColorLerp(p.Muted,p.Accent,Math.Max(selection,hoverRatio*0.75f)):ModernUI.ColorLerp(fg,p.Accent,hoverRatio*0.45f);
             TextFormatFlags textFlags=TextFormatFlags.VerticalCenter|TextFormatFlags.SingleLine|TextFormatFlags.NoPrefix|TextFormatFlags.EndEllipsis;
             if(Navigation){
                 int textLeft=(int)Math.Round(16*scale);
@@ -118,19 +196,19 @@ namespace Xiaolu.Desktop {
                     var icFont=iconFont.Get(Font.Size+1);
                     int icLeft=(int)Math.Round(14*scale),icWidth=(int)Math.Round(20*scale),gap=(int)Math.Round(5*scale);
                     Rectangle icRect=new Rectangle(icLeft,0,icWidth,Height);
-                    TextRenderer.DrawText(e.Graphics,Icon,icFont,icRect,fg,TextFormatFlags.NoPadding|TextFormatFlags.VerticalCenter|TextFormatFlags.HorizontalCenter|TextFormatFlags.SingleLine);
+                    TextRenderer.DrawText(e.Graphics,Icon,icFont,icRect,iconInk,TextFormatFlags.NoPadding|TextFormatFlags.VerticalCenter|TextFormatFlags.HorizontalCenter|TextFormatFlags.SingleLine);
                     textLeft=icLeft+icWidth+gap;
                 }
                 TextRenderer.DrawText(e.Graphics,Text,Font,new Rectangle(textLeft,0,Math.Max(1,Width-textLeft-(int)Math.Round(8*scale)),Height),fg,textFlags|TextFormatFlags.Left);
             }else if(!String.IsNullOrEmpty(Icon)){
                 var icFont=iconFont.Get(Font.Size+1);
-                int icWidth=(int)Math.Round(18*scale),minPad=(int)Math.Round(10*scale);
+                int icWidth=(int)Math.Round(18*scale),minPad=String.IsNullOrEmpty(Text)?Math.Max(2,(int)Math.Round(4*scale)):(int)Math.Round(10*scale);
                 int gap=String.IsNullOrEmpty(Text)?0:(int)Math.Round(5*scale);
                 Size textSize=String.IsNullOrEmpty(Text)?Size.Empty:TextRenderer.MeasureText(e.Graphics,Text,Font,Size.Empty,TextFormatFlags.SingleLine|TextFormatFlags.NoPrefix);
                 int groupWidth=icWidth+gap+textSize.Width;
                 int icLeft=Math.Max(minPad,(Width-groupWidth)/2);
                 Rectangle icRect=new Rectangle(icLeft,0,icWidth,Height);
-                TextRenderer.DrawText(e.Graphics,Icon,icFont,icRect,fg,TextFormatFlags.NoPadding|TextFormatFlags.VerticalCenter|TextFormatFlags.HorizontalCenter|TextFormatFlags.SingleLine);
+                TextRenderer.DrawText(e.Graphics,Icon,icFont,icRect,iconInk,TextFormatFlags.NoPadding|TextFormatFlags.VerticalCenter|TextFormatFlags.HorizontalCenter|TextFormatFlags.SingleLine);
                 if(!String.IsNullOrEmpty(Text)){
                     int textLeft=icLeft+icWidth+gap;
                     int textWidth=Math.Max(1,Width-textLeft-minPad);
@@ -145,19 +223,36 @@ namespace Xiaolu.Desktop {
     }
     internal sealed class WrapToolbar:FlowLayoutPanel {
         internal int BaseRowHeight=48;
+        bool syncing;
         internal WrapToolbar(){Dock=DockStyle.Fill;WrapContents=true;Margin=Padding.Empty;Padding=new Padding(0,4,0,2);}
         protected override void OnLayout(LayoutEventArgs levent){base.OnLayout(levent);SyncParentRowHeight();}
         protected override void OnSizeChanged(EventArgs e){base.OnSizeChanged(e);SyncParentRowHeight();}
         protected override void OnVisibleChanged(EventArgs e){base.OnVisibleChanged(e);if(Visible)SyncParentRowHeight();}
         internal void SyncParentRowHeight(){
+            if(syncing)return;
             var table=Parent as TableLayoutPanel;if(table==null||!Visible||Width<=16)return;
-            float scale=DeviceDpi/96f;
-            int bottom=0;foreach(Control c in Controls)if(c.Visible&&c.Bottom>bottom)bottom=c.Bottom;
-            int needed=Math.Max((int)Math.Round(BaseRowHeight*scale),bottom+Padding.Bottom+(int)Math.Round(6*scale));
-            int row=table.GetRow(this);
-            if(row>=0&&row<table.RowStyles.Count&&table.RowStyles[row].SizeType==SizeType.Absolute&&Math.Abs(table.RowStyles[row].Height-needed)>1){
-                table.RowStyles[row].Height=needed;
-            }
+            syncing=true;
+            try{
+                float scale=DeviceDpi/96f;
+                int bottom=0;foreach(Control c in Controls)if(c.Visible&&c.Bottom>bottom)bottom=c.Bottom;
+                int needed=Math.Max((int)Math.Round(BaseRowHeight*scale),bottom+Padding.Bottom+(int)Math.Round(6*scale));
+                int row=table.GetRow(this);
+                bool changed=false;
+                if(row>=0&&row<table.RowStyles.Count&&table.RowStyles[row].SizeType==SizeType.Absolute&&Math.Abs(table.RowStyles[row].Height-needed)>1){
+                    table.RowStyles[row].Height=needed;changed=true;
+                }
+                var card=table.Parent as RoundCardPanel;
+                var outer=card==null?null:card.Parent as TableLayoutPanel;
+                if(outer!=null){
+                    int sum=card.Padding.Vertical+card.Margin.Vertical;
+                    foreach(RowStyle style in table.RowStyles)if(style.SizeType==SizeType.Absolute)sum+=(int)Math.Ceiling(style.Height);
+                    int outerRow=outer.GetRow(card);
+                    if(outerRow>=0&&outerRow<outer.RowStyles.Count&&outer.RowStyles[outerRow].SizeType==SizeType.Absolute&&Math.Abs(outer.RowStyles[outerRow].Height-sum)>1){
+                        outer.RowStyles[outerRow].Height=sum;changed=true;
+                    }
+                }
+                if(changed){table.PerformLayout();if(outer!=null)outer.PerformLayout();}
+            }finally{syncing=false;}
         }
     }
     internal sealed class SplitToolbarPanel:Panel {
@@ -212,10 +307,16 @@ namespace Xiaolu.Desktop {
             base.OnPaint(e);
             if(!ShowDivider||Width<4||Height<4)return;
             var p=Palette??Xiaolu.Desktop.Palette.Find("浅樱粉");
-            using(var pen=new Pen(p.Line,1f))e.Graphics.DrawLine(pen,0,Height-1,Width,Height-1);
+            using(var pen=new Pen(Color.FromArgb(145,p.Line),1f))e.Graphics.DrawLine(pen,0,Height-1,Width,Height-1);
         }
     }
     internal static class UI {
+        internal static RoundCardPanel Card(int padX=16,int padY=12,bool border=true,int radius=12){return new RoundCardPanel{Dock=DockStyle.Fill,Radius=radius,ShowBorder=border,Padding=new Padding(padX,padY,padX,padY),Margin=new Padding(0,0,0,10)};}
+        internal static TableLayoutPanel CardStack(out RoundCardPanel card,int padX=16,int padY=12,bool border=true,int radius=12,params int[] heights){
+            card=Card(padX,padY,border,radius);var layout=new TableLayoutPanel{Dock=DockStyle.Fill,ColumnCount=1,RowCount=heights.Length,Padding=Padding.Empty,Margin=Padding.Empty};
+            layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));foreach(int height in heights)layout.RowStyles.Add(height==0?new RowStyle(SizeType.Percent,100):new RowStyle(SizeType.Absolute,height));
+            card.Controls.Add(layout);return layout;
+        }
         internal static SoftButton Button(string text,EventHandler action=null,int width=120,bool primary=false){var button=new SoftButton{Text=text,Width=width,Primary=primary,Margin=new Padding(0,0,8,0)};if(action!=null)button.Click+=action;return button;}
         internal static Label Label(string text,int width=100){return new Label{Text=text,AutoSize=false,Width=width,Height=32,TextAlign=ContentAlignment.MiddleLeft,Margin=new Padding(0,2,8,0),UseMnemonic=false};}
         internal static Control Wrap(Control control){return control is TextBox||control is ComboBox||control is NumericUpDown?(Control)new RoundedInputFrame(control):control;}

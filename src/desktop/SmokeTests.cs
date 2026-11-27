@@ -9,6 +9,38 @@ namespace Xiaolu.Desktop {
     internal sealed partial class MainForm {
         static void Check(bool condition,string message){if(!condition)throw new Exception(message);}
         static void CaptureWindow(Form form,string path){Application.DoEvents();form.Refresh();using(var image=new Bitmap(form.Width,form.Height)){form.DrawToBitmap(image,new Rectangle(Point.Empty,form.Size));image.Save(path,System.Drawing.Imaging.ImageFormat.Png);}}
+#if RECORDING
+        static void WaitFloating(CaptureFloatingWindow target){var sw=System.Diagnostics.Stopwatch.StartNew();while(target.Animating&&sw.ElapsedMilliseconds<1200){Application.DoEvents();System.Threading.Thread.Sleep(10);}Application.DoEvents();}
+        void CheckFloatingWindowUi(string folder){
+            using(var preview=new CaptureFloatingWindow(Icon,()=>Task.FromResult(0),()=>{},()=>Task.FromResult(0),()=>{},()=>{},false)){
+                preview.RestorePreferences(true,100);
+                preview.ShowFloating();Application.DoEvents();
+                foreach(string themeName in new[]{"浅樱粉","曜石黑"}){
+                    var palette=Palette.Find(themeName);
+                    preview.Style(palette);
+                    preview.UpdateState(Xiaolu.Recording.CaptureState.Idle,TimeSpan.Zero,true,false,false,false);
+                    preview.SetPresentation(true);WaitFloating(preview);
+                    Check(preview.Compact&&!preview.Capsule&&preview.Width==preview.Height,"floating idle ball square bounds: "+preview.Width+"x"+preview.Height+", Anim="+preview.Animating);
+                    CaptureWindow(preview,Path.Combine(folder,"floating-ball-"+themeName+".png"));
+                    preview.UpdateState(Xiaolu.Recording.CaptureState.Recording,TimeSpan.FromSeconds(75),false,true,true,false);
+                    WaitFloating(preview);
+                    Check(preview.Capsule&&preview.Width>preview.Height,"floating active capsule bounds: "+preview.Width+"x"+preview.Height+", Capsule="+preview.Capsule+", Anim="+preview.Animating);
+                    CaptureWindow(preview,Path.Combine(folder,"floating-capsule-"+themeName+".png"));
+                    preview.SetPresentation(false);WaitFloating(preview);
+                    Check(!preview.Compact&&preview.StartButton.Visible&&preview.PauseButton.Visible&&preview.StopButton.Visible,"floating expanded panel visible buttons");
+                    CaptureWindow(preview,Path.Combine(folder,"floating-panel-"+themeName+".png"));
+                    preview.UpdateState(Xiaolu.Recording.CaptureState.Paused,TimeSpan.FromSeconds(128),false,true,true,false);
+                    if(themeName=="浅樱粉")CaptureWindow(preview,Path.Combine(folder,"floating-paused-"+themeName+".png"));
+                }
+                preview.SetSizePercent(150);WaitFloating(preview);int largeW=preview.Width;
+                preview.SetSizePercent(75);WaitFloating(preview);Check(preview.Width*2==largeW,"floating panel 75/150 scaling exactness");
+                preview.RestorePreferences(true,100);
+                preview.UpdateState(Xiaolu.Recording.CaptureState.Idle,TimeSpan.Zero,true,false,false,false);WaitFloating(preview);
+                var action=preview.CompactActionBounds;
+                Check(preview.HitCompactAction(new Point(action.Left+action.Width/2,action.Top+action.Height/2))&&!preview.HitCompactAction(action.Location),"floating ball action hit region");
+            }
+        }
+#endif
         internal void RunUiSmoke(string folder,bool skipScreenCapture=false){
             WindowChrome.ShowWindow(Handle,5);Activate();Application.DoEvents();
             CheckThemedInputs(folder);
@@ -80,6 +112,7 @@ namespace Xiaolu.Desktop {
             Navigate("达芬奇");SelectResolveView("文件夹同步");Check(resolvePages["文件夹同步"].Parent==resolveContent,"sync nested in Resolve module");Check(syncSource.Parent is RoundedInputFrame&&syncTarget.Parent is RoundedInputFrame,"rounded sync inputs");CaptureWindow(this,Path.Combine(folder,"09-sync.png"));
 #if RECORDING
             Navigate("录屏");CaptureWindow(this,Path.Combine(folder,"11-recording.png"));
+            CheckFloatingWindowUi(folder);
             using(var keysDialog=new CaptureHotkeyDialog(this,CurrentPalette,captureStartKey,capturePauseKey,TryApplyCaptureKeys)){
                 keysDialog.Show(this);CheckDialogCorners(keysDialog);var input=(TextBox)keysDialog.Controls.Find("CaptureStartKey",true)[0];
                 var command=typeof(CaptureKeyBox).GetMethod("ProcessCmdKey",System.Reflection.BindingFlags.Instance|System.Reflection.BindingFlags.NonPublic);

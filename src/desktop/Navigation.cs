@@ -18,7 +18,7 @@ namespace Xiaolu.Desktop {
     // Move the real page, rather than capturing/repainting a bitmap each frame.
     // Pages keep a fixed size while moving, so child layouts do not run per frame.
     internal sealed class PageHost:Panel {
-        readonly Timer motion=new Timer{Interval=15},warmup=new Timer{Interval=30};
+        readonly Timer motion=new Timer{Interval=10},warmup=new Timer{Interval=30};
         readonly Stopwatch elapsed=new Stopwatch();
         readonly Queue<Control> pending=new Queue<Control>();
         Control active;Form owner;int offset;bool disposed;
@@ -51,7 +51,7 @@ namespace Xiaolu.Desktop {
             SuspendLayout();
             try{
                 active=next;next.Dock=DockStyle.None;
-                offset=animate?(int)Math.Round(24*DeviceScale)*direction:0;
+                offset=animate?(int)Math.Round(26*DeviceScale)*direction:0;
                 next.SetBounds(offset,0,ClientSize.Width,ClientSize.Height);
                 next.Visible=true;next.BringToFront();
                 if(previous!=null)previous.Visible=false;
@@ -93,11 +93,11 @@ namespace Xiaolu.Desktop {
     // One short-lived timer drives the sidebar, including interrupted transitions.
     internal sealed class NavigationRail:FlowLayoutPanel {
         const double Duration=200;
-        readonly Timer animation=new Timer{Interval=15};
+        readonly Timer animation=new Timer{Interval=10};
         readonly Stopwatch watch=new Stopwatch();
         readonly Dictionary<SoftButton,float> starts=new Dictionary<SoftButton,float>();
         SoftButton selected;
-        float top,fromTop;
+        float top,fromTop,stretchRatio;
         Form owner;bool disposed;
         internal Palette Palette;
         internal bool Animating {get{return animation.Enabled;}}
@@ -120,12 +120,14 @@ namespace Xiaolu.Desktop {
                 item.Active=item==selected;
             }
             if(!animate||!hadSelection||!Visible||!IsHandleCreated){Finish();return;}
-            fromTop=top;watch.Restart();animation.Start();Invalidate();
+            fromTop=top;stretchRatio=0;watch.Restart();animation.Start();Invalidate();
         }
         void Advance(double progress){
             if(progress>=1){Finish();return;}
-            float eased=(float)(1-Math.Pow(1-Math.Max(0,progress),3));
+            float clamped=(float)Math.Max(0,progress);
+            float eased=(float)(1-Math.Pow(1-clamped,3));
             top=fromTop+(TargetTop-fromTop)*eased;
+            stretchRatio=(float)Math.Sin(Math.Min(1f,clamped)*Math.PI);
             foreach(var pair in starts){
                 float target=pair.Key==selected?1:0;
                 pair.Key.SelectionProgress=pair.Value+(target-pair.Value)*eased;pair.Key.Invalidate();
@@ -134,7 +136,7 @@ namespace Xiaolu.Desktop {
         }
         internal void Finish(){
             if(disposed)return;
-            animation.Stop();watch.Reset();top=TargetTop;
+            animation.Stop();watch.Reset();top=TargetTop;stretchRatio=0;
             foreach(Control control in Controls){
                 var item=control as SoftButton;if(item==null)continue;
                 item.SelectionProgress=item==selected?1:0;item.Invalidate();
@@ -154,11 +156,15 @@ namespace Xiaolu.Desktop {
         protected override void OnPaint(PaintEventArgs e){
             base.OnPaint(e);if(selected==null)return;
             var p=Palette??Xiaolu.Desktop.Palette.Find("浅樱粉");
-            int width=Math.Max(3,selected.Height/15);
-            var bounds=new Rectangle(Math.Max(1,selected.Left-width-5),(int)Math.Round(top),width,IndicatorHeight);
+            int width=Math.Max(3,(int)Math.Round(selected.Height*0.075));
+            int extra=(int)Math.Round(Math.Min(12f,Math.Abs(TargetTop-fromTop)*0.18f)*stretchRatio);
+            int indH=IndicatorHeight+extra;
+            int indY=(int)Math.Round(top)-extra/2;
+            var bounds=new Rectangle(Math.Max(1,selected.Left-width-5),indY,width,indH);
             e.Graphics.SmoothingMode=SmoothingMode.AntiAlias;
+            Color pEnd=Color.FromArgb(Math.Min(255,p.Accent.R+24),Math.Min(255,p.Accent.G+18),Math.Min(255,p.Accent.B+22));
             using(var shape=RoundedTrayMenu.Shape(bounds,Math.Max(1,width/2)))
-            using(var brush=new SolidBrush(p.Accent))e.Graphics.FillPath(brush,shape);
+            using(var brush=new LinearGradientBrush(bounds,p.Accent,pEnd,90f))e.Graphics.FillPath(brush,shape);
         }
         protected override void Dispose(bool disposing){
             if(disposing){disposed=true;if(owner!=null){owner.Resize-=OwnerResize;owner.VisibleChanged-=OwnerVisibleChanged;}animation.Dispose();watch.Stop();starts.Clear();}

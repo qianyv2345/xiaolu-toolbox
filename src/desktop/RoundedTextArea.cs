@@ -11,6 +11,8 @@ namespace Xiaolu.Desktop {
         internal readonly ScrollingTextBox Editor;
         readonly TextScrollThumb thumb;
         internal Palette Palette;
+        float hoverRatio=0f,hoverFrom=0f,targetHover=0f;
+        Timer hoverTimer;System.Diagnostics.Stopwatch hoverWatch;
         internal RoundedTextArea(){
             Dock=DockStyle.Fill;TabStop=false;
             SetStyle(ControlStyles.UserPaint|ControlStyles.AllPaintingInWmPaint|ControlStyles.OptimizedDoubleBuffer|ControlStyles.ResizeRedraw,true);
@@ -18,7 +20,30 @@ namespace Xiaolu.Desktop {
             thumb=new TextScrollThumb(this);Controls.Add(Editor);Controls.Add(thumb);
             Editor.ViewChanged+=(s,e)=>UpdateScroll();
             Editor.Enter+=(s,e)=>Invalidate();Editor.Leave+=(s,e)=>Invalidate();
+            Editor.MouseEnter+=(s,e)=>UpdateHover(true);Editor.MouseLeave+=(s,e)=>UpdateHover(false);
         }
+        void UpdateHover(bool enter){
+            targetHover=enter?1f:0f;
+            if(!NavigationEffects.Enabled){hoverRatio=hoverFrom=targetHover;if(hoverTimer!=null)hoverTimer.Stop();Invalidate();return;}
+            if(Math.Abs(hoverRatio-targetHover)<0.001f)return;
+            hoverFrom=hoverRatio;
+            if(hoverWatch==null)hoverWatch=new System.Diagnostics.Stopwatch();
+            hoverWatch.Restart();
+            if(hoverTimer==null){
+                hoverTimer=new Timer{Interval=10};
+                hoverTimer.Tick+=(s,e)=>{
+                    float eased=ModernUI.CubicOut(hoverWatch.Elapsed.TotalMilliseconds,140);
+                    hoverRatio=hoverFrom+(targetHover-hoverFrom)*eased;
+                    if(eased>=1f){hoverRatio=targetHover;hoverTimer.Stop();}
+                    Invalidate();
+                };
+            }
+            if(!hoverTimer.Enabled)hoverTimer.Start();
+        }
+        protected override void OnMouseEnter(EventArgs e){base.OnMouseEnter(e);UpdateHover(true);}
+        protected override void OnMouseLeave(EventArgs e){base.OnMouseLeave(e);UpdateHover(false);}
+        protected override void OnVisibleChanged(EventArgs e){base.OnVisibleChanged(e);if(!Visible){if(hoverTimer!=null)hoverTimer.Stop();hoverRatio=hoverFrom=targetHover=0;}}
+        protected override void Dispose(bool disposing){if(disposing&&hoverTimer!=null){hoverTimer.Dispose();hoverTimer=null;}base.Dispose(disposing);}
         internal void ApplyPalette(Palette palette){Palette=palette;Editor.BackColor=palette.Surface;Editor.ForeColor=palette.Text;thumb.Invalidate();Invalidate();}
         protected override void OnLayout(LayoutEventArgs e){
             base.OnLayout(e);if(Editor==null||thumb==null)return;
@@ -33,7 +58,8 @@ namespace Xiaolu.Desktop {
             var p=Palette??Xiaolu.Desktop.Palette.Find("浅樱粉");e.Graphics.Clear(Parent==null?p.Background:Parent.BackColor);e.Graphics.SmoothingMode=SmoothingMode.AntiAlias;
             if(Width<3||Height<3)return;
             int radius=Math.Max(4,(int)Math.Round(9*(DeviceDpi/96f)));
-            using(var shape=RoundedTrayMenu.Shape(new Rectangle(0,0,Width-1,Height-1),radius))using(var fill=new SolidBrush(p.Surface))using(var pen=new Pen(ContainsFocus?p.Accent:p.Line)){
+            Color border=ContainsFocus?p.Accent:ModernUI.ColorLerp(p.Line,p.Accent,hoverRatio*0.55f);
+            using(var shape=RoundedTrayMenu.Shape(new Rectangle(0,0,Width-1,Height-1),radius))using(var fill=new SolidBrush(p.Surface))using(var pen=new Pen(border,ContainsFocus?1.5f:1f)){
                 e.Graphics.FillPath(fill,shape);e.Graphics.DrawPath(pen,shape);
             }
         }

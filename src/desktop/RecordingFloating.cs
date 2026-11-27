@@ -11,11 +11,11 @@ namespace Xiaolu.Desktop {
         bool captureFloatingCompact=true;int captureFloatingSize=100;
         bool captureFloatingSuppressed,captureSyncSending;string captureSyncPending="",captureSyncProjectId="";DateTime captureSyncRetry;
         void BuildCaptureFloatingControls(TableLayoutPanel layout){
-            captureFloatingAuto=new SoftCheckBox{Text="录制时自动显示悬浮窗",Checked=true,AutoSize=true,Margin=new Padding(0,8,16,0)};
-            captureHideMain=new SoftCheckBox{Text="开始录制时隐藏主窗口",AutoSize=true,Margin=new Padding(0,8,16,0)};
+            captureFloatingAuto=new SoftCheckBox{Text="录制时自动显示悬浮窗",Checked=true,AutoSize=true,Margin=new Padding(0,10,16,0)};
+            captureHideMain=new SoftCheckBox{Text="开始录制时隐藏主窗口",AutoSize=true,Margin=new Padding(0,10,16,0)};
             captureInputs.Add(captureHideMain);captureHideMain.CheckedChanged+=(s,e)=>SaveCapturePreferences();
             captureFloatingToggle=UI.Button("显示悬浮窗",(s,e)=>ToggleCaptureFloating(),125);
-            layout.Controls.Add(UI.Row(captureFloatingAuto,captureHideMain,captureFloatingToggle),0,9);
+            layout.Controls.Add(UI.WrapRow(46,captureFloatingAuto,captureHideMain,captureFloatingToggle),0,9);
             captureFloatingAuto.CheckedChanged+=(s,e)=>{captureFloatingSuppressed=false;SaveCapturePreferences();UpdateCaptureFloating();};
         }
         void UpdateCaptureFloatingTheme(){UpdateCaptureFloating();}

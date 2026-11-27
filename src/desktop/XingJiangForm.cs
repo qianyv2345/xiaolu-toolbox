@@ -41,7 +41,7 @@ namespace Xiaolu.Desktop {
             var page=ResolvePage("星酱联动");
             page.Name="XingJiangSyncPage";
 
-            var layout=UI.Stack(page,38,48,48,44,48,44,0);layout.Padding=new Padding(0,10,0,12);
+            var layout=UI.Stack(page,38,120,156,0);layout.Padding=new Padding(0,10,0,12);
             var summaryRow=new TableLayoutPanel{Dock=DockStyle.Fill,ColumnCount=2,RowCount=1,Margin=Padding.Empty,Padding=Padding.Empty};
             summaryRow.RowStyles.Add(new RowStyle(SizeType.Percent,100));
             summaryRow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));
@@ -53,34 +53,40 @@ namespace Xiaolu.Desktop {
             summaryRow.Controls.Add(xjSummaryLabel,0,0);summaryRow.Controls.Add(xjStatusBadge,1,0);
             layout.Controls.Add(summaryRow,0,0);
 
+            RoundCardPanel xjPathCard;
+            var pathTable=UI.CardStack(out xjPathCard,14,10,true,12,48,48);
             xjProjectsRootBox=UI.Text(280);xjProjectsRootBox.Name="XingJiangProjectsRoot";xjProjectsRootBox.Text=Preferences.XingJiangProjectsRoot;
             var pickRoot=UI.Button("选择目录",(s,e)=>{Pick(xjProjectsRootBox,"选择短剧项目总目录");SaveXingJiangPreferences();SyncXingJiangContext();},104);
             var initDir=UI.Button("按模版建目录",(s,e)=>InitializeCurrentProjectFolder(),132);
             var openProjDir=UI.Button("打开项目目录",(s,e)=>OpenCurrentProjectFolder(false),122);
-            layout.Controls.Add(UI.FlexRow(new Control[]{UI.Label("项目总目录",86),xjProjectsRootBox,pickRoot,initDir,openProjDir},0,100,0,0,0),0,1);
+            pathTable.Controls.Add(UI.FlexRow(new Control[]{UI.Label("项目总目录",86),xjProjectsRootBox,pickRoot,initDir,openProjDir},0,100,0,0,0),0,0);
 
             xjTargetBinCombo=UI.Combo(220);xjTargetBinCombo.Name="XingJiangTargetBin";
             xjTemplateBox=UI.Text(220);xjTemplateBox.Name="XingJiangTemplateDir";xjTemplateBox.Text=Preferences.XingJiangTemplateDir;
             var pickTpl=UI.Button("选择模版",(s,e)=>{Pick(xjTemplateBox,"选择项目模版文件夹（例如 D:\\2233bf\\1模版）");SaveXingJiangPreferences();SyncXingJiangContext();},104);
-            layout.Controls.Add(UI.FlexRow(new Control[]{UI.Label("回导素材箱",86),xjTargetBinCombo,UI.Label("模版路径",72),xjTemplateBox,pickTpl},0,48,0,52,0),0,2);
+            pathTable.Controls.Add(UI.FlexRow(new Control[]{UI.Label("回导素材箱",86),xjTargetBinCombo,UI.Label("模版路径",72),xjTemplateBox,pickTpl},0,48,0,52,0),0,1);
+            layout.Controls.Add(xjPathCard,0,1);
 
-            xjAutoPushCheck=new SoftCheckBox{Text="渲染后自动推给星酱",Name="XingJiangAutoPush",Checked=Preferences.XingJiangAutoPushRender,AutoSize=true,Margin=new Padding(0,6,18,4)};
-            xjAutoImportCheck=new SoftCheckBox{Text="星酱导出后自动导回达芬奇",Name="XingJiangAutoImport",Checked=Preferences.XingJiangAutoImportOutputs,AutoSize=true,Margin=new Padding(0,6,18,4)};
-            xjAutoStartCheck=new SoftCheckBox{Text="推给星酱后自动开始处理",Name="XingJiangAutoStart",Checked=Preferences.XingJiangAutoStartBatch,AutoSize=true,Margin=new Padding(0,6,12,4)};
-            layout.Controls.Add(UI.WrapRow(44,xjAutoPushCheck,xjAutoImportCheck,xjAutoStartCheck),0,3);
+            RoundCardPanel xjOpCard;
+            var opTable=UI.CardStack(out xjOpCard,14,10,true,12,42,48,38);
+            xjAutoPushCheck=new SoftCheckBox{Text="渲染后自动推给星酱",Name="XingJiangAutoPush",Checked=Preferences.XingJiangAutoPushRender,AutoSize=true,Margin=new Padding(0,4,18,4)};
+            xjAutoImportCheck=new SoftCheckBox{Text="星酱导出后自动导回达芬奇",Name="XingJiangAutoImport",Checked=Preferences.XingJiangAutoImportOutputs,AutoSize=true,Margin=new Padding(0,4,18,4)};
+            xjAutoStartCheck=new SoftCheckBox{Text="推给星酱后自动开始处理",Name="XingJiangAutoStart",Checked=Preferences.XingJiangAutoStartBatch,AutoSize=true,Margin=new Padding(0,4,12,4)};
+            opTable.Controls.Add(UI.WrapRow(42,xjAutoPushCheck,xjAutoImportCheck,xjAutoStartCheck),0,0);
 
             xjSendRoughBtn=UI.Button("发送粗剪到星酱",(s,e)=>SendCurrentProjectRoughCuts(false),160,false);xjSendRoughBtn.Name="XingJiangSendRough";
             var importOutBtn=UI.Button("立即导回星酱输出",async(s,e)=>await ImportLatestXingJiangOutputs(),170);importOutBtn.Name="XingJiangImportOutputs";
             xjLaunchBtn=UI.Button("启动星酱",(s,e)=>OpenXingJiangWindow(),156,true);xjLaunchBtn.Name="XingJiangLaunch";xjLaunchBtn.Icon=Icons.Play;xjLaunchBtn.AccessibleName="启动星酱";
             var openRoughBtn=UI.Button("打开粗剪目录",(s,e)=>OpenCurrentProjectFolder(true),126);openRoughBtn.Name="XingJiangOpenRough";
-            layout.Controls.Add(UI.WrapRow(48,xjSendRoughBtn,importOutBtn,xjLaunchBtn,openRoughBtn),0,4);
+            opTable.Controls.Add(UI.WrapRow(48,xjSendRoughBtn,importOutBtn,xjLaunchBtn,openRoughBtn),0,1);
 
-            xjRenderWatchLabel=new Label{Text="自动联动预设：仅预设「星酱横屏」→ 16:9 ·「星酱竖屏」→ 9:16 渲染完成时推给或拉起星酱",Dock=DockStyle.Fill,AutoEllipsis=false,UseMnemonic=false,Padding=new Padding(0,4,0,0)};
-            layout.Controls.Add(xjRenderWatchLabel,0,5);
+            xjRenderWatchLabel=new Label{Text="自动联动预设：仅预设「星酱横屏」→ 16:9 ·「星酱竖屏」→ 9:16 渲染完成时推给或拉起星酱",Dock=DockStyle.Fill,AutoEllipsis=true,UseMnemonic=false,Padding=new Padding(0,4,0,2)};
+            opTable.Controls.Add(xjRenderWatchLabel,0,2);
+            layout.Controls.Add(xjOpCard,0,2);
 
             xjLogArea=new RoundedTextArea();xjLogArea.Editor.Name="XingJiangLog";xjLogArea.Editor.ReadOnly=true;
             xjLogArea.Editor.Text="联动就绪：达芬奇切换项目后会自动通知星酱切换同名项目并复用保存的剧本；星酱导出字幕与音频后将自动同步到所选素材箱。";
-            layout.Controls.Add(xjLogArea,0,6);
+            layout.Controls.Add(xjLogArea,0,3);
 
             xjProjectsRootBox.Leave+=(s,e)=>{SaveXingJiangPreferences();SyncXingJiangContext();};
             xjTemplateBox.Leave+=(s,e)=>{SaveXingJiangPreferences();SyncXingJiangContext();};
