@@ -47,7 +47,7 @@ if options.jianying:
 if options.recording:
  from prepare_obs_runtime import prepare
  obs_payload=prepare(root)
-assets={name:root/'src/connectors/resolve'/name for name in ['bootstrap.lua','bridge.lua','core.lua','json.lua','video_overlay.lua','freeze_frame.lua','freeze_template.lua','audio_stems.lua']}
+assets={name:root/'src/connectors/resolve'/name for name in ['bootstrap.lua','bridge.lua','core.lua','json.lua','video_overlay.lua','freeze_frame.lua','freeze_template.lua','audio_stems.lua','timeline_qc.lua']}
 assets['xingjiang-landscape.xml']=root/'src/connectors/resolve/presets/星酱横屏.xml'
 assets['xingjiang-portrait.xml']=root/'src/connectors/resolve/presets/星酱竖屏.xml'
 assets['toolbox-logo.png']=root/'assets/toolbox-logo.png'

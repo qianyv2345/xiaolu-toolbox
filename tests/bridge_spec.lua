@@ -109,6 +109,12 @@ request('track_set_mixed',{ids=ids,kind='video',enableIndices='1',disableIndices
 end)
 request('track_add',{ids=ids,kind='video',count=2,audioType='stereo',placement=1,anchor=1},function(r) check(r.ok and t1.counts.video==4 and t2.counts.video==4,'track insertion') end)
 request('snapshot',{},function(r) a.switchLog={} end)
+request('timeline_qc',{ids=ids,rules={names=true}},function(r)
+    check(r.ok and #r.data.timelines==2 and r.data.checked==2 and #r.data.findings==0 and #a.switchLog==0,'QC bridge reads chosen timelines without navigation')
+end)
+request('render',{ids=ids,qualityRules={width=1920},configs={{preset='成片',target=root}},autoStart=true},function(r)
+    check(r.ok and r.data.gateStatus=='blocked' and r.data.added==0 and #a.jobs==0 and #a.switchLog==0,'delivery preflight blocks before any native queue mutation')
+end)
 request('render',{ids=ids,configs={{preset='成片',target=root},{preset='无字幕',target=root}}},function(r)
     check(r.ok and #a.jobs==4 and r.data.failed==0 and a.startCalls==0,'render configs do not start without explicit option')
     check(#a.switchLog==4 and a.switchLog[1]==t2 and a.switchLog[2]==t1 and a.switchLog[3]==t2 and a.switchLog[4]==t1,'render bridge restores once across all presets, skipping already active timeline')
@@ -317,6 +323,28 @@ request('import_to_bin',{targetId='',binName='智能修正输出',files={xjFile}
 end)
 request('import_to_bin',{targetId='missing-bin',files={xjFile}},function(r)
     check(not r.ok,'import_to_bin rejects missing explicit targetId')
+end)
+local xjTwo=root..'\\exact-2.srt'
+local xjThree=root..'\\exact-3.srt'
+local originalImport,priorImports
+request('snapshot',{},function()
+    assert(M.write_new(xjTwo,'2') and M.write_new(xjThree,'3'));priorImports=imports
+end)
+request('import_to_bin',{targetId='unique:'..musicTarget.id,files={xjTwo,root..'\\missing-4.srt'}},function(r)
+    check(not r.ok and imports==priorImports,'missing file in explicit list fails before any import')
+    local pool=a:GetMediaPool();originalImport=pool.ImportMedia
+    pool.ImportMedia=function(self,files) return originalImport(self,{files[1]}) end
+end)
+request('import_to_bin',{targetId='unique:'..musicTarget.id,files={xjTwo,xjThree}},function(r)
+    check(not r.ok and r.error:find('1 / 2',1,true) and a:GetMediaPool():GetCurrentFolder()==a.root,'partial import reports actual number and restores folder')
+    a:GetMediaPool().ImportMedia=originalImport
+end)
+request('import_to_bin',{targetId='unique:'..musicTarget.id,files={xjTwo,xjThree,xjThree}},function(r)
+    check(r.ok and r.data.imported==1 and r.data.already==2 and imports==priorImports+2,'retry imports only missing item and drops duplicate request entries')
+    for _,c in ipairs(musicTarget.clips) do c.GetName=function(self) return M.basename(self:GetClipProperty('File Path')) end end
+end)
+request('media_bin_view',{folderId='unique:'..musicTarget.id},function(r)
+    check(r.ok and #r.data.rows==#musicTarget.clips and r.data.folder=='音乐' and a:GetMediaPool():GetCurrentFolder()==a.root,'read chosen folder without visiting subfolder clips or switching folder')
 end)
 local jobStatuses={}
 local isRenderingNow=false

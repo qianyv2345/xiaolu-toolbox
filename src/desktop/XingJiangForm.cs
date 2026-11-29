@@ -8,15 +8,6 @@ using System.Windows.Forms;
 
 namespace Xiaolu.Desktop {
     internal sealed partial class MainForm {
-        internal sealed class PendingRenderHandoff {
-            internal string ProjectId="";
-            internal string ProjectName="";
-            internal string DirectoryPath="";
-            internal string AspectHint="";
-            internal string Preset="";
-            internal DateTime QueuedUtc=DateTime.UtcNow;
-        }
-
         internal XingJiangBridgeService XingJiangBridge;
         internal Func<string,string,bool> XingJiangAutoLauncherForTest;
         Label xjSummaryLabel,xjRenderWatchLabel;
@@ -30,9 +21,8 @@ namespace Xiaolu.Desktop {
         bool wasResolveRendering;
         bool lastXingJiangOnline;
         int lastXingJiangPort;
-        DateTime resolveRenderStartedUtc=DateTime.MinValue;
         DateTime xjLastAutoLaunchUtc=DateTime.MinValue;
-        PendingRenderHandoff pendingRenderHandoff;
+        string pendingRenderProject;
 
         static readonly TimeSpan XingJiangLaunchCooldown=TimeSpan.FromSeconds(15);
         static readonly string[] RoughCutExtensions={".mp4",".mov",".mkv",".avi",".webm",".m4v",".ts"};
@@ -74,9 +64,9 @@ namespace Xiaolu.Desktop {
             xjAutoStartCheck=new SoftCheckBox{Text="推给星酱后自动开始处理",Name="XingJiangAutoStart",Checked=Preferences.XingJiangAutoStartBatch,AutoSize=true,Margin=new Padding(0,4,12,4)};
             opTable.Controls.Add(UI.WrapRow(42,xjAutoPushCheck,xjAutoImportCheck,xjAutoStartCheck),0,0);
 
-            xjSendRoughBtn=UI.Button("发送粗剪到星酱",(s,e)=>SendCurrentProjectRoughCuts(false),160,false);xjSendRoughBtn.Name="XingJiangSendRough";
+            xjSendRoughBtn=UI.Button("发送粗剪到星酱",async(s,e)=>await SendCurrentProjectRoughCuts(false),160,false);xjSendRoughBtn.Name="XingJiangSendRough";
             var importOutBtn=UI.Button("立即导回星酱输出",async(s,e)=>await ImportLatestXingJiangOutputs(),170);importOutBtn.Name="XingJiangImportOutputs";
-            xjLaunchBtn=UI.Button("启动星酱",(s,e)=>OpenXingJiangWindow(),156,true);xjLaunchBtn.Name="XingJiangLaunch";xjLaunchBtn.Icon=Icons.Play;xjLaunchBtn.AccessibleName="启动星酱";
+            xjLaunchBtn=UI.Button("启动星酱",async(s,e)=>await OpenXingJiangWindow(),156,true);xjLaunchBtn.Name="XingJiangLaunch";xjLaunchBtn.Icon=Icons.Play;xjLaunchBtn.AccessibleName="启动星酱";
             var openRoughBtn=UI.Button("打开粗剪目录",(s,e)=>OpenCurrentProjectFolder(true),126);openRoughBtn.Name="XingJiangOpenRough";
             opTable.Controls.Add(UI.WrapRow(48,xjSendRoughBtn,importOutBtn,xjLaunchBtn,openRoughBtn),0,1);
 
@@ -122,7 +112,7 @@ namespace Xiaolu.Desktop {
             loadingXingJiangUi=true;
             try{
                 string target=Preferences.XingJiangTargetBin;
-                if(String.IsNullOrEmpty(target))target="__AUTO__";
+                if(String.IsNullOrEmpty(target)||target=="智能修正输出")target="__AUTO__";
                 xjTargetBinCombo.Items.Clear();
                 xjTargetBinCombo.Items.Add(new MediaFolder{Id="__AUTO__",Path="智能修正输出（在 Master 下自动创建）"});
                 xjTargetBinCombo.Items.Add(new MediaFolder{Id="__ROOT__",Path="Master 根目录"});
@@ -173,6 +163,8 @@ namespace Xiaolu.Desktop {
             lastXingJiangOnline=xjOnline;lastXingJiangPort=port;
             object[] presetsSnapshot=new object[0];
             if(connected){
+                try{Preferences.RememberXingJiangProject(CurrentId,CurrentName);}
+                catch(Exception ex){AppendXingJiangLog("项目标识映射未能保存。"+ex.Message);}
                 var stored=Data.Items(Data.Get(Preferences.Project(CurrentId),"renderConfigs"));
                 if(stored.Length>0)presetsSnapshot=stored;
             }
@@ -207,31 +199,23 @@ namespace Xiaolu.Desktop {
             }
         }
 
-        static string BuildXingJiangHandoffJson(string projectName,string workspaceDir,string roughCutDir,string aspectHint,string[] files,bool autoStart){
-            return Data.Serialize(Data.Map(
-                "protocol",1,
-                "projectName",projectName??"",
-                "workspaceDir",workspaceDir??"",
-                "roughCutDir",roughCutDir??"",
-                "aspectHint",aspectHint??"",
-                "files",files??new string[0],
-                "autoStart",autoStart
-            ));
+        Task<Tuple<bool,string>> SendHandoff(string json){
+            int port;string exe;
+            if(!CheckXingJiangOnline(out port,out exe)||testMode)return Task.FromResult(Tuple.Create(false,"星酱未连接"));
+            return Task.Run(()=>XingJiangBridgeService.SendToPeer(port,json));
         }
 
         string BuildCurrentProjectHandoffJson(){
             string projDir=XingJiangBridgeService.ResolveProjectDirectory(Preferences.XingJiangProjectsRoot,CurrentName);
-            return BuildXingJiangHandoffJson(CurrentName,projDir,"","",new string[0],false);
+            return XingJiangBridgeService.HandoffJson(CurrentId,CurrentName,projDir,"","",new string[0],false);
         }
 
-        static string[] ListRoughCutVideos(string directory,DateTime minUtc){
+        static string[] ListRoughCutVideos(string directory){
             if(String.IsNullOrEmpty(directory)||!Directory.Exists(directory))return new string[0];
-            var all=Directory.GetFiles(directory)
+            return Directory.GetFiles(directory)
                 .Where(f=>RoughCutExtensions.Contains(Path.GetExtension(f).ToLowerInvariant()))
                 .OrderBy(f=>f,new NaturalComparer())
                 .ToArray();
-            if(minUtc==DateTime.MinValue)return all;
-            return all.Where(f=>File.GetLastWriteTimeUtc(f)>=minUtc).ToArray();
         }
 
         bool StartXingJiangProcess(string handoffJson){
@@ -280,28 +264,16 @@ namespace Xiaolu.Desktop {
                 if(!XingJiangBridgeService.IsXingJiangAutoLaunchPreset(preset))continue;
                 string target=Data.Text(item,"target");
                 if(String.IsNullOrWhiteSpace(target))continue;
-                string hint=XingJiangBridgeService.InferAspectHint(preset);
-                pendingRenderHandoff=new PendingRenderHandoff{
-                    ProjectId=projectId,
-                    ProjectName=CurrentName,
-                    DirectoryPath=target,
-                    AspectHint=hint,
-                    Preset=preset,
-                    QueuedUtc=DateTime.UtcNow.AddSeconds(-5)
-                };
-                if(hint!="")break;
+                pendingRenderProject=projectId;break;
             }
         }
 
-        internal void HandleResolveTickForXingJiang(object tick){
+        internal async Task HandleResolveTickForXingJiang(object tick){
             bool rendering=Data.Bool(tick,"rendering");
-            if(!wasResolveRendering&&rendering){
-                resolveRenderStartedUtc=DateTime.UtcNow.AddSeconds(-2);
-            }
             bool renderEnded=wasResolveRendering&&!rendering;
             wasResolveRendering=rendering;
-            CompleteRenderXingJiangHandoff(tick,renderEnded);
-            if(renderEnded)resolveRenderStartedUtc=DateTime.MinValue;
+            try{await CompleteRenderXingJiangHandoff(tick,renderEnded);}
+            catch(Exception ex){AppendXingJiangLog("粗剪交接未完成。"+ex.Message);SetStatus(ex.Message);}
             int port;string exe;
             bool online=CheckXingJiangOnline(out port,out exe);
             if(online!=lastXingJiangOnline||port!=lastXingJiangPort||(resolvePages.ContainsKey("星酱联动")&&resolvePages["星酱联动"].Visible)){
@@ -309,38 +281,40 @@ namespace Xiaolu.Desktop {
             }
         }
 
-        static string[] ResolveJobOutputVideoFiles(string targetDir,string outputFilename,DateTime sinceUtc){
+        static string[] ResolveJobOutputVideoFiles(string targetDir,string outputFilename){
             if(String.IsNullOrWhiteSpace(targetDir)||!Directory.Exists(targetDir))return new string[0];
             string cleanName=(outputFilename??"").Trim();
-            if(cleanName!=""){
-                string candidate=Path.Combine(targetDir,cleanName);
+            if(cleanName==""||cleanName.IndexOfAny(Path.GetInvalidFileNameChars())>=0)return new string[0];
+            try{
+                string candidate=Path.GetFullPath(Path.Combine(targetDir,cleanName));
                 string ext=Path.GetExtension(candidate).ToLowerInvariant();
                 if(RoughCutExtensions.Contains(ext)&&File.Exists(candidate))return new[]{candidate};
                 if(ext==""){
-                    foreach(string videoExt in RoughCutExtensions){
-                        string withExt=candidate+videoExt;
-                        if(File.Exists(withExt))return new[]{withExt};
-                    }
+                    var matches=RoughCutExtensions.Select(e=>candidate+e).Where(File.Exists).ToArray();
+                    if(matches.Length==1)return matches;
                 }
-            }
-            DateTime cutoff=sinceUtc>DateTime.MinValue?sinceUtc:DateTime.UtcNow.AddMinutes(-2);
-            return ListRoughCutVideos(targetDir,cutoff);
+            }catch(IOException){return new string[0];}catch(ArgumentException){return new string[0];}catch(NotSupportedException){return new string[0];}
+            return new string[0];
         }
 
-        void PushOrAutoLaunchRoughCuts(string projectName,string workspaceDir,string roughDir,string aspectHint,string[] files,string detail){
-            var sent=XingJiangBridgeService.SendRoughCuts(projectName,workspaceDir,roughDir,aspectHint,files,Preferences.XingJiangAutoStartBatch);
+        async Task PushOrAutoLaunchRoughCuts(string id,string projectName,string workspaceDir,string roughDir,string aspectHint,string[] files,string detail){
+            CheckContext(id);
+            string handoffJson=XingJiangBridgeService.HandoffJson(id,projectName,workspaceDir,roughDir,aspectHint,files,Preferences.XingJiangAutoStartBatch);
+            var sent=await SendHandoff(handoffJson);CheckContext(id);
             if(sent.Item1){
                 AppendXingJiangLog("渲染完成已推送星酱："+files.Length+" 个粗剪"+detail);
                 SetStatus("渲染完成并已推送 "+files.Length+" 个粗剪到星酱声幕");
                 return;
             }
-            string handoffJson=BuildXingJiangHandoffJson(projectName,workspaceDir,roughDir,aspectHint,files,Preferences.XingJiangAutoStartBatch);
-            TryAutoLaunchXingJiang("渲染完成且星酱未启动，已自动拉起并传入 "+files.Length+" 个粗剪"+detail,"渲染完成，已自动启动星酱声幕并载入粗剪...",handoffJson);
+            if(!TryAutoLaunchXingJiang("渲染完成且星酱未启动，已自动拉起并传入 "+files.Length+" 个粗剪"+detail,"渲染完成，已自动启动星酱声幕并载入粗剪...",handoffJson)){
+                string reason="星酱尚未确认接收"+detail+"，请核对后手动发送。"+sent.Item2;
+                AppendXingJiangLog(reason);SetStatus(reason);
+            }
         }
 
-        void PushCompletedXingJiangJobs(object[] completedJobs){
+        async Task PushCompletedXingJiangJobs(object[] completedJobs){
+            string id=CurrentId,name=CurrentName;
             string ws=XingJiangBridgeService.ResolveProjectDirectory(Preferences.XingJiangProjectsRoot,CurrentName);
-            DateTime sinceUtc=resolveRenderStartedUtc>DateTime.MinValue?resolveRenderStartedUtc:DateTime.UtcNow.AddMinutes(-2);
             var groups=new List<Tuple<string,string,string,List<string>>>();
             var groupIndex=new Dictionary<string,int>(StringComparer.OrdinalIgnoreCase);
             var seenFiles=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -349,16 +323,16 @@ namespace Xiaolu.Desktop {
                 string hint=XingJiangBridgeService.InferAspectHint(preset);
                 string targetDir=Data.Text(job,"targetDir").Trim();
                 string outputFilename=Data.Text(job,"outputFilename").Trim();
-                string key=preset+"|"+hint;
+                string key=preset+"|"+hint+"|"+targetDir;
                 int idx;
                 if(!groupIndex.TryGetValue(key,out idx)){
                     idx=groups.Count;
                     groupIndex[key]=idx;
                     groups.Add(Tuple.Create(preset,hint,targetDir,new List<string>()));
-                }else if(String.IsNullOrEmpty(groups[idx].Item3)&&!String.IsNullOrEmpty(targetDir)){
-                    groups[idx]=Tuple.Create(groups[idx].Item1,groups[idx].Item2,targetDir,groups[idx].Item4);
                 }
-                foreach(string f in ResolveJobOutputVideoFiles(targetDir,outputFilename,sinceUtc)){
+                var exact=await Task.Run(()=>ResolveJobOutputVideoFiles(targetDir,outputFilename));CheckContext(id);
+                if(exact.Length==0)AppendXingJiangLog("未找到可确认的渲染输出："+outputFilename+"　"+targetDir);
+                foreach(string f in exact){
                     if(seenFiles.Add(f))groups[idx].Item4.Add(f);
                 }
             }
@@ -367,41 +341,31 @@ namespace Xiaolu.Desktop {
                 var files=g.Item4.ToArray();
                 string presetDesc="（预设 "+preset+" / "+(hint==""?"自动比例":hint)+"）";
                 if(files.Length>0){
-                    PushOrAutoLaunchRoughCuts(CurrentName,ws,targetDir,hint,files,presetDesc);
+                    await PushOrAutoLaunchRoughCuts(id,name,ws,targetDir,hint,files,presetDesc);
                 }else{
-                    string handoffJson=BuildXingJiangHandoffJson(CurrentName,ws,"",hint,new string[0],false);
-                    if(!TryAutoLaunchXingJiang("渲染完成且星酱未启动，已自动拉起星酱声幕"+presetDesc,"渲染完成，已自动启动星酱声幕...",handoffJson)&&!String.IsNullOrEmpty(targetDir)){
-                        AppendXingJiangLog("渲染完成"+presetDesc+"，未找到对应输出视频文件："+targetDir);
-                    }
+                    AppendXingJiangLog("渲染完成"+presetDesc+"，未能确认对应视频，请核对输出目录："+targetDir);
                 }
             }
         }
 
-        void CompleteRenderXingJiangHandoff(object tick,bool renderEnded){
+        async Task CompleteRenderXingJiangHandoff(object tick,bool renderEnded){
             object jobsObj=Data.Get(tick,"xingJiangRenderJobs");
             if(jobsObj!=null){
                 var completedJobs=Data.Items(jobsObj)
                     .Where(j=>XingJiangBridgeService.IsXingJiangAutoLaunchPreset(Data.Text(j,"preset")))
                     .ToArray();
                 if(completedJobs.Length>0){
-                    pendingRenderHandoff=null;
+                    pendingRenderProject=null;
                     if(!Preferences.XingJiangAutoPushRender)return;
-                    PushCompletedXingJiangJobs(completedJobs);
+                    await PushCompletedXingJiangJobs(completedJobs);
                     return;
                 }
             }
             if(!renderEnded)return;
-            var watch=pendingRenderHandoff;
-            pendingRenderHandoff=null;
-            if(Preferences.XingJiangAutoPushRender&&watch!=null&&watch.ProjectId==CurrentId&&XingJiangBridgeService.IsXingJiangAutoLaunchPreset(watch.Preset)&&Directory.Exists(watch.DirectoryPath)){
-                var freshFiles=ListRoughCutVideos(watch.DirectoryPath,watch.QueuedUtc);
-                if(freshFiles.Length==0)freshFiles=ListRoughCutVideos(watch.DirectoryPath,DateTime.MinValue);
-                if(freshFiles.Length>0){
-                    string ws=XingJiangBridgeService.ResolveProjectDirectory(Preferences.XingJiangProjectsRoot,watch.ProjectName);
-                    string presetDesc="（预设 "+watch.Preset+" / "+(watch.AspectHint==""?"自动比例":watch.AspectHint)+"）";
-                    PushOrAutoLaunchRoughCuts(watch.ProjectName,ws,watch.DirectoryPath,watch.AspectHint,freshFiles,presetDesc);
-                }
-            }
+            string watch=pendingRenderProject;
+            pendingRenderProject=null;
+            if(Preferences.XingJiangAutoPushRender&&watch!=null&&watch==CurrentId)
+                AppendXingJiangLog("渲染已停止，当前没有确认完成的星酱输出，请核对渲染队列。");
         }
 
         void InitializeCurrentProjectFolder(){
@@ -427,12 +391,14 @@ namespace Xiaolu.Desktop {
             }catch(Exception error){SetStatus(error.Message);}
         }
 
-        void SendCurrentProjectRoughCuts(bool allowLaunchIfOffline){
+        async Task SendCurrentProjectRoughCuts(bool allowLaunchIfOffline){
+            if(!xjSendRoughBtn.Enabled)return;
+            xjSendRoughBtn.Enabled=false;string id=CurrentId;
             try{
                 string projDir=XingJiangBridgeService.ResolveProjectDirectory(Preferences.XingJiangProjectsRoot,CurrentName);
                 string roughDir=String.IsNullOrEmpty(projDir)?"":Path.Combine(projDir,"粗剪");
                 if(String.IsNullOrEmpty(roughDir)||!Directory.Exists(roughDir))throw new InvalidOperationException("当前项目尚未找到粗剪目录："+roughDir);
-                var files=ListRoughCutVideos(roughDir,DateTime.MinValue);
+                var files=await Task.Run(()=>ListRoughCutVideos(roughDir));CheckContext(id);
                 if(files.Length==0)throw new InvalidOperationException("粗剪目录中暂无视频文件："+roughDir);
                 string aspectHint="";
                 if(!String.IsNullOrEmpty(CurrentId)){
@@ -454,14 +420,15 @@ namespace Xiaolu.Desktop {
                         }
                     }
                 }
-                var sent=XingJiangBridgeService.SendRoughCuts(CurrentName,projDir,roughDir,aspectHint,files,Preferences.XingJiangAutoStartBatch);
+                string handoffJson=XingJiangBridgeService.HandoffJson(id,CurrentName,projDir,roughDir,aspectHint,files,Preferences.XingJiangAutoStartBatch);
+                var sent=await SendHandoff(handoffJson);CheckContext(id);
                 if(sent.Item1){
                     AppendXingJiangLog("已发送 "+files.Length+" 个粗剪到星酱声幕（"+CurrentName+"）");
                     SetStatus("已发送 "+files.Length+" 个粗剪到星酱声幕");
                     return;
                 }
+                int port;string exe;if(CheckXingJiangOnline(out port,out exe))throw new IOException(sent.Item2);
                 if(!allowLaunchIfOffline&&!UI.AskConfirm(this,CurrentPalette,"发送到星酱声幕","星酱声幕当前未启动（"+sent.Item2+"）。\n是否立即启动星酱声幕并载入这 "+files.Length+" 个粗剪视频？","立即启动","取消"))return;
-                string handoffJson=BuildXingJiangHandoffJson(CurrentName,projDir,roughDir,aspectHint,files,Preferences.XingJiangAutoStartBatch);
                 xjLastAutoLaunchUtc=DateTime.UtcNow;
                 StartXingJiangProcess(handoffJson);
                 AppendXingJiangLog("已启动星酱声幕并传入 "+files.Length+" 个粗剪视频");
@@ -470,20 +437,21 @@ namespace Xiaolu.Desktop {
                 AppendXingJiangLog("发送粗剪失败："+error.Message);
                 SetStatus(error.Message);
                 UI.ShowInfo(this,CurrentPalette,"星酱联动",error.Message,true);
-            }
+            }finally{xjSendRoughBtn.Enabled=true;}
         }
 
-        void OpenXingJiangWindow(){
+        async Task OpenXingJiangWindow(){
+            if(!xjLaunchBtn.Enabled)return;
+            xjLaunchBtn.Enabled=false;
             try{
                 int port;string exe;
                 if(CheckXingJiangOnline(out port,out exe)){
-                    string projDir=XingJiangBridgeService.ResolveProjectDirectory(Preferences.XingJiangProjectsRoot,CurrentName);
-                    var sent=XingJiangBridgeService.SendRoughCuts(CurrentName,projDir,"","",new string[0],false);
+                    var sent=await SendHandoff(BuildCurrentProjectHandoffJson());
                     if(sent.Item1){
                         AppendXingJiangLog("已切换到星酱声幕窗口并同步项目上下文");
                         SetStatus("星酱声幕已在运行并已同步项目上下文");
                         return;
-                    }
+                    }else throw new IOException(sent.Item2);
                 }
                 xjLastAutoLaunchUtc=DateTime.UtcNow;
                 StartXingJiangProcess(BuildCurrentProjectHandoffJson());
@@ -492,7 +460,7 @@ namespace Xiaolu.Desktop {
                 SyncXingJiangContext();
             }catch(Exception error){
                 UI.ShowInfo(this,CurrentPalette,"启动星酱",error.Message,true);
-            }
+            }finally{xjLaunchBtn.Enabled=true;}
         }
 
         async Task ImportLatestXingJiangOutputs(){
@@ -501,7 +469,7 @@ namespace Xiaolu.Desktop {
                 string projDir=XingJiangBridgeService.ResolveProjectDirectory(Preferences.XingJiangProjectsRoot,CurrentName);
                 string outDir=Path.Combine(projDir,"粗剪","智能修正输出");
                 if(!Directory.Exists(outDir))throw new InvalidOperationException("尚未找到智能修正输出目录："+outDir);
-                var result=await ImportXingJiangOutputsOnUi(CurrentName,outDir,new string[0],false);
+                var result=await ImportXingJiangOutputsOnUi(CurrentName,CurrentId,outDir,new string[0],false);
                 AppendXingJiangLog(Data.Text(result,"message"));
                 SetStatus(Data.Text(result,"message"));
             }catch(Exception error){
@@ -511,14 +479,14 @@ namespace Xiaolu.Desktop {
             }
         }
 
-        internal async Task<object> ImportXingJiangOutputsFromBridge(string projectName,string outputDir,string[] files){
+        internal async Task<object> ImportXingJiangOutputsFromBridge(string projectName,string expectedId,string outputDir,string[] files){
             if(!Preferences.XingJiangAutoImportOutputs)throw new InvalidOperationException("小鹿工具箱已关闭「收到星酱导出后自动导回达芬奇」开关。");
             if(IsDisposed||!IsHandleCreated)throw new InvalidOperationException("小鹿工具箱界面尚未就绪，请稍后再试。");
             var tcs=new TaskCompletionSource<object>();
             try{
                 BeginInvoke(new Action(async()=>{
                     try{
-                        var res=await ImportXingJiangOutputsOnUi(projectName,outputDir,files,true);
+                        var res=await ImportXingJiangOutputsOnUi(projectName,expectedId,outputDir,files,true);
                         tcs.TrySetResult(res);
                     }catch(Exception ex){
                         tcs.TrySetException(ex);
@@ -530,32 +498,29 @@ namespace Xiaolu.Desktop {
             return await tcs.Task.ConfigureAwait(false);
         }
 
-        async Task<object> ImportXingJiangOutputsOnUi(string projectName,string outputDir,string[] files,bool fromBridge){
+        async Task<object> ImportXingJiangOutputsOnUi(string projectName,string expectedId,string outputDir,string[] files,bool fromBridge){
             if(String.IsNullOrEmpty(CurrentId))throw new InvalidOperationException("达芬奇尚未连接项目。");
+            if(!String.IsNullOrEmpty(expectedId))CheckContext(expectedId);
+            if(fromBridge&&String.IsNullOrEmpty(expectedId)&&Preferences.AmbiguousXingJiangName(CurrentId,projectName))
+                throw new InvalidOperationException("已有同名的达芬奇项目。星酱回调未携带项目标识，请核对项目后手动导回。");
             if(!String.IsNullOrWhiteSpace(projectName)&&!String.Equals(projectName.Trim(),CurrentName.Trim(),StringComparison.OrdinalIgnoreCase)){
                 throw new InvalidOperationException("达芬奇当前项目为「"+CurrentName+"」，与星酱发来的「"+projectName+"」不一致。");
             }
-            var list=(files??new string[0]).Where(f=>!String.IsNullOrWhiteSpace(f)&&File.Exists(f)).ToList();
-            if(list.Count==0&&!String.IsNullOrWhiteSpace(outputDir)&&Directory.Exists(outputDir)){
-                string[] importExts={".srt",".wav",".mp4",".mov",".vtt"};
-                list=Directory.GetFiles(outputDir)
-                    .Where(f=>importExts.Contains(Path.GetExtension(f).ToLowerInvariant()))
-                    .OrderBy(f=>f,new NaturalComparer())
-                    .ToList();
-            }
-            if(list.Count==0)throw new InvalidOperationException("输出目录中没有可导入的 .srt / .wav 文件。");
+            string projectId=CurrentId;
+            var list=await Task.Run(()=>XingJiangBridgeService.OutputFiles(outputDir,files,fromBridge));
+            CheckContext(projectId);
 
             string prefBin=Preferences.XingJiangTargetBin;
             string targetId="",binName="智能修正输出";
             if(prefBin=="__ROOT__"){
                 binName="";
-            }else if(prefBin!=""&&prefBin!="__AUTO__"){
+            }else if(prefBin!=""&&prefBin!="__AUTO__"&&prefBin!="智能修正输出"){
                 targetId=prefBin;
                 binName="";
             }
 
             var result=await RunCommand("import_to_bin",Data.Map("targetId",targetId,"binName",binName,"files",list.ToArray()),false);
-            if(result==null)throw new InvalidOperationException("工具箱当前正忙或正在退出，未能导入达芬奇，请稍后重试。");
+            if(result==null)throw new InvalidOperationException("导回未完成。"+statusLabel.Text);
             string msg=Data.Text(result,"message");
             AppendXingJiangLog((fromBridge?"[自动回导] ":"")+msg);
             SetStatus(msg);
@@ -590,11 +555,12 @@ namespace Xiaolu.Desktop {
             var reloaded=Settings.Load();
             Check(reloaded.XingJiangProjectsRoot==root&&reloaded.XingJiangTemplateDir==tpl&&reloaded.XingJiangTargetBin=="__AUTO__","XingJiang settings persist");
 
-            int testPort=28991;
+            var probe=new System.Net.Sockets.TcpListener(System.Net.IPAddress.Loopback,0);
+            probe.Start();int testPort=((System.Net.IPEndPoint)probe.LocalEndpoint).Port;probe.Stop();
             string ctxPath=Path.Combine(folder,"ctx.json");
             string receivedProj="";string[] receivedFiles=null;
             using(var svc=new XingJiangBridgeService(testPort,ctxPath)){
-                svc.StartHttp(async(pName,outDir,files)=>{receivedProj=pName;receivedFiles=files;await Task.Yield();return Data.Map("imported",files.Length,"message","已导入 "+files.Length+" 个文件");});
+                svc.StartHttp(async(pName,pId,outDir,files)=>{receivedProj=pName;receivedFiles=files;await Task.Yield();return Data.Map("imported",files.Length,"message","已导入 "+files.Length+" 个文件");});
                 var snap=Data.Map(
                     "connected",true,"projectId","p-146","projectName","清冷权臣好好亲",
                     "timelines",new object[0],
@@ -605,13 +571,19 @@ namespace Xiaolu.Desktop {
                 );
                 XingJiangBridge=svc;
                 ApplySnapshot(snap);
+                Preferences.RememberXingJiangProject("p-other","清冷权臣好好亲");
+                bool rejected=false;
+                try{await ImportXingJiangOutputsOnUi("清冷权臣好好亲","",proj,new string[0],true);}
+                catch(InvalidOperationException ex){rejected=ex.Message.Contains("同名");}
+                Check(rejected,"ambiguous legacy callback stops before reading files or contacting Resolve");
                 Check(xjLogArea.Editor.Text.Contains("已自动为当前项目安装星酱预设：星酱横屏、星酱竖屏"),"snapshot logs auto-installed XingJiang presets");
                 if(xjProjectsRootBox!=null)xjProjectsRootBox.Text=root;
                 if(xjTemplateBox!=null)xjTemplateBox.Text=tpl;
                 SyncXingJiangContext();
                 Check(File.Exists(ctxPath)&&Data.Text(Data.Parse(File.ReadAllText(ctxPath,System.Text.Encoding.UTF8)),"projectName")=="清冷权臣好好亲","context json written");
 
-                if(svc.HttpListening){
+                Check(svc.HttpListening,"isolated HTTP listener bound to the test port");
+                {
                     var req=(System.Net.HttpWebRequest)System.Net.WebRequest.Create("http://127.0.0.1:"+testPort+"/api/context");
                     req.Timeout=2000;
                     using(var resp=(System.Net.HttpWebResponse)await req.GetResponseAsync())
@@ -664,25 +636,28 @@ namespace Xiaolu.Desktop {
 
                 xjLastAutoLaunchUtc=DateTime.MinValue;
                 NotifyRenderQueued("p-146",new[]{Data.Map("preset","Audio Only","target",Path.Combine(proj,"粗剪"))});
-                HandleResolveTickForXingJiang(Data.Map("rendering",true));
-                HandleResolveTickForXingJiang(Data.Map("rendering",false));
+                await HandleResolveTickForXingJiang(Data.Map("rendering",true));
+                await HandleResolveTickForXingJiang(Data.Map("rendering",false));
                 Check(launches.Count==1,"audio render completion never auto-launches XingJiang");
 
                 xjLastAutoLaunchUtc=DateTime.MinValue;
                 NotifyRenderQueued("p-146",new[]{Data.Map("preset","33","target",Path.Combine(proj,"粗剪"))});
-                HandleResolveTickForXingJiang(Data.Map("rendering",true));
-                HandleResolveTickForXingJiang(Data.Map("rendering",false));
+                await HandleResolveTickForXingJiang(Data.Map("rendering",true));
+                await HandleResolveTickForXingJiang(Data.Map("rendering",false));
                 Check(launches.Count==1,"non-XingJiang preset queued render never auto-launches XingJiang");
 
                 xjLastAutoLaunchUtc=DateTime.MinValue;
                 NotifyRenderQueued("p-146",new[]{Data.Map("preset","星酱横屏","target",Path.Combine(proj,"粗剪"))});
-                HandleResolveTickForXingJiang(Data.Map("rendering",true));
-                HandleResolveTickForXingJiang(Data.Map("rendering",false));
+                await HandleResolveTickForXingJiang(Data.Map("rendering",true));
+                await HandleResolveTickForXingJiang(Data.Map("rendering",false));
+                Check(launches.Count==1,"no delivery based only on the rendering stop flag");
+                await HandleResolveTickForXingJiang(Data.Map("rendering",false,"xingJiangRenderJobs",new object[]{
+                    Data.Map("jobId","j-landscape","preset","星酱横屏","targetDir",Path.Combine(proj,"粗剪"),"outputFilename","53.mp4")}));
                 Check(launches.Count==2&&launches[1].Contains("16:9")&&launches[1].Contains("53.mp4"),"XingJiang landscape render completion launches offline XingJiang with rough cuts");
 
                 xjLastAutoLaunchUtc=DateTime.MinValue;
-                HandleResolveTickForXingJiang(Data.Map("rendering",true,"xingJiangRenderJobs",new object[0]));
-                HandleResolveTickForXingJiang(Data.Map("rendering",false,"xingJiangRenderJobs",new object[0]));
+                await HandleResolveTickForXingJiang(Data.Map("rendering",true,"xingJiangRenderJobs",new object[0]));
+                await HandleResolveTickForXingJiang(Data.Map("rendering",false,"xingJiangRenderJobs",new object[0]));
                 Check(launches.Count==2,"standalone non-XingJiang render completion does not launch XingJiang");
 
                 string dlDir=Path.Combine(folder,"downloads");
@@ -690,15 +665,20 @@ namespace Xiaolu.Desktop {
                 File.WriteAllText(Path.Combine(dlDir,"79.mp4"),"rendered",System.Text.Encoding.UTF8);
                 File.WriteAllText(Path.Combine(dlDir,"unrelated.mp4"),"old-other",System.Text.Encoding.UTF8);
                 xjLastAutoLaunchUtc=DateTime.MinValue;
-                HandleResolveTickForXingJiang(Data.Map("rendering",true,"xingJiangRenderJobs",new object[0]));
-                HandleResolveTickForXingJiang(Data.Map("rendering",false,"xingJiangRenderJobs",new object[]{
+                await HandleResolveTickForXingJiang(Data.Map("rendering",true,"xingJiangRenderJobs",new object[0]));
+                await HandleResolveTickForXingJiang(Data.Map("rendering",false,"xingJiangRenderJobs",new object[]{
                     Data.Map("jobId","j-xj-1","preset","星酱竖屏","targetDir",dlDir,"outputFilename","79.mp4","timelineName","79")
                 }));
                 Check(launches.Count==3&&launches[2].Contains("9:16")&&launches[2].Contains("79.mp4")&&!launches[2].Contains("unrelated.mp4"),"Resolve queue XingJiang portrait job launches with exact rendered file only");
+                Check(Data.Text(Data.Parse(launches[2]),"roughCutDir")==""&&Data.Items(Data.Get(Data.Parse(launches[2]),"files")).Length==1,"explicit files cannot fall back to a whole directory in the peer");
+                Check(ResolveJobOutputVideoFiles(dlDir,"").Length==0&&ResolveJobOutputVideoFiles(dlDir,"unknown.mp4").Length==0,"missing output does not send other videos");
+                Check(ResolveJobOutputVideoFiles(dlDir,"79").Length==1&&ResolveJobOutputVideoFiles(dlDir,Path.Combine(dlDir,"79.mp4")).Length==0,"unique native basename accepted and external paths rejected");
+                File.WriteAllText(Path.Combine(dlDir,"79.mov"),"fixture");
+                Check(ResolveJobOutputVideoFiles(dlDir,"79").Length==0,"ambiguous extension requires manual review");
 
                 xjLastAutoLaunchUtc=DateTime.MinValue;
                 xjAutoPushCheck.Checked=false;
-                HandleResolveTickForXingJiang(Data.Map("rendering",false,"xingJiangRenderJobs",new object[]{
+                await HandleResolveTickForXingJiang(Data.Map("rendering",false,"xingJiangRenderJobs",new object[]{
                     Data.Map("jobId","j-xj-2","preset","星酱横屏","targetDir",dlDir,"outputFilename","79.mp4","timelineName","79")
                 }));
                 Check(launches.Count==3,"unchecked auto-push skips auto-launch even for XingJiang preset");
@@ -708,14 +688,14 @@ namespace Xiaolu.Desktop {
                 xjLastAutoLaunchUtc=DateTime.MinValue;
                 xjAutoPushCheck.Checked=false;
                 xjAutoPushCheck.Checked=true;
-                HandleResolveTickForXingJiang(Data.Map("rendering",true));
-                HandleResolveTickForXingJiang(Data.Map("rendering",false));
+                await HandleResolveTickForXingJiang(Data.Map("rendering",true));
+                await HandleResolveTickForXingJiang(Data.Map("rendering",false));
                 Check(launches.Count==3,"no auto-launch when XingJiang is already online");
             }finally{
                 XingJiangOnlineCheckerForTest=null;
                 XingJiangAutoLauncherForTest=null;
                 xjLastAutoLaunchUtc=DateTime.MinValue;
-                pendingRenderHandoff=null;
+                pendingRenderProject=null;
                 wasResolveRendering=false;
                 mockOnline=false;
                 SyncXingJiangContext();

@@ -9,6 +9,19 @@ using System.Threading;
 using System.Threading.Tasks;
 
 namespace Xiaolu.Desktop {
+    internal sealed partial class Settings {
+        internal void RememberXingJiangProject(string id,string name){
+            if(String.IsNullOrWhiteSpace(id)||String.IsNullOrWhiteSpace(name))return;
+            var project=Data.Obj(Project(id));
+            var names=Data.Items(Data.Get(project,"xingJiangProjectNames")).OfType<string>().ToList();
+            if(names.Contains(name.Trim(),StringComparer.OrdinalIgnoreCase))return;
+            names.Add(name.Trim());project["xingJiangProjectNames"]=names.ToArray();Projects[id]=project;Save();
+        }
+        internal bool AmbiguousXingJiangName(string id,string name){
+            return Projects.Any(p=>p.Key!=id&&Data.Items(Data.Get(p.Value,"xingJiangProjectNames")).OfType<string>()
+                .Contains((name??"").Trim(),StringComparer.OrdinalIgnoreCase));
+        }
+    }
     internal sealed class XingJiangBridgeService:IDisposable {
         internal const int Port=18799;
         internal static readonly string BridgeDir=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"XiaoluToolbox","xingjiang_bridge");
@@ -20,7 +33,7 @@ namespace Xiaolu.Desktop {
         CancellationTokenSource cts;
         string lastContextSignature="";
         string latestContextJson="{}";
-        Func<string,string,string[],Task<object>> onImportOutputs;
+        Func<string,string,string,string[],Task<object>> onImportOutputs;
 
         internal int BoundPort {get{return boundPort;}}
         int boundPort=Port;
@@ -34,7 +47,7 @@ namespace Xiaolu.Desktop {
 
         internal bool HttpListening {get{return listener!=null&&listener.IsListening;}}
 
-        internal void StartHttp(Func<string,string,string[],Task<object>> importHandler){
+        internal void StartHttp(Func<string,string,string,string[],Task<object>> importHandler){
             onImportOutputs=importHandler;
             if(listener!=null)return;
             try{
@@ -54,7 +67,7 @@ namespace Xiaolu.Desktop {
             string projDir=ResolveProjectDirectory(projectsRoot,cleanName);
             string roughDir=String.IsNullOrEmpty(projDir)?"":Path.Combine(projDir,"粗剪");
             string outDir=String.IsNullOrEmpty(roughDir)?"":Path.Combine(roughDir,"智能修正输出");
-            string sig=String.Join("|",new[]{connected?"1":"0",projectId??"",cleanName,projDir,outDir,templateDir??""});
+            string sig=Data.Serialize(new object[]{connected,projectId,cleanName,projDir,outDir,templateDir,renderConfigs??new object[0]});
             var payload=Data.Map(
                 "protocol",1,
                 "updatedUtc",DateTime.UtcNow.ToString("o"),
@@ -73,9 +86,25 @@ namespace Xiaolu.Desktop {
             lock(gate){
                 latestContextJson=json;
                 if(sig==lastContextSignature)return;
-                lastContextSignature=sig;
+                try{SettingsFile.Write(contextFile,json);lastContextSignature=sig;}catch(IOException){}catch(UnauthorizedAccessException){}
             }
-            try{SettingsFile.Write(contextFile,json);}catch{}
+        }
+
+        internal static string[] OutputFiles(string directory,string[] files,bool fromBridge){
+            var extensions=new[]{".srt",".wav",".mp4",".mov",".vtt"};
+            var explicitFiles=(files??new string[0]).Where(f=>!String.IsNullOrWhiteSpace(f)).ToArray();
+            if(explicitFiles.Length>0){
+                var paths=explicitFiles.Select(Path.GetFullPath).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+                foreach(string path in paths){
+                    if(!File.Exists(path))throw new FileNotFoundException("星酱指定的输出文件不可用："+path);
+                }
+                return paths;
+            }
+            if(!fromBridge&&!String.IsNullOrWhiteSpace(directory)){
+                var found=Directory.GetFiles(directory).Where(f=>extensions.Contains(Path.GetExtension(f),StringComparer.OrdinalIgnoreCase)).OrderBy(f=>f,new NaturalComparer()).ToArray();
+                if(found.Length>0)return found;
+            }
+            throw new IOException("没有收到可导回的输出文件。");
         }
 
         async Task AcceptLoop(HttpListener server,CancellationToken token){
@@ -107,14 +136,17 @@ namespace Xiaolu.Desktop {
                         body=await reader.ReadToEndAsync().ConfigureAwait(false);
                     }
                     var req=Data.Parse(body);
+                    if(Data.Get(req,"protocol")!=null&&Data.Number(req,"protocol")!=1)throw new InvalidOperationException("不支持的星酱联动协议版本。");
                     string projectName=Data.Text(req,"projectName");
+                    string projectId=Data.Text(req,"projectId");
+                    if(String.IsNullOrWhiteSpace(projectName)&&String.IsNullOrWhiteSpace(projectId))throw new InvalidOperationException("导回请求缺少项目名称或标识。");
                     string outputDir=Data.Text(req,"outputDir");
                     string[] files=Data.Items(Data.Get(req,"files")).Select(f=>Convert.ToString(f)??"").Where(f=>f!="").ToArray();
                     if(onImportOutputs==null){
                         WriteJson(ctx.Response,503,Data.Serialize(Data.Map("ok",false,"error","达芬奇联动服务尚未就绪")));
                         return;
                     }
-                    var result=await onImportOutputs(projectName,outputDir,files).ConfigureAwait(false);
+                    var result=await onImportOutputs(projectName,projectId,outputDir,files).ConfigureAwait(false);
                     WriteJson(ctx.Response,200,Data.Serialize(Data.Map("ok",true,"message",Data.Text(result,"message"),"result",result)));
                     return;
                 }
@@ -171,36 +203,22 @@ namespace Xiaolu.Desktop {
             string root=(projectsRoot??"").Trim();
             string clean=(projectName??"").Trim();
             if(root==""||clean=="")return "";
-            string invalid=new string(Path.GetInvalidFileNameChars());
-            string safe=clean;
-            foreach(char ch in invalid)safe=safe.Replace(ch.ToString(),"");
-            string direct=Path.Combine(root,clean);
-            if(Directory.Exists(direct))return direct;
-            string wrapped=Path.Combine(root,"《"+clean+"》");
-            if(Directory.Exists(wrapped))return wrapped;
-            if(safe!=""&&safe!=clean){
-                string safeDir=Path.Combine(root,safe);
-                if(Directory.Exists(safeDir))return safeDir;
-            }
-            return direct;
+            string safe=new string(clean.Where(ch=>!Path.GetInvalidFileNameChars().Contains(ch)).ToArray()).TrimEnd(' ','.');
+            if(safe.Length==0)return "";
+            string direct=Path.Combine(root,safe);
+            string wrapped=Path.Combine(root,"《"+safe+"》");
+            return !Directory.Exists(direct)&&Directory.Exists(wrapped)?wrapped:direct;
         }
 
-        internal static Tuple<bool,string> SendRoughCuts(string projectName,string workspaceDir,string roughCutDir,string aspectHint,string[] files,bool autoStart){
-            int port;string exe;
-            if(!IsXingJiangOnline(out port,out exe))return Tuple.Create(false,"星酱声幕未运行");
+        internal static string HandoffJson(string projectId,string projectName,string workspaceDir,string roughCutDir,string aspectHint,string[] files,bool autoStart){
+            return Data.Serialize(Data.Map("protocol",1,"projectId",projectId??"","projectName",projectName??"","workspaceDir",workspaceDir??"",
+                "roughCutDir",files!=null&&files.Length>0?"":roughCutDir??"","aspectHint",aspectHint??"","files",files??new string[0],"autoStart",autoStart));
+        }
+        internal static Tuple<bool,string> SendToPeer(int port,string json){
             try{
-                string json=Data.Serialize(Data.Map(
-                    "protocol",1,
-                    "projectName",projectName??"",
-                    "workspaceDir",workspaceDir??"",
-                    "roughCutDir",roughCutDir??"",
-                    "aspectHint",aspectHint??"",
-                    "files",files??new string[0],
-                    "autoStart",autoStart
-                ));
                 byte[] bytes=Encoding.UTF8.GetBytes(json);
                 var req=(HttpWebRequest)WebRequest.Create("http://127.0.0.1:"+port+"/api/handoff");
-                req.Method="POST";
+                req.Method="POST";req.Proxy=null;req.AllowAutoRedirect=false;
                 req.ContentType="application/json; charset=utf-8";
                 req.ContentLength=bytes.Length;
                 req.Timeout=2000;
@@ -209,7 +227,7 @@ namespace Xiaolu.Desktop {
                 using(var resp=(HttpWebResponse)req.GetResponse())
                 using(var r=new StreamReader(resp.GetResponseStream(),Encoding.UTF8)){
                     var res=Data.Parse(r.ReadToEnd());
-                    return Tuple.Create(Data.Bool(res,"ok"),Data.Text(res,"message"));
+                    return Tuple.Create(resp.StatusCode==HttpStatusCode.OK&&Data.Bool(res,"ok"),Data.Text(res,"message"));
                 }
             }catch(Exception error){
                 return Tuple.Create(false,"发送失败："+error.Message);

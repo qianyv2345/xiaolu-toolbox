@@ -105,7 +105,9 @@ namespace Xiaolu.Desktop {
             var selected=Chosen();string projectId=CurrentId;var dialog=UI.Dialog(this,"小鹿的妙妙工具箱 · 渲染预设与目录",1100,720);var layout=UI.Stack(dialog,48,0,66,50);
             var choose=UI.Button("选择渲染目录",null,160);var clone=UI.Button("复制配置",null,110);var remove=UI.Button("删除配置",null,110);var refresh=UI.Button("刷新预设",null,110);
             var stems=UI.Button("分轨 WAV",(s,e)=>{using(var child=CreateAudioStemsDialog())child.ShowDialog(dialog);},130);stems.Name="AudioStemsOpen";
-            layout.Controls.Add(UI.WrapRow(48,choose,clone,remove,refresh,stems),0,0);
+            var preflight=new SoftCheckBox{Text="入队前质检",AutoSize=true,Checked=Data.Bool(Preferences.Project(projectId),"renderQualityCheck"),Name="RenderQualityCheck"};
+            preflight.CheckedChanged+=(s,e)=>{var p=Data.Obj(Preferences.Project(projectId));p["renderQualityCheck"]=preflight.Checked;Preferences.Projects[projectId]=p;Preferences.Save();};
+            layout.Controls.Add(UI.WrapRow(48,choose,clone,remove,refresh,stems,preflight),0,0);
             var grid=UI.Grid();grid.Name="RenderConfigGrid";grid.ReadOnly=false;UI.CheckColumn(grid);UI.Column(grid,"preset","渲染预设",130);UI.Column(grid,"directory","渲染目录",300);grid.Columns[1].ReadOnly=true;grid.Columns[2].ReadOnly=true;grid.Columns[0].ReadOnly=false;
             var stored=Data.Items(Data.Get(Preferences.Project(projectId),"renderConfigs"));foreach(var config in stored)if(Presets.Contains(Data.Text(config,"preset")))grid.Rows.Add(Data.Bool(config,"checked"),Data.Text(config,"preset"),Data.Text(config,"target"));
             foreach(string preset in Presets)if(!grid.Rows.Cast<DataGridViewRow>().Any(row=>Convert.ToString(row.Cells[1].Value)==preset))grid.Rows.Add(false,preset,"");layout.Controls.Add(grid,0,1);
@@ -183,8 +185,17 @@ namespace Xiaolu.Desktop {
                     if(missingTarget!=null)throw new InvalidOperationException("渲染目录不存在："+missingTarget);
                     CheckContext(projectId);if(submit==null&&busy)throw new InvalidOperationException("后台正在处理其他任务，请稍候再试。");var prefs=Data.Obj(Preferences.Project(projectId));prefs["renderAutoStart"]=autoStart;Preferences.Projects[projectId]=prefs;Preferences.Save();
                     cancelFile=Path.Combine(Path.GetTempPath(),"xiaolu-render-"+Guid.NewGuid().ToString("N")+".stop");close.Enabled=true;close.Text="停止添加";
-                    var args=Data.Map("ids",selected.Select(t=>t.Id).ToArray(),"configs",configs,"autoStart",autoStart,"cancelFile",cancelFile,"tempDir",Path.GetDirectoryName(cancelFile));
+                    var args=Data.Obj(Data.Map("ids",selected.Select(t=>t.Id).ToArray(),"configs",configs,"autoStart",autoStart,"cancelFile",cancelFile,"tempDir",Path.GetDirectoryName(cancelFile)));
+                    if(preflight.Checked){args["qualityRules"]=QualityRules(projectId);args["audioRoles"]=Data.Get(Preferences.Project(projectId),"audioRoles");}
                     var result=submit==null?await RunCommand("render",args,false):await submit(args);
+                    if(Data.Text(result,"gateStatus")=="warnings"&&!File.Exists(cancelFile)&&ReviewRenderFindings(dialog,result,true)){
+                        CheckContext(projectId);args["acceptedWarnings"]=Data.Text(result,"warningKey");
+                        result=submit==null?await RunCommand("render",args,false):await submit(args);
+                    }
+                    if(Data.Text(result,"gateStatus")!=""){
+                        if(Data.Text(result,"gateStatus")=="blocked")ReviewRenderFindings(dialog,result,false);
+                        message.Text="此次没有加入渲染任务。"+Data.Text(result,"message");return;
+                    }
                     if(result!=null){queuedAny=Data.Number(result,"added")>0;if(queuedAny&&submit==null)NotifyRenderQueued(projectId,configs);message.Text=Data.Text(result,"message");if(!Data.Bool(result,"stopped")&&Data.Number(result,"failed")==0&&String.IsNullOrEmpty(Data.Text(result,"restoreWarning"))&&(!autoStart||Data.Bool(result,"renderStarted"))){working=false;dialog.Close();}else if(queuedAny){queue.Text="已有任务加入队列";message.Text+="\r\n请到达芬奇渲染队列检查；本窗口已禁止重复添加。";}}
                     else{queuedAny=true;queue.Text="请先核对队列";message.Text+="\r\n添加结果未确认，请核对达芬奇队列后再重新打开，避免重复添加。";}
                 }catch(Exception error){if(!dialog.IsDisposed)message.Text=error.Message;}finally{if(cancelFile!=null){try{File.Delete(cancelFile);}catch{}cancelFile=null;}if(!dialog.IsDisposed){setWorking(false);close.Enabled=true;close.Text="关闭";}}

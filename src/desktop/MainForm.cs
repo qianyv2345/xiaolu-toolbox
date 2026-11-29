@@ -12,6 +12,7 @@ using System.Windows.Forms;
 namespace Xiaolu.Desktop {
     internal sealed partial class MainForm:ThemedForm {
         internal readonly Settings Preferences;internal readonly ResolveBackend Backend;
+        readonly TaskHistory taskHistory=new TaskHistory(Path.Combine(Settings.Folder,"任务记录.json"));
         internal readonly List<Timeline> Timelines=new List<Timeline>();internal readonly List<MediaFolder> Folders=new List<MediaFolder>();
         internal string[] Presets=new string[0];internal string CurrentId="",CurrentName="";
         internal Palette CurrentPalette;internal DataGridView TimelineGrid;internal ComboBox FolderFilter;internal TextBox Search;
@@ -42,7 +43,7 @@ namespace Xiaolu.Desktop {
             ConfigureRecordingTray();
             if(!testMode){
                 XingJiangBridge=new XingJiangBridgeService();
-                XingJiangBridge.StartHttp((proj,outDir,files)=>ImportXingJiangOutputsFromBridge(proj,outDir,files));
+                XingJiangBridge.StartHttp(ImportXingJiangOutputsFromBridge);
                 SyncXingJiangContext();
             }
             timer=new System.Windows.Forms.Timer{Interval=1000};timer.Tick+=async(s,e)=>{if(wake!=null&&wake.WaitOne(0))Restore();if(!testMode){await ProcessExplorerImport();await PollAsync();}};timer.Start();
@@ -164,7 +165,7 @@ namespace Xiaolu.Desktop {
             if(name=="星酱联动")SyncXingJiangContext();
         }
         void BuildTimelines(){
-            var layout=UI.Stack(ResolvePage("时间线"),168,0,34);layout.Padding=new Padding(0,10,0,12);
+            var layout=UI.Stack(ResolvePage("时间线"),168,0,48);layout.Padding=new Padding(0,10,0,12);
             RoundCardPanel tlCard;
             var cardTable=UI.CardStack(out tlCard,14,10,true,12,48,46,44);
             tlCard.Margin=new Padding(0,0,0,10);
@@ -192,7 +193,12 @@ namespace Xiaolu.Desktop {
             TimelineGrid.CellMouseEnter+=(s,e)=>{if(dragging&&Control.MouseButtons==MouseButtons.Left&&e.RowIndex>=0&&e.ColumnIndex==0)SetChecked(e.RowIndex,dragValue);};
             TimelineGrid.MouseUp+=(s,e)=>dragging=false;TimelineGrid.MouseLeave+=(s,e)=>{if(Control.MouseButtons!=MouseButtons.Left)dragging=false;};
             TimelineGrid.ColumnHeaderMouseClick+=(s,e)=>{if(e.ColumnIndex==0){bool all=VisibleTimelines().All(t=>t.Checked);foreach(var t in VisibleTimelines())t.Checked=!all;BuildTimelineRows();}else if(e.ColumnIndex==1||e.ColumnIndex==2){if(sortColumn==e.ColumnIndex)descending=!descending;else{sortColumn=e.ColumnIndex;descending=false;}BuildTimelineRows();}};
-            layout.Controls.Add(TimelineGrid,0,1);selectionLabel=UI.Label("已勾选 0 条",1000);layout.Controls.Add(selectionLabel,0,2);
+            layout.Controls.Add(TimelineGrid,0,1);selectionLabel=UI.Label("已勾选 0 条",240);
+            var qc=UI.Button("时间线质检",(s,e)=>OpenTimelineQuality(),128);
+            var roles=UI.Button("音轨角色",(s,e)=>OpenAudioRoles(),110);
+            var media=UI.Button("查找媒体池素材",(s,e)=>OpenMediaBin(),148);
+            var history=UI.Button("任务记录",(s,e)=>OpenTaskHistory(),104);
+            layout.Controls.Add(UI.FlexRow(new Control[]{selectionLabel,history,media,roles,qc},100,0,0,0,0),0,2);
         }
         IEnumerable<Timeline> VisibleTimelines(){string folder=FolderFilter==null||FolderFilter.SelectedIndex<=0?"":Convert.ToString(FolderFilter.SelectedItem);string search=Search==null?"":Search.Text.Trim();return Timelines.Where(t=>(folder==""||t.Folder==folder)&&(search==""||t.Name.IndexOf(search,StringComparison.OrdinalIgnoreCase)>=0));}
         internal void BuildTimelineRows(){
@@ -304,22 +310,41 @@ namespace Xiaolu.Desktop {
             if(busy){SetStatus("任务正在处理中，请等待完成。");return null;}if(CurrentId==""){SetStatus("请先连接达芬奇并打开项目。");return null;}
             busy=true;syncPendingMessage=syncPending;UpdateSyncControls();
             progress.Visible=!isSync;progress.Value=0;string id=CurrentId;
+            string taskId=null,commandError=null;object outcome=null;
+            bool record=TaskHistory.Supports(action);
             if(isSync)SetStatus("");
             try{
-                var result=await (submit==null?Backend.Call(action,id,args):submit());
+                if(record){
+                    string projectName=CurrentName;taskId=await Task.Run(()=>taskHistory.Begin(action,id,projectName,args));
+                    CheckContext(id);
+                }
+                var result=await (submit==null?Backend.Call(action,id,args):submit());outcome=result;
+                if(CurrentId!=id)throw new InvalidOperationException("项目已切换，请回到原项目核对本次处理结果。");
                 if(isSync){
                     if(CurrentId==id)UpdateSync(Data.Get(result,"sync"));
                 }else{
                     ApplyResults(Data.Get(result,"results"));
                     if(refresh)await RefreshCatalog(false);
                 }
-                SetStatus(Data.Text(result,"message"));return result;
+                SetStatus(Data.Text(result,"message"));
             }
-            catch(Exception error){SetStatus(error.Message);if(OperationError!=null)OperationError(error.Message);return null;}
-            finally{busy=false;syncPendingMessage="";progress.Visible=false;UpdateSyncControls();}
+            catch(Exception error){commandError=error.Message;SetStatus(error.Message);if(OperationError!=null)OperationError(error.Message);}
+            try{
+                if(taskId!=null)await Task.Run(()=>taskHistory.Finish(taskId,outcome,commandError));
+                if(record&&!String.IsNullOrEmpty(taskHistory.Notice))SetStatus(statusLabel.Text+"　"+taskHistory.Notice);
+                return commandError==null?outcome:null;
+            }finally{busy=false;syncPendingMessage="";progress.Visible=false;UpdateSyncControls();}
         }
         internal event Action<string> OperationError;
-        void ApplyResults(object values){foreach(var result in Data.Items(values)){var t=Timelines.FirstOrDefault(item=>item.Id==Data.Text(result,"id"));if(t!=null)t.Result=Data.Text(result,"message");}BuildTimelineRows();}
+        void ApplyResults(object values){
+            var results=Data.Items(values);if(results.Length==0)return;
+            var byId=Timelines.ToDictionary(t=>t.Id);bool changed=false;
+            foreach(var result in results){
+                Timeline t;if(!byId.TryGetValue(Data.Text(result,"id"),out t))continue;
+                string message=Data.Text(result,"message");if(t.Result!=message){t.Result=message;changed=true;}
+            }
+            if(changed)BuildTimelineRows();
+        }
         internal async Task RefreshCatalog(bool report){
             if(polling){if(report)SetStatus("正在刷新连接，请稍候。");return;}
             polling=true;try{var snapshot=await Backend.Call("snapshot","");ApplySnapshot(snapshot);if(report)SetStatus(CurrentId==""?"已连接达芬奇，请打开项目。":"时间线已刷新");}
@@ -331,7 +356,7 @@ namespace Xiaolu.Desktop {
             try{
                 var state=await Backend.Call("tick","");string id=Data.Text(state,"projectId");
                 if(id!=CurrentId){polling=false;await RefreshCatalog(false);return;}
-                UpdateStatus(state);UpdateSync(Data.Get(state,"sync"));HandleResolveTickForXingJiang(state);string exportProgress=Data.Text(state,"exportProgress");if(exportProgress!="")SetStatus(exportProgress);
+                UpdateStatus(state);UpdateSync(Data.Get(state,"sync"));await HandleResolveTickForXingJiang(state);string exportProgress=Data.Text(state,"exportProgress");if(exportProgress!="")SetStatus(exportProgress);
             }catch(Exception error){
                 if(error is BackendCommandException){homeState.Text=error.Message;SetStatus("达芬奇暂时无法响应，稍后重试："+error.Message);return;}
                 Backend.Reset("poll failure: "+error.GetType().Name+": "+error.Message);if(CurrentId!="")ApplySnapshot(Data.Map("connected",false,"projectId","","projectName","","timelines",new object[0],"folders",new object[0],"presets",new object[0],"sync",Data.Map("state","paused","message","连接中断，等待重新连接后恢复本次自动同步","rows",new object[0])));

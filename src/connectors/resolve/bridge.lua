@@ -42,7 +42,7 @@ end
 local function identity(obj)
     if not obj then return '' end
     local ok,value=pcall(function() return obj:GetUniqueId() end)
-    return ok and type(value)=='string' and 'unique:'..value or ''
+    return ok and type(value)=='string' and value~='' and 'unique:'..value or ''
 end
 local function project()
     local function manager()
@@ -76,12 +76,7 @@ local function folder_by_id(p,id)
     for _,item in ipairs(M.media_folders(p)) do if item.folderId==id then return item end end
     error('目标文件夹不存在，请重新选择')
 end
-local function chosen(p,ids)
-    local map={};for _,entry in ipairs(M.catalog(p)) do map[entry.timelineId]=entry end
-    local list,seen={},{}
-    for _,id in ipairs(ids or {}) do assert(map[id],'时间线已变更，请刷新');assert(not seen[id],'时间线重复');list[#list+1]=map[id];seen[id]=true end
-    assert(#list>0,'请至少勾选一条时间线');return list
-end
+local chosen=M.selected_timelines
 local function save_session(s)
     if s.file and s.lock then M.sync_save(s.file,s.binding,s.records) end
 end
@@ -385,8 +380,9 @@ local function ensure_xingjiang_presets(p,id,presetList)
     return {installed=installed,warnings=warnings}
 end
 local function snapshot()
-    local state=tick();local p=project();state.timelines={};state.folders={};state.presets={}
-    if not p then return state end
+    local state=tick();state.timelines={};state.folders={};state.presets={}
+    if not state.projectId or state.projectId=='' then return state end
+    local p=guard(state.projectId)
     local presets=M.render_presets(p)
     local presetInstall=ensure_xingjiang_presets(p,p:GetUniqueId(),presets)
     if presetInstall then state.xingJiangPresetInstall=presetInstall;presets=M.render_presets(p) end
@@ -395,9 +391,15 @@ local function snapshot()
         state.timelines[#state.timelines+1]={id=entry.timelineId,index=entry.index,name=entry.name,folder=entry.sourceFolder,outputName=entry.outputName,tracks=entry.timeline:GetTrackCount('subtitle') or 0}
     end
     for _,entry in ipairs(catalogFolders or M.media_folders(p)) do state.folders[#state.folders+1]={id=entry.folderId or '',path=entry.path} end
+    guard(state.projectId)
     state.presets=presets;return state
 end
 local overlay=assert(loadstring(XIAOLU_READ(dir..'\\video_overlay.lua'),'@video_overlay.lua'))()(M,guard,chosen,progress)
+local quality
+local function quality_rules()
+    if not quality then quality=assert(loadstring(XIAOLU_READ(dir..'\\timeline_qc.lua'),'@timeline_qc.lua'))()(M) end
+    return quality
+end
 local freeze,freezeTemplate
 local function get_freeze_template()
     if not freezeTemplate then freezeTemplate=assert(loadstring(XIAOLU_READ(dir..'\\freeze_template.lua'),'@freeze_template.lua'))()(M) end
@@ -416,6 +418,45 @@ local function execute(req)
     if action=='video_overlay_cancel' then return overlay.cancel(req) end
     if action=='sync_stop' then local s=sessions[req.projectId];if s then s.desired=false;pause(s,'已停止') end;return tick() end
     local p=guard(req.projectId)
+    if action=='media_bin_view' or action=='media_bin_select' then
+        local pool=assert(p:GetMediaPool(),'无法读取媒体池')
+        local folder=a.folderId and a.folderId~='' and folder_by_id(p,a.folderId).folder or pool:GetCurrentFolder()
+        assert(folder,'请先在媒体池选择素材箱');local fid=identity(folder);assert(fid~='','无法确认素材箱身份')
+        local clips=M.resolve_items(folder:GetClipList())
+        if action=='media_bin_select' then
+            local match
+            for _,clip in ipairs(clips) do if identity(clip)==a.clipId then match=clip;break end end
+            assert(match,'素材已移动或移除，请刷新列表')
+            guard(req.projectId)
+            if identity(pool:GetCurrentFolder())~=fid then assert(pool:SetCurrentFolder(folder)==true,'无法定位素材箱') end
+            assert(identity(pool:GetCurrentFolder())==fid,'当前素材箱已变化')
+            local ok,selected=pcall(function() return pool:SetSelectedClip(match) end)
+            if not ok or selected~=true then return {message='已定位素材箱，请按素材名称手动选择。'} end
+            return {message='已选中素材：'..match:GetName()}
+        end
+        local rows={}
+        for _,clip in ipairs(clips) do
+            local ok,added=pcall(function() return clip:GetClipProperty('Date Added') end)
+            rows[#rows+1]={id=identity(clip),name=clip:GetName(),added=ok and type(added)=='string' and added or ''}
+        end
+        guard(req.projectId)
+        return {folderId=fid,folder=folder:GetName(),rows=rows,message='已读取该素材箱的 '..#rows..' 个条目'}
+    end
+    if action=='audio_roles' then
+        local current=assert(p:GetCurrentTimeline(),'请先打开一条时间线')
+        local id=current:GetUniqueId()
+        local tracks=get_freeze_template().list_audio_tracks(current,a.overrides)
+        guard(req.projectId)
+        assert(p:GetCurrentTimeline():GetUniqueId()==id,'当前时间线已切换，请重新读取')
+        return {tracks=tracks,name=current:GetName(),message='已读取 '..#tracks..' 条音轨'}
+    end
+    if action=='timeline_qc' or action=='timeline_qc_locate' or action=='timeline_qc_profile' then
+        local qc=quality_rules()
+        local check=function() guard(req.projectId) end
+        if action=='timeline_qc_profile' then return qc.profile(p,check) end
+        if action=='timeline_qc_locate' then return qc.locate(p,a,check) end
+        return qc.scan(p,a,check,function(i,total,name) progress(req,i,total,'已检查 '..name) end)
+    end
     if action=='audio_stems_rename_check' then
         assert(not p:IsRenderingInProgress(),'达芬奇仍在渲染，请等渲染结束后整理文件名')
         local jobs={};for _,job in pairs(p:GetRenderJobList() or {}) do if type(job)=='table' then jobs[job.JobId or job.JobID or job.jobId or '']=true end end
@@ -447,6 +488,16 @@ local function execute(req)
     if action=='video_overlay_apply' then return overlay.apply(req) end
     if action=='import_to_bin' then
         assert(not p:IsRenderingInProgress(),'达芬奇正在渲染，请等待渲染结束后再导入')
+        local paths,seen,already={},{},0
+        for _,path in ipairs(a.files or {}) do
+            assert(type(path)=='string' and path~='','导回文件路径为空')
+            local present,isdir=M.exists(path);assert(present and not isdir,'导回文件不可用：'..path)
+            local key=M.sync_key(path)
+            if seen[key] and not a.allowDuplicates then already=already+1
+            else paths[#paths+1]=path;seen[key]=true end
+        end
+        assert(#paths>0,'请选择要导回的文件')
+        guard(req.projectId)
         local pool=assert(p:GetMediaPool(),'无法读取媒体池')
         local root=assert(pool:GetRootFolder(),'无法读取媒体池根目录')
         local target=root
@@ -456,28 +507,42 @@ local function execute(req)
             local sub=M.sync_child(pool,root,a.binName);if sub then target=sub end
         end
         local existing={}
-        for _,clip in pairs(target:GetClipList() or {}) do
+        for _,clip in ipairs(M.resolve_items(target:GetClipList())) do
             local okp,cp=pcall(function() return clip:GetClipProperty('File Path') end)
             if okp and type(cp)=='string' and cp~='' then existing[M.sync_key(cp)]=true end
         end
-        local toImport={};local already=0
-        for _,fp in ipairs(a.files or {}) do
-            if type(fp)=='string' and fp~='' then
-                local ex,isdir=M.exists(fp);if ex and not isdir then
-                    if existing[M.sync_key(fp)] and not a.allowDuplicates then already=already+1 else toImport[#toImport+1]=fp end
+        local toImport={}
+        for _,fp in ipairs(paths) do
+            if existing[M.sync_key(fp)] and not a.allowDuplicates then already=already+1 else toImport[#toImport+1]=fp end
+        end
+        local importedCount=0
+        if #toImport>0 then
+            guard(req.projectId)
+            local previous=assert(pool:GetCurrentFolder(),'无法确认原素材箱')
+            local prevId,targetId=identity(previous),identity(target)
+            assert(prevId~='' and targetId~='','无法确认素材箱身份')
+            local okImp,clips=pcall(function()
+                if prevId~=targetId then assert(pool:SetCurrentFolder(target)==true,'无法切换到目标素材箱') end
+                guard(req.projectId);assert(identity(pool:GetCurrentFolder())==targetId,'目标素材箱已改变')
+                return pool:ImportMedia(toImport)
+            end)
+            guard(req.projectId)
+            if prevId~=targetId and identity(pool:GetCurrentFolder())==targetId then
+                assert(pool:SetCurrentFolder(previous)==true and identity(pool:GetCurrentFolder())==prevId,'原素材箱未恢复，请检查已导回结果')
+            end
+            assert(okImp,'导入媒体池失败，请先核对已导回文件：'..tostring(clips))
+            local returned={}
+            for _,clip in ipairs(M.resolve_items(clips)) do
+                local path=clip:GetClipProperty('File Path')
+                if type(path)=='string' and path~='' then
+                    local key=M.sync_key(path);returned[key]=(returned[key] or 0)+1
                 end
             end
-        end
-        local previous=pool:GetCurrentFolder();local importedCount=0
-        if #toImport>0 then
-            assert(pool:SetCurrentFolder(target)==true,'无法切换到目标素材箱')
-            local okImp,clips=pcall(function() return pool:ImportMedia(toImport) end)
-            if previous then pcall(function() pool:SetCurrentFolder(previous) end) end
-            assert(okImp,'导入媒体池失败：'..tostring(clips))
-            for index,clip in pairs(type(clips)=='table' and clips or {}) do
-                if type(index)=='number' and (type(clip)=='table' or type(clip)=='userdata') then importedCount=importedCount+1 end
+            for _,path in ipairs(toImport) do
+                local key=M.sync_key(path)
+                if (returned[key] or 0)>0 then returned[key]=returned[key]-1;importedCount=importedCount+1 end
             end
-            assert(importedCount>0,'达芬奇未导入文件，请确认格式受支持且文件可访问')
+            assert(importedCount==#toImport,'已确认导回 '..importedCount..' / '..#toImport..' 个文件，请核对目标素材箱后重试')
         end
         return {imported=importedCount,already=already,bin=target:GetName(),message=('已导入 '..importedCount..' 个文件到素材箱「'..target:GetName()..'」'..(already>0 and ('（跳过 '..already..' 个已存在文件）') or ''))}
     end
@@ -561,7 +626,15 @@ local function execute(req)
         sessions[req.projectId]=s;if not s.desired then s.once=true end
         return {sync=sync_status(s),message='同步已启动，共 '..#sources..' 个源文件夹'}
     end
-    local entries=chosen(p,a.ids)
+    if action=='render' and type(a.qualityRules)=='table' then
+        local qc=quality_rules()
+        local report=qc.scan(p,{ids=a.ids,rules=a.qualityRules,audioRoles=a.audioRoles},function() guard(req.projectId) end,
+            function(i,total,name) progress(req,i,total,'渲染前质检 '..name) end)
+        local gate=qc.render_gate(report,a.acceptedWarnings)
+        if gate then return gate end
+    end
+    local needsFolders=action=='copy' or action=='episode_split' or action=='audio_stems' or action=='render' or action=='export'
+    local entries=chosen(p,a.ids,needsFolders)
     if action=='episode_split' then
         local plan=M.episode_split_plan(p,entries,a.rows)
         return M.episode_split_apply(p,plan,function() guard(req.projectId) end,function(index,total,message,entry) progress(req,index,total,message,entry) end)
@@ -661,7 +734,10 @@ for line in io.lines() do
         if reqAction~='tick' then audit_emit("request_begin",{args=req.args or {}}) end
         local ok,data=pcall(execute,req)
         if reqAction~='tick' or not ok or (type(data)=='table' and data.xingJiangRenderJobs and #data.xingJiangRenderJobs>0) then
-            audit_emit("request_end",{ok=ok,error=ok and "" or clean(data),result=(ok and reqAction~="tick" and reqAction~="snapshot") and data or nil})
+            local result=(ok and reqAction~="tick" and reqAction~="snapshot") and data or nil
+            if result and reqAction=="timeline_qc" then result={message=data.message,checked=data.checked,unknown=data.unknown} end
+            if result and reqAction=="media_bin_view" then result={message=data.message,folderId=data.folderId} end
+            audit_emit("request_end",{ok=ok,error=ok and "" or clean(data),result=result})
         end
         auditRequest=nil
         pcall(emit,{type='response',id=tostring(req.id or ''),ok=ok,data=ok and data or {},error=ok and '' or clean(data)})

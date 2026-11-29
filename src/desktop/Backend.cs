@@ -30,7 +30,7 @@ namespace Xiaolu.Desktop {
         internal int FreezeShortcut;
         internal string FreezeConfigDirectory="";
         internal string Theme="浅樱粉",LastDirectory="",RuntimePath="";
-        internal string XingJiangProjectsRoot=@"D:\2233bf",XingJiangTemplateDir=@"D:\2233bf\1模版",XingJiangExePath="",XingJiangTargetBin="智能修正输出";
+        internal string XingJiangProjectsRoot=@"D:\2233bf",XingJiangTemplateDir=@"D:\2233bf\1模版",XingJiangExePath="",XingJiangTargetBin="__AUTO__";
         internal bool XingJiangAutoPushRender=true,XingJiangAutoImportOutputs=true,XingJiangAutoStartBatch=false;
         internal bool FreezeTemplateEnabledDefault=false,FreezeAudioAllowCreateDefault=true;
         internal int FreezeVideoTrackDefault=1,FreezeAudioTrackIndexDefault=3;
@@ -82,7 +82,7 @@ namespace Xiaolu.Desktop {
         internal ResolveBackend(Settings preferences){settings=preferences;recovery=new SyncRecovery(Send,()=>generation,WriteLog);}
         internal static void Extract(){
             Directory.CreateDirectory(Payload);Directory.CreateDirectory(Logs);
-            foreach(string name in new[]{"bootstrap.lua","bridge.lua","core.lua","json.lua","video_overlay.lua","freeze_frame.lua","freeze_template.lua","audio_stems.lua","BatchMediaCopy.ps1","toolbox-icon.ico"}){
+            foreach(string name in new[]{"bootstrap.lua","bridge.lua","core.lua","json.lua","video_overlay.lua","freeze_frame.lua","freeze_template.lua","audio_stems.lua","timeline_qc.lua","BatchMediaCopy.ps1","toolbox-icon.ico"}){
                 using(var input=Assembly.GetExecutingAssembly().GetManifestResourceStream("Payload."+name)){
                     if(input==null)throw new IOException("缺少程序组件："+name);
                     byte[] bytes;using(var ms=new MemoryStream()){input.CopyTo(ms);bytes=ms.ToArray();}
