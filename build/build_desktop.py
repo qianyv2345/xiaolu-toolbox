@@ -13,8 +13,9 @@ parser.add_argument('--jianying-runtime',type=Path,help='Use an existing prepare
 parser.set_defaults(recording=True,jianying=True)
 options=parser.parse_args()
 root=Path(__file__).resolve().parents[1];build=root/'work/independent-build';build.mkdir(parents=True,exist_ok=True)
-name='小鹿的妙妙工具箱_独立EXE_v6.6.7_整合版' if options.jianying else '小鹿的妙妙工具箱_独立EXE_v6.6.7_OBS试用版'
-if not options.recording:name='小鹿的妙妙工具箱_独立EXE_v6.6.7_剪映版' if options.jianying else '小鹿的妙妙工具箱_独立EXE_v6.6.7_精简检查版'
+package_prefix='小鹿的妙妙工具箱_独立EXE_v6.6.8_'
+name=package_prefix+('整合版' if options.jianying else 'OBS试用版')
+if not options.recording:name=package_prefix+('剪映版' if options.jianying else '精简检查版')
 out=(options.output or root/'outputs/current'/name).resolve()
 runtime=(options.jianying_runtime or root/'outputs/jianying-runtime').resolve()
 if options.jianying:
