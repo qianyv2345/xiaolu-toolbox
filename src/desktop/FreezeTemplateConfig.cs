@@ -12,9 +12,11 @@ namespace Xiaolu.Desktop {
         internal int VideoTrack=1;
         internal string AudioMode="auto";
         internal int AudioTrackIndex=3;
+        internal int AudioShiftFrames;
         internal string AudioTrackName="END_SFX";
         internal bool AudioAllowCreate=true;
         internal string DurationMode="template";
+        internal object AudioRoles;
 
         internal static string NormalizeAudioMode(string value){
             switch((value??"").Trim().ToLowerInvariant()){
@@ -39,6 +41,8 @@ namespace Xiaolu.Desktop {
             };
             if(String.IsNullOrEmpty(projectId))return result;
             var project=Data.Obj(preferences.Project(projectId));
+            result.AudioRoles=Data.Get(project,"audioRoles");
+            result.AudioShiftFrames=Math.Max(-9999,Math.Min(9999,Data.Number(project,"freezeAudioShiftFrames")));
             object raw;
             if(project.TryGetValue("freezeTemplateEnabled",out raw)&&raw is bool)result.Enabled=(bool)raw;
             if(project.TryGetValue("freezeTemplateTimelineId",out raw))result.TimelineId=Convert.ToString(raw)??"";
@@ -60,6 +64,7 @@ namespace Xiaolu.Desktop {
             project["freezeVideoTrack"]=Math.Max(1,Math.Min(32,VideoTrack));
             project["freezeAudioTrackMode"]=NormalizeAudioMode(AudioMode);
             project["freezeAudioTrackIndex"]=Math.Max(1,Math.Min(64,AudioTrackIndex));
+            project["freezeAudioShiftFrames"]=AudioShiftFrames;
             project["freezeAudioTrackName"]=(AudioTrackName??"").Trim();
             project["freezeAudioAllowCreate"]=AudioAllowCreate;
             project["freezeDurationMode"]=NormalizeDurationMode(DurationMode);
@@ -82,6 +87,8 @@ namespace Xiaolu.Desktop {
                 "audioMode",NormalizeAudioMode(AudioMode),
                 "audioTrackIndex",Math.Max(1,Math.Min(64,AudioTrackIndex)),
                 "audioTrackName",(AudioTrackName??"").Trim(),
+                "audioRoles",AudioRoles,
+                "audioShiftFrames",AudioShiftFrames,
                 "audioAllowCreate",AudioAllowCreate,
                 "durationMode",NormalizeDurationMode(DurationMode)
             );
@@ -103,8 +110,8 @@ namespace Xiaolu.Desktop {
             sb.AppendLine("模板参考点："+Data.Text(plan,"anchorLabel"));
             sb.AppendLine("定格插入位置："+Data.Text(plan,"insertStartTimecode")+" → 目标视频轨 V"+Data.Text(plan,"targetVideoTrack")+"（"+Data.Text(plan,"durationFrames")+" 帧）");
             sb.AppendLine("片尾音效目标轨："+Data.Text(plan,"targetAudioTrackLabel"));
-            int lead=Data.Number(plan,"templateAudioLeadFrames");
             int offset=Data.Number(plan,"audioOffsetFrames");
+            int lead=Math.Max(0,-offset);
             sb.AppendLine("音效偏移："+(offset==0?"0 帧（与画面同步）":(offset<0?"提前 "+lead+" 帧（偏移 "+offset+" 帧）":"延后 "+offset+" 帧"))+"　需新建音轨："+(Data.Bool(plan,"willCreateAudioTrack")?"是":"否"));
             sb.AppendLine("预计新增片段数："+Data.Text(plan,"expectedNewClips")+"　预计最终片尾："+Data.Text(plan,"expectedEndTimecode"));
             sb.Append("轨道锁定/占用预检通过；请保持仅选中一个源视频片段。");

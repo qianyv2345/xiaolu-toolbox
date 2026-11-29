@@ -122,5 +122,39 @@ xml=originalXml
 f=fixture(2);xml=xml:gsub('854','invalid')
 ok=pcall(M.queue_configs,f.project,f.entries,{{preset='A'}},nil,f.check,nil,resolve,root)
 check(not ok and f.adds==0 and #f.switches==0 and not M.exists(exported[#exported]),'invalid custom settings abort before queue changes and clean up')
+local function withOutputs()
+    local case=fixture(1)
+    case.project.GetCurrentRenderFormatAndCodec=function() return {format='mp4'} end
+    case.project.GetRenderJobStatus=function(_,id) return {JobStatus=case.oldStatus or 'Ready'} end
+    local add=case.project.AddRenderJob
+    case.project.AddRenderJob=function()
+        local id=add()
+        local job=case.jobs[#case.jobs]
+        job.TargetDir=first
+        job.OutputFilename=case.nativeName or case.settings.CustomName..'.mp4'
+        return id
+    end
+    case.queue=function() return case.run({{preset='A',target=first}}) end
+    return case
+end
+local path=first..'\\时间线1.mp4'
+f=withOutputs();assert(M.write_new(path,'existing'))
+results=f.queue()
+check(results[1].status=='failed' and f.adds==0 and M.read_text(path)=='existing','existing file blocks adding without changing the file')
+M.delete_temp_file(path)
+f=withOutputs();f.jobs[1]={JobId='old',TargetDir=first:upper(),OutputFilename='时间线1.MP4'}
+results=f.queue();check(results[1].status=='failed' and f.adds==0,'another pending job blocks same output across batches and letter case')
+f.oldStatus='完成';results=f.queue();check(results[1].status=='ok' and f.adds==1,'completed older job and absent file allow deliberate requeue')
+f=withOutputs();f.project.GetCurrentRenderFormatAndCodec=nil;f.nativeName='碰撞.mp4'
+f.jobs[1]={JobId='old',TargetDir=first,OutputFilename=f.nativeName};results=f.queue()
+check(results[1].status=='unverified' and results[1].jobId=='job1','native naming conflict after adding keeps job ID and blocks auto-start')
+f=withOutputs();results=f.queue();f.project.StartRendering=function() error('unexpected start') end
+assert(M.write_new(path,'new file after queue'))
+local allowed,reason=pcall(M.start_render_batch,f.project,results,1)
+check(not allowed and tostring(reason):find('已存在',1,true),'new file between queue and start blocks dispatch')
+M.delete_temp_file(path)
+f.jobs[#f.jobs+1]={JobId='newer',TargetDir=first,OutputFilename='时间线1.mp4'}
+allowed,reason=pcall(M.start_render_batch,f.project,results,1)
+check(not allowed and tostring(reason):find('相同输出',1,true),'new competing job between queue and start blocks dispatch')
 assert(M.delete_temp_dir(first) and M.delete_temp_dir(second) and M.delete_temp_dir(root))
 print('PASS '..checks..' render batch checks')

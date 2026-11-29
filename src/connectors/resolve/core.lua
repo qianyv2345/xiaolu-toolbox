@@ -44,8 +44,13 @@ function M.basename(name)
 end
 function M.fps(value)
     local s = tostring(value or '')
-    local a,b = s:match('(%d+)%s*/%s*(%d+)')
-    local f = a and tonumber(a)/tonumber(b) or tonumber(s:match('%d+%.?%d*'))
+    local a,b = s:match('^%s*(%d+)%s*/%s*(%d+)%s*$')
+    local f
+    if a and tonumber(b)>0 then f=tonumber(a)/tonumber(b)
+    elseif not s:find('/',1,true) then
+        local decimal,suffix=s:lower():match('^%s*(%d+%.?%d*)%s*(.-)%s*$')
+        if ({['']=true,fps=true,df=true,ndf=true,p=true})[suffix] then f=tonumber(decimal) end
+    end
     assert(f and f > 0 and f < 1000, '无法读取时间线帧率：' .. s)
     local rates = {{23.976,24000/1001},{29.97,30000/1001},{47.952,48000/1001},
                    {59.94,60000/1001},{95.904,96000/1001},{119.88,120000/1001}}
@@ -59,6 +64,45 @@ function M.timestamp(frame, fps)
     local m = math.floor(ms/60000)%60
     local s = math.floor(ms/1000)%60
     return string.format('%02d:%02d:%02d,%03d', h,m,s,ms%1000)
+end
+local function timecode_rate(fps,drop)
+    assert(type(fps)=='number' and fps>=1 and fps<1000,'时间码帧率无效')
+    local nominal=math.floor(fps+0.5)
+    if not drop then return nominal,0 end
+    assert((nominal==30 or nominal==60) and math.abs(fps-nominal*1000/1001)<0.001,'丢帧时间码需要 29.97 或 59.94 fps')
+    return nominal,nominal==30 and 2 or 4
+end
+function M.timecode_frame(text,fps)
+    local h,m,s,sep,f=tostring(text):match('^(%d+):(%d%d):(%d%d)([:;])(%d%d%d?)$')
+    assert(h,'无法读取时间码：'..tostring(text))
+    h,m,s,f=tonumber(h),tonumber(m),tonumber(s),tonumber(f)
+    local nominal,skip=timecode_rate(fps,sep==';')
+    assert(m<60 and s<60 and f<nominal,'时间码超出帧率范围')
+    assert(skip==0 or m%10==0 or s~=0 or f>=skip,'该帧号在丢帧时间码中不存在')
+    local minutes=h*60+m
+    return (minutes*60+s)*nominal+f-skip*(minutes-math.floor(minutes/10))
+end
+function M.frame_timecode(frame,fps,drop)
+    assert(type(frame)=='number' and frame>=0 and frame%1==0,'时间码位置必须为非负整数帧')
+    local nominal,skip=timecode_rate(fps,drop)
+    if skip>0 then
+        local shortMinute=nominal*60-skip
+        local tenMinutes=nominal*600-skip*9
+        local rest=frame%tenMinutes
+        frame=frame+skip*(9*math.floor(frame/tenMinutes)+math.max(0,math.floor((rest-skip)/shortMinute)))
+    end
+    return string.format('%02d:%02d:%02d%s%02d',math.floor(frame/nominal/3600),math.floor(frame/nominal/60)%60,
+        math.floor(frame/nominal)%60,drop and ';' or ':',frame%nominal)
+end
+function M.timeline_clock(t,fps)
+    local origin=tonumber(t:GetStartFrame())
+    assert(origin and origin%1==0,'无法确认时间线起始帧')
+    local start=t:GetStartTimecode()
+    local offset=M.timecode_frame(start,fps)-origin
+    local drop=start:find(';',1,true)~=nil
+    return {origin=origin,offset=offset,
+        at=function(position) return M.frame_timecode(position+offset,fps,drop) end,
+        position=function(timecode) return M.timecode_frame(timecode,fps)-offset end}
 end
 function M.is_blank(text)
     -- Detect placeholders only; never trim or rewrite a non-empty subtitle.
@@ -218,28 +262,27 @@ function M.json(value)
     end
     error('不支持的清单类型')
 end
+local stillTypes={exr=true,dpx=true,cin=true,png=true,jpg=true,jpeg=true,tif=true,tiff=true,bmp=true}
+function M.source_file(item)
+    local media=item:GetMediaPoolItem()
+    if not media then return nil,'无独立源文件，未单独复制。调整片段、标题或生成器通常无需复制源文件；复合内容及外部依赖仍需核对' end
+    local props=media:GetClipProperty() or {}
+    local source=props['File Path']
+    if type(source)~='string' or source=='' then return nil,'没有可复制的源路径：复合/多机位/嵌套内容需用原生媒体管理检查' end
+    local ext=source:lower():match('%.([^.]+)$') or ''
+    if source:match('%[%d+%-%d+%]') or source:match('%%0?%d*d') or source:find('##',1,true)
+       or (stillTypes[ext] and (tonumber(props['Frames']) or 0)>1) then
+        return nil,'检测到图像序列，未按单帧复制；请用原生媒体管理导出整段序列'
+    end
+    return source
+end
 function M.media(timeline)
     local files,issues={},{}
     for _,kind in ipairs({'video','audio'}) do
         for track=1,timeline:GetTrackCount(kind) do
-            for _,item in ipairs(timeline:GetItemListInTrack(kind,track) or {}) do
+            for _,item in ipairs(M.resolve_items(timeline:GetItemListInTrack(kind,track))) do
                 local name=item:GetName() or '未命名片段'
-                local ok,path,reason=pcall(function()
-                    local media=item:GetMediaPoolItem()
-                    if not media then return nil,'无独立源文件，未单独复制。调整片段、标题或生成器通常无需复制源文件；复合内容及外部依赖仍需核对' end
-                    local props=media:GetClipProperty() or {}
-                    local source=props['File Path']
-                    if type(source)~='string' or source=='' then
-                        return nil,'没有可复制的源路径：复合/多机位/嵌套内容需用原生媒体管理检查'
-                    end
-                    local ext=source:lower():match('%.([^.]+)$') or ''
-                    local still={exr=true,dpx=true,cin=true,png=true,jpg=true,jpeg=true,tif=true,tiff=true,bmp=true}
-                    if source:match('%[%d+%-%d+%]') or source:match('%%0?%d*d') or source:find('##',1,true)
-                       or (still[ext] and (tonumber(props['Frames']) or 0)>1) then
-                        return nil,'检测到图像序列，未按单帧复制；请用原生媒体管理导出整段序列'
-                    end
-                    return source
-                end)
+                local ok,path,reason=pcall(M.source_file,item)
                 if ok and path then
                     files[#files+1]={source=path,clip=name,track=kind..' '..track}
                 else
@@ -362,6 +405,65 @@ local function identity(object)
     ok,id=pcall(function() return object:GetMediaId() end)
     if ok and type(id)=='string' and id~='' then return 'media:'..id end
 end
+-- Resolve Lua lists can include __flags and have holes. A failed read is
+-- different from an empty track, particularly before a timeline write.
+function M.resolve_items(list)
+    assert(type(list)=='table','无法读取达芬奇对象列表，请刷新后重试')
+    local keys,items={},{}
+    for key,item in pairs(list) do
+        if type(key)=='number' then
+            assert(key>=1 and key%1==0 and (type(item)=='table' or type(item)=='userdata'),'达芬奇对象列表包含无效条目')
+            keys[#keys+1]=key
+        end
+    end
+    table.sort(keys)
+    for _,key in ipairs(keys) do items[#items+1]=list[key] end
+    return items
+end
+function M.track_flags(timeline,kind,index)
+    local enabled=timeline:GetIsTrackEnabled(kind,index)
+    local locked=timeline:GetIsTrackLocked(kind,index)
+    assert(type(enabled)=='boolean' and type(locked)=='boolean','无法确认轨道开关或锁定状态，请刷新后重试')
+    return {enabled=enabled,locked=locked}
+end
+function M.require_writable_track(timeline,kind,index)
+    local flags=M.track_flags(timeline,kind,index)
+    local label=({video='V',audio='A',subtitle='ST'})[kind]..index
+    assert(flags.enabled,label..' 已禁用')
+    assert(not flags.locked,label..' 已锁定')
+end
+local audioRoleNames={
+    {'对白',{'对白','台词','对话','配音','人声'},{'dialogue','dialog','voice','dx','vo'}},
+    {'环境音',{'环境','氛围'},{'ambience','ambient','amb','atmos'}},
+    {'背景音乐',{'音乐','配乐'},{'bgm','music','mx'}},
+    {'普通音效',{'音效'},{'sfx','fx','effects'}}
+}
+function M.audio_role(name,index,overrides)
+    local manual=type(overrides)=='table' and overrides[tostring(index)]
+    if type(manual)=='string' and manual:find('%S') then return manual,'项目指定' end
+    local s=tostring(name or ''):lower()
+    if s:find('片尾音效',1,true) or s:find('定帧音效',1,true) or s:match('%f[%a]end[%s_%-]+sfx%f[%A]') then return '定帧音效','轨道名称' end
+    local match=nil
+    for _,def in ipairs(audioRoleNames) do
+        local found=false
+        for _,word in ipairs(def[2]) do if s:find(word,1,true) then found=true;break end end
+        for _,word in ipairs(def[3]) do if s:match('%f[%a]'..word..'%f[%A]') then found=true;break end end
+        if found then
+            if match then return '未知','名称含多种角色' end
+            match=def[1]
+        end
+    end
+    if match then return match,'轨道名称' end
+    return '未知','未指定'
+end
+local function sorted_folders(folder)
+    local children={}
+    for _,child in ipairs(M.resolve_items(folder:GetSubFolderList())) do
+        children[#children+1]={folder=child,name=child:GetName()}
+    end
+    table.sort(children,function(a,b) return a.name<b.name end)
+    return children
+end
 function M.catalog(project)
     local locations, warnings, folders = {}, {}, {}
     local function walk(folder,parts)
@@ -374,13 +476,10 @@ function M.catalog(project)
                 else locations[id]={path=path,folder=folder} end
             end
         end
-        local children={}
-        for _,child in ipairs(folder:GetSubFolderList() or {}) do children[#children+1]=child end
-        table.sort(children,function(a,b) return a:GetName()<b:GetName() end)
-        for _,child in ipairs(children) do
+        for _,child in ipairs(sorted_folders(folder)) do
             local nextparts={}; for _,p in ipairs(parts) do nextparts[#nextparts+1]=p end
-            nextparts[#nextparts+1]=child:GetName()
-            walk(child,nextparts)
+            nextparts[#nextparts+1]=child.name
+            walk(child.folder,nextparts)
         end
     end
     local ok,err=pcall(function()
@@ -402,6 +501,34 @@ function M.catalog(project)
         entries[#entries+1]=entry
     end
     return entries,warnings,folders
+end
+
+function M.selected_timelines(project,ids,withFolders)
+    assert(type(ids)=='table' and #ids>0,'请至少勾选一条时间线')
+    local positions,result={},{}
+    for i,id in ipairs(ids) do
+        assert(type(id)=='string' and id~='','时间线标识无效，请刷新列表')
+        assert(not positions[id],'时间线重复')
+        positions[id]=i
+    end
+    if withFolders then
+        for _,entry in ipairs(M.catalog(project)) do
+            local pos=positions[entry.timelineId]
+            if pos then result[pos]=entry end
+        end
+    else
+        for i=1,project:GetTimelineCount() do
+            local timeline=project:GetTimelineByIndex(i)
+            local id=identity(timeline)
+            local pos=positions[id]
+            if pos then
+                local name=timeline:GetName()
+                result[pos]={timeline=timeline,timelineId=id,index=i,name=name,outputName=M.basename(name)}
+            end
+        end
+    end
+    for i=1,#ids do assert(result[i],'时间线已变更，请刷新') end
+    return result
 end
 
 function M.prepare(timeline,options,resolve,job,index,entry)
@@ -514,6 +641,38 @@ local function check_render_size(job,size)
         '队列分辨率与预设不符（预设 '..size.width..'×'..size.height..'，队列 '
         ..tostring(width or '?')..'×'..tostring(height or '?')..'）')
 end
+local singleFileFormats={mp4=true,mov=true,mxf=true,wav=true}
+local function render_path(folder,name)
+    if type(folder)~='string' or folder=='' or type(name)~='string' or name~=M.basename(name) then return nil end
+    local ext=name:lower():match('%.(%w+)$')
+    if not singleFileFormats[ext] then return nil end
+    return join(folder,name)
+end
+local function render_outputs(jobs)
+    local index={}
+    for _,job in pairs(jobs) do
+        if type(job)=='table' then
+            local path=render_path(job.TargetDir,job.OutputFilename)
+            if path then
+                local key=M.sync_key(path)
+                index[key]=index[key] or {};index[key][#index[key]+1]=job.JobId or job.JobID or job.jobId or ''
+            end
+        end
+    end
+    return index
+end
+local function check_render_path(project,index,path,ownId)
+    if not path then return end
+    assert(not M.exists(path),'渲染输出已存在，请更换目录或核对已有文件：'..path)
+    for _,id in ipairs(index[M.sync_key(path)] or {}) do
+        if id~=ownId then
+            local ok,st=pcall(function() return project:GetRenderJobStatus(id) end)
+            local status=ok and type(st)=='table' and tostring(st.JobStatus):lower() or ''
+            local finished=({complete=true,completed=true,failed=true,cancelled=true,canceled=true,['完成']=true,['失败']=true,['已取消']=true})[status]
+            assert(finished,'队列已有相同输出的任务，请先核对队列：'..path)
+        end
+    end
+end
 local function restore_render_timeline(project,original,check)
     if not original then return end
     local ok,err=pcall(function()
@@ -542,6 +701,12 @@ function M.queue_render(project,entries,preset,target,onResult,context)
     local original
     if not context.deferRestore then original=project:GetCurrentTimeline() end
     local results={}
+    local outputs=context.outputs or {}
+    if not outputs.index then
+        local jobs=project:GetRenderJobList()
+        assert(type(jobs)=='table','无法读取现有渲染队列')
+        outputs.index=render_outputs(jobs)
+    end
     local ok,err=pcall(function()
         for _,entry in ipairs(entries) do
             if context.cancelled and context.cancelled() then results.stopped=true;break end
@@ -556,6 +721,11 @@ function M.queue_render(project,entries,preset,target,onResult,context)
                 end
                 if targetId then assert(identity(project:GetCurrentTimeline())==targetId,'目标时间线尚未激活') end
                 assert(project:LoadRenderPreset(preset)==true,'无法加载渲染预设')
+                if target and target~='' then
+                    local ok,fmt=pcall(function() return project:GetCurrentRenderFormatAndCodec() end)
+                    local ext=ok and type(fmt)=='table' and tostring(fmt.format):lower()
+                    if singleFileFormats[ext] then check_render_path(project,outputs.index,render_path(target,entry.name..'.'..ext)) end
+                end
                 local settings={CustomName=entry.name,SelectAllFrames=true}
                 if target and target~='' then settings.TargetDir=target end
                 if context.size then
@@ -568,9 +738,12 @@ function M.queue_render(project,entries,preset,target,onResult,context)
                 result.jobId=id
                 local verified,list=pcall(function() return project:GetRenderJobList() end)
                 assert(verified and type(list)=='table','任务已添加，但无法读取队列确认；任务 ID：'..id)
+                outputs.index=render_outputs(list)
                 for _,job in pairs(list) do
                     if type(job)=='table' and (job.JobId==id or job.JobID==id or job.jobId==id) then
                         check_render_size(job,context.size)
+                        local path=render_path(job.TargetDir,job.OutputFilename)
+                        check_render_path(project,outputs.index,path,id)
                         return id
                     end
                 end
@@ -611,11 +784,13 @@ function M.start_render_batch(project,results,expected,guard)
     assert(not project:IsRenderingInProgress(),'已有渲染正在进行，本批任务已添加但未启动')
     local ids,seen={},{}
     local jobs=project:GetRenderJobList();assert(type(jobs)=='table','无法读取渲染队列，本批任务未启动')
+    local outputs=render_outputs(jobs)
     local available={};for _,job in pairs(jobs) do if type(job)=='table' then available[job.JobId or job.JobID or job.jobId or '']=job end end
     for _,result in ipairs(results) do
         local id=result.jobId
         assert(result.status=='ok' and type(id)=='string' and id~='' and not seen[id] and available[id],'新增任务未全部确认，本批任务未启动')
         check_render_size(available[id],result.expectedSize)
+        check_render_path(project,outputs,render_path(available[id].TargetDir,available[id].OutputFilename),id)
         seen[id]=true;ids[#ids+1]=id
     end
     -- Always supply explicit IDs; calling without IDs would render old queued jobs too.
@@ -629,7 +804,7 @@ function M.queue_configs(project,entries,configs,onResult,check,cancelled,resolv
     local original=project:GetCurrentTimeline()
     local results,warnings,stopped={},{},false
     local ok,err=pcall(function()
-        local sizes={}
+        local sizes,outputs={},{}
         for _,config in ipairs(configs) do
             if cancelled and cancelled() then stopped=true;return end
             if check then check() end
@@ -639,7 +814,7 @@ function M.queue_configs(project,entries,configs,onResult,check,cancelled,resolv
             local batch=M.queue_render(project,entries,config.preset,config.target or '',function(entry,result)
                 result.target=config.target or ''
                 if onResult then onResult(entry,result) end
-            end,{validated=true,deferRestore=true,check=check,cancelled=cancelled,size=sizes[config.preset]})
+            end,{validated=true,deferRestore=true,check=check,cancelled=cancelled,size=sizes[config.preset],outputs=outputs})
             for _,result in ipairs(batch) do results[#results+1]=result end
             if batch.stopped then stopped=true;break end
         end
@@ -1141,10 +1316,7 @@ function M.media_folders(project)
     local result={}
     local function walk(folder,path)
         result[#result+1]={folder=folder,path=path,folderId=identity(folder)}
-        local children={}
-        for _,child in ipairs(folder:GetSubFolderList() or {}) do children[#children+1]=child end
-        table.sort(children,function(a,b) return a:GetName()<b:GetName() end)
-        for _,child in ipairs(children) do walk(child,path..' / '..child:GetName()) end
+        for _,child in ipairs(sorted_folders(folder)) do walk(child.folder,path..' / '..child.name) end
     end
     local root=assert(project:GetMediaPool():GetRootFolder(),'无法读取媒体池文件夹')
     walk(root,root:GetName())

@@ -120,6 +120,8 @@ namespace Xiaolu.Desktop {
             audioTargetHost.Controls.Add(wrappedAudioIndex);audioTargetHost.Controls.Add(wrappedAudioName);
             var audioTargetLabel=UI.Label("专用轨名称",88);
             addLeft(UI.FlexRow(new Control[]{audioTargetLabel,audioTargetHost},0,1),44);
+            var shift=UI.Number(config.AudioShiftFrames,-9999,9999,86);shift.Name="FreezeAudioShift";
+            addLeft(UI.FlexRow(new Control[]{UI.Label("音效微调",88),shift,UI.Label("帧，相对模板，负数提前",180)},0,0,1),44);
 
             var audioAllowCreate=new SoftCheckBox{Text="轨道不存在或占用时允许自动补建专用音轨",Checked=config.AudioAllowCreate,Dock=DockStyle.Fill,Name="FreezeAudioAllowCreate"};
             addLeft(audioAllowCreate,30);
@@ -220,6 +222,8 @@ namespace Xiaolu.Desktop {
                     AudioMode=selectedAudioMode(),
                     AudioTrackIndex=Math.Max(1,aIdx),
                     AudioTrackName=audioTrackName.Text.Trim(),
+                    AudioRoles=config.AudioRoles,
+                    AudioShiftFrames=(int)shift.Value,
                     AudioAllowCreate=audioAllowCreate.Checked,
                     DurationMode=durationMode.SelectedIndex==1?"manual":"template"
                 };
@@ -234,6 +238,7 @@ namespace Xiaolu.Desktop {
                 templateAnchor.Enabled=!working&&tplOn;
                 videoTrack.Enabled=!working&&tplOn;
                 audioMode.Enabled=!working&&tplOn;
+                shift.Enabled=!working&&tplOn;
                 refreshTracks.Enabled=!working&&tplOn;
                 audioAllowCreate.Enabled=!working&&tplOn;
                 string am=selectedAudioMode();
@@ -258,6 +263,7 @@ namespace Xiaolu.Desktop {
             Action<bool> enable=value=>{working=!value;foreach(var control in inputs)control.Enabled=value;syncUiState();};
 
             seconds.ValueChanged+=(s,e)=>invalidate();
+            shift.ValueChanged+=(s,e)=>invalidate();
             durationMode.SelectedIndexChanged+=(s,e)=>{invalidate();syncUiState();};
             templateEnabled.CheckedChanged+=(s,e)=>{invalidate();syncUiState();};
             templateTimeline.SelectedIndexChanged+=(s,e)=>invalidate();

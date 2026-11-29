@@ -57,6 +57,7 @@ local function setup()
     end
     local p={current=original,GetUniqueId=function() return 'project' end,GetMediaPool=function() return pool end,GetCurrentTimeline=function(self) return self.current end,SetCurrentTimeline=function(self,value) if state.failActivation and value==t then return false end;state.switches[#state.switches+1]=value:GetUniqueId();self.current=value;state.currentTimeline=value;activeTimeline=value;return true end,IsRenderingInProgress=function() return state.rendering or false end}
     local M={read_timeline_context=core.read_timeline_context,read_timeline_batch=core.read_timeline_batch,exists=function(path) return path~='D:\\missing.mp4',false end,sync_key=function(path) assert(type(path)=='string');return path:lower() end,media_folders=function() return {{folder=folder,folderId='unique:folder'}} end}
+    setmetatable(M,{__index=core})
     local api=factory(M,function(id) assert(id=='project' and state.active,'wrong project');return p end,function(_,ids) state.catalogCalls=state.catalogCalls+1;local result={};for _,id in ipairs(ids) do local target=assert(state.targets[id],'unknown timeline');result[#result+1]={timeline=target,timelineId=id,name=id=='timeline' and '61' or '62'} end;return result end,function() end)
     local function preview(mode,track,path,kind)
         serial=serial+1;return api.preview({id=tostring(serial),projectId='project',args={mappings={{id='timeline',path=path or 'D:\\61.mp4'}},mode=mode or 'top',track=track,kind=kind}})

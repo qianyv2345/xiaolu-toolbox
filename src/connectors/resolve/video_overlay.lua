@@ -15,26 +15,14 @@ return function(M,guard,chosen,progress)
         assert(types[ext],'不支持的素材类型：'..ext)
         local ok,isdir=M.exists(path);assert(ok and not isdir,'素材文件不存在：'..path)
     end
-    -- Resolve's Lua arrays also contain non-item fields (e.g. __flags=0).
-    -- Normalize numeric entries before iteration AND before checking emptiness.
-    local function objects(list)
-        assert(type(list)=='table','无法读取达芬奇素材列表')
-        local keys,result={},{}
-        for key,value in pairs(list) do if type(key)=='number' and key>=1 and key%1==0 then
-            assert(type(value)=='table' or type(value)=='userdata','达芬奇素材列表包含无效片段，请刷新后重试');keys[#keys+1]=key
-        end end
-        table.sort(keys);for _,key in ipairs(keys) do result[#result+1]=list[key] end
-        return result
-    end
+    local objects=M.resolve_items
     local function items(t,kind,index) return objects(t:GetItemListInTrack(kind,index)) end
     -- Resolve 20 can report disabled for every inactive timeline. Read native
     -- track flags in the target timeline's context, then restore the selection.
     local function track_state(p,t,index)
         local pid=p:GetUniqueId()
         return M.read_timeline_context(p,t,function()
-            local enabled=t:GetIsTrackEnabled('video',index);local locked=t:GetIsTrackLocked('video',index)
-            assert(type(enabled)=='boolean' and type(locked)=='boolean','无法确认目标轨道状态')
-            return {enabled=enabled,locked=locked}
+            return M.track_flags(t,'video',index)
         end,function() guard(pid) end)
     end
 
@@ -103,8 +91,7 @@ return function(M,guard,chosen,progress)
             end
         end
         if not row.newTrack then
-            assert(not t:GetIsTrackLocked('video',row.track),'时间线“'..row.name..'”：目标 V'..row.track..' 已锁定')
-            assert(t:GetIsTrackEnabled('video',row.track),'时间线“'..row.name..'”：目标 V'..row.track..' 已禁用')
+            M.require_writable_track(t,'video',row.track)
             assert(next(items(t,'video',row.track))==nil,'时间线“'..row.name..'”：目标 V'..row.track..' 已有内容，请重新预览')
         end
         return t
@@ -205,7 +192,8 @@ return function(M,guard,chosen,progress)
                 local before=audio(t)
                 if row.newTrack then assert(t:AddTrack('video'),'新建最上方视频轨失败') end
                 assert(t:GetTrackCount('video')==row.trackCount+(row.newTrack and 1 or 0),'轨道数量异常，已停止')
-                assert(next(items(t,'video',row.track))==nil and not t:GetIsTrackLocked('video',row.track) and t:GetIsTrackEnabled('video',row.track),'目标轨道发生变化，已停止')
+                M.require_writable_track(t,'video',row.track)
+                assert(next(items(t,'video',row.track))==nil,'目标轨道发生变化，已停止')
                 guard(req.projectId)
                 local selected=p:GetCurrentTimeline();assert(selected and selected:GetUniqueId()==t:GetUniqueId(),'当前时间线已切换，操作已停止')
                 local added=pool:AppendToTimeline({{mediaPoolItem=clip,startFrame=0,endFrame=sourceEnd,mediaType=1,trackIndex=row.track,recordFrame=row.start}})

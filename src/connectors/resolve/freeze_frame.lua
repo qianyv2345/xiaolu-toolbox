@@ -1,13 +1,8 @@
 return function(M,decode,guard,getResolve,tplHelper)
     local api,sessions={},{};local exportSerial=0
     local function id(value) return assert(value and value:GetUniqueId(),'无法确认片段身份') end
-    local function items(t,kind,index) return t:GetItemListInTrack(kind,index) or {} end
-    local function frame(tc,fps)
-        local h,m,s,f=tc:match('^(%d+):(%d+):(%d+):(%d+)$')
-        assert(h and tonumber(m)<60 and tonumber(s)<60 and tonumber(f)<fps,'此版定格暂不支持丢帧时间码')
-        return ((tonumber(h)*60+tonumber(m))*60+tonumber(s))*fps+tonumber(f)
-    end
-    local function tc(value,fps) return string.format('%02d:%02d:%02d:%02d',math.floor(value/fps/3600),math.floor(value/fps/60)%60,math.floor(value/fps)%60,value%fps) end
+    local function items(t,kind,index) return M.resolve_items(t:GetItemListInTrack(kind,index)) end
+    local frame,tc=M.timecode_frame,M.frame_timecode
     local function snapshot(t)
         local map={}
         for _,kind in ipairs({'video','audio','subtitle'}) do for track=1,t:GetTrackCount(kind) do for _,c in ipairs(items(t,kind,track)) do
@@ -22,8 +17,9 @@ return function(M,decode,guard,getResolve,tplHelper)
         end
     end
     local function rational(value,fps) assert(type(value)=='table' and tonumber(value.rate) and value.rate>0,'无法读取定格核对文件的帧率');return value.value*fps/value.rate end
-    local function otio_clip(document,track,start,duration,fps)
-        local origin=rational(document.global_start_time,fps);local index=0
+    local function otio_clip(document,track,start,duration,fps,originFrame)
+        local displayOrigin=rational(document.global_start_time,fps);local index=0
+        local origin=originFrame or displayOrigin
         for _,lane in ipairs(document.tracks.children or {}) do if lane.kind=='Video' then index=index+1;if index==track then
             local cursor=origin
             for _,child in ipairs(lane.children or {}) do
@@ -94,6 +90,10 @@ return function(M,decode,guard,getResolve,tplHelper)
         assert(t and id(t)==expectedId,'当前时间线已切换，操作已停止')
         assert(not p:IsRenderingInProgress(),'正在渲染，操作已停止');assert(getResolve():GetCurrentPage()=='edit','请保持达芬奇剪辑页面，操作已停止')
         assert(M.fps(t:GetSetting('timelineFrameRate'))==s.fps,'时间线帧率已变化')
+        if expectedId==s.timelineId then
+            local live=M.timeline_clock(t,s.fps)
+            assert(live.origin==s.clock.origin and live.offset==s.clock.offset,'时间线起始帧或起始时间码已变化')
+        end
         return p,t,s
     end
     local function allowed_new_clip(s,key)
@@ -108,7 +108,8 @@ return function(M,decode,guard,getResolve,tplHelper)
         local t=assert(p:GetCurrentTimeline(),'没有当前时间线');local fps=M.fps(t:GetSetting('timelineFrameRate'))
         assert(fps==math.floor(fps),'此版定格暂仅支持整数帧率时间线（如24、25、30、50、60）')
         local seconds=tonumber(req.args.seconds or 2);assert(seconds and seconds==seconds and seconds>=0.1 and seconds<=3600,'定格时长须为0.1至3600秒');local duration=math.max(1,math.floor(seconds*fps+0.5))
-        local position=frame(t:GetCurrentTimecode(),fps);local all=snapshot(t);local candidates={};local candidateEntries={}
+        local clock=M.timeline_clock(t,fps)
+        local position=clock.position(t:GetCurrentTimecode());local all=snapshot(t);local candidates={};local candidateEntries={}
         for _,entry in pairs(all) do
             if entry.kind=='video' and position>=entry.start and position<entry.finish then
                 candidates[#candidates+1]='V'..entry.track..' / '..entry.name
@@ -134,14 +135,14 @@ return function(M,decode,guard,getResolve,tplHelper)
 
         local document=export(t,path)
         -- Re-read after export, since the user can still edit during preview.
-        guard(req.projectId);assert(id(p:GetCurrentTimeline())==id(t) and frame(t:GetCurrentTimecode(),fps)==position,'播放头已移动，请重新读取')
+        guard(req.projectId);assert(id(p:GetCurrentTimeline())==id(t) and clock.position(t:GetCurrentTimecode())==position,'播放头已移动，请重新读取')
         unchanged(all,snapshot(t))
         if #candidateEntries==1 then
             local only=candidateEntries[1]
-            freeze_state(otio_clip(document,only.track,only.start,only.finish-only.start,fps))
+            freeze_state(otio_clip(document,only.track,only.start,only.finish-only.start,fps,clock.origin))
         end
         local s={
-            token=req.id,timelineId=id(t),expectedTimelineId=id(t),fps=fps,position=position,
+            token=req.id,timelineId=id(t),expectedTimelineId=id(t),fps=fps,position=position,clock=clock,
             baseline=all,finish=t:GetEndFrame(),insertStart=insertStart,path=path,
             phase='preview',document=document,duration=duration,
             mode=mode,targetVideoTrack=targetVideoTrack,templatePlan=tplPlan,
@@ -150,8 +151,8 @@ return function(M,decode,guard,getResolve,tplHelper)
         sessions[req.projectId]=s
         local result={
             token=s.token,timeline=t:GetName(),candidates=candidates,timecode=t:GetCurrentTimecode(),
-            endTimecode=tc(s.finish,fps),fps=fps,duration=duration/fps,durationFrames=duration,durationTimecode=tc(duration,fps),
-            mode=mode,insertStartTimecode=tc(insertStart,fps),
+            endTimecode=clock.at(s.finish),fps=fps,duration=duration/fps,durationFrames=duration,durationTimecode=tc(duration,fps),
+            mode=mode,insertStartTimecode=clock.at(insertStart),
             message='预览完成：以你手动选中的单个视频片段为准，不自动改选上层视频。'
         }
         if tplPlan then
@@ -212,16 +213,16 @@ return function(M,decode,guard,getResolve,tplHelper)
                 end
             end end
             if s.phase=='preview' or s.phase=='copy' then
-                assert(added==0 and t:GetEndFrame()==s.finish and frame(t:GetCurrentTimecode(),s.fps)==s.position,'等待期间播放头或片尾已变化')
+                assert(added==0 and t:GetEndFrame()==s.finish and s.clock.position(t:GetCurrentTimecode())==s.position,'等待期间播放头或片尾已变化')
             elseif s.phase=='paste' then
-                if added==0 then assert(t:GetEndFrame()==s.finish and frame(t:GetCurrentTimecode(),s.fps)==s.insertStart,'等待期间粘贴位置已变化') end
+                if added==0 then assert(t:GetEndFrame()==s.finish and s.clock.position(t:GetCurrentTimecode())==s.insertStart,'等待期间粘贴位置已变化') end
             elseif s.phase=='freeze' or s.phase=='duration' then
                 assert(s.copy,'当前阶段不能恢复')
                 local c=assert(all[id(s.copy.clip)],'等待期间副本被移除')
                 assert(c.start==s.copy.start and c.kind==s.copy.kind and c.track==s.copy.track and c.media==s.copy.media and c.name==s.copy.name,'等待期间副本身份或位置已变化')
                 local length=c.finish-c.start
                 assert(length==s.copy.finish-s.copy.start or (s.phase=='duration' and length==s.duration),'等待期间副本长度发生非预期变化')
-                if s.phase=='freeze' or length~=s.duration then assert(frame(t:GetCurrentTimecode(),s.fps)==s.copyPosition,'等待期间副本取帧位置已变化') end
+                if s.phase=='freeze' or length~=s.duration then assert(s.clock.position(t:GetCurrentTimecode())==s.copyPosition,'等待期间副本取帧位置已变化') end
             elseif s.phase=='move_track' then
                 assert(s.copy,'当前阶段不能恢复')
                 local c=assert(all[id(s.copy.clip)],'等待期间副本被移除')
@@ -234,17 +235,17 @@ return function(M,decode,guard,getResolve,tplHelper)
             end
             return {ready=true,phase=s.phase}
         elseif step=='before_copy' then
-            assert(s.phase=='preview','本预览已执行，不能重试');unchanged(s.baseline,snapshot(t));assert(t:GetEndFrame()==s.finish and frame(t:GetCurrentTimecode(),s.fps)==s.position,'播放头或片尾已变化，请重新读取')
+            assert(s.phase=='preview','本预览已执行，不能重试');unchanged(s.baseline,snapshot(t));assert(t:GetEndFrame()==s.finish and s.clock.position(t:GetCurrentTimecode())==s.position,'播放头或片尾已变化，请重新读取')
             s.phase='copy';return {message='可以复制手动选中的片段'}
         elseif step=='before_paste' then
             assert(s.phase=='copy','执行阶段不匹配');unchanged(s.baseline,snapshot(t));assert(t:GetEndFrame()==s.finish,'片尾已变化')
-            assert(frame(t:GetCurrentTimecode(),s.fps)==s.position,'复制时播放头已移动');guard(req.projectId)
+            assert(s.clock.position(t:GetCurrentTimecode())==s.position,'复制时播放头已移动');guard(req.projectId)
             local okPaste,errPaste=pcall(function()
                 if s.mode=='fill_freeze' then
                     s.savedVideoLocks={}
                     for tr=1,t:GetTrackCount('video') do
                         if tr~=s.targetVideoTrack then
-                            local locked=t:GetIsTrackLocked('video',tr)==true
+                            local locked=M.track_flags(t,'video',tr).locked
                             s.savedVideoLocks[tr]=locked
                             if not locked then
                                 assert(t:SetTrackLock('video',tr,true)==true,'无法锁定已有模板轨道 V'..tr..'，已停止')
@@ -252,7 +253,7 @@ return function(M,decode,guard,getResolve,tplHelper)
                         end
                     end
                 end
-                assert(t:SetCurrentTimecode(tc(s.insertStart,s.fps)),'无法定位目标插入位置');assert(frame(t:GetCurrentTimecode(),s.fps)==s.insertStart,'目标插入位置未确认')
+                assert(t:SetCurrentTimecode(s.clock.at(s.insertStart)),'无法定位目标插入位置');assert(s.clock.position(t:GetCurrentTimecode())==s.insertStart,'目标插入位置未确认')
             end)
             if not okPaste then restore_mode_b_tracks(t,s); error(errPaste,0) end
             s.phase='paste';return {message='已定位片尾插入点'}
@@ -260,7 +261,7 @@ return function(M,decode,guard,getResolve,tplHelper)
             assert(s.phase=='paste','执行阶段不匹配')
             local okAfter,resultAfter=pcall(function()
                 s.phase='inspect';local all=snapshot(t);unchanged(s.baseline,all);local videos,audios={},{}
-                for key,value in pairs(all) do if not s.baseline[key] then if value.kind=='video' then videos[#videos+1]=value elseif value.kind=='audio' then audios[#audios+1]=value.clip else error('粘贴包含字幕，已停止，请撤销本次粘贴后重新预览') end end end
+                for key,value in pairs(all) do if not s.baseline[key] then if value.kind=='video' then videos[#videos+1]=value elseif value.kind=='audio' then M.require_writable_track(t,'audio',value.track);audios[#audios+1]=value.clip else error('粘贴包含字幕，已停止，请撤销本次粘贴后重新预览') end end end
                 assert(#videos==1,'粘贴未得到唯一视频片段，已停止，请核对结果')
                 local copy=videos[1];local matches={}
                 -- GetCurrentVideoItem is the visible upper item, NOT UI selection.
@@ -270,14 +271,16 @@ return function(M,decode,guard,getResolve,tplHelper)
                 for _,entry in pairs(s.baseline) do if entry.kind=='video' and s.position>=entry.start and s.position<entry.finish and entry.media~='' and copy.media==entry.media and copy.name==entry.name and copy.sourceStart==entry.sourceStart and copy.sourceEnd==entry.sourceEnd and copy.finish-copy.start==entry.finish-entry.start then matches[#matches+1]=entry end end
                 assert(#matches==1,'复制内容无法唯一对应原片段（存在相同片段或不是单个视频），已停止，请核对片尾副本')
                 local old=matches[1];assert(s.position>=old.start and s.position<old.finish,'你选中的视频片段没有覆盖播放头，已停止，请核对副本')
-                assert(copy.start==s.insertStart,'副本没有粘贴到目标起点（'..tc(s.insertStart,s.fps)..'），已停止')
+                assert(copy.start==s.insertStart,'副本没有粘贴到目标起点（'..s.clock.at(s.insertStart)..'），已停止')
                 if s.mode=='fill_freeze' and copy.track~=s.targetVideoTrack then
                     error('已有模板模式下，副本落在了 V'..copy.track..' 而非目标轨 V'..s.targetVideoTrack..'；请清理模板后用全自动模式或选择 V'..s.targetVideoTrack..' 上的源片段')
                 end
                 assert(old.clip:GetFusionCompCount()==0,'选中的Fusion片段暂不支持自动定格，请核对已复制的副本')
-                local oldWasLocked=(s.mode=='fill_freeze' and s.savedVideoLocks and s.savedVideoLocks[old.track]~=nil) and s.savedVideoLocks[old.track] or (t:GetIsTrackLocked('video',old.track)==true)
-                assert(t:GetIsTrackEnabled('video',old.track) and not oldWasLocked,'选中片段所在视频轨已禁用或锁定')
-                local node=otio_clip(s.document,old.track,old.start,old.finish-old.start,s.fps);s.frozen=freeze_state(node)
+                local sourceFlags=M.track_flags(t,'video',old.track)
+                local oldWasLocked=sourceFlags.locked
+                if s.savedVideoLocks and s.savedVideoLocks[old.track]~=nil then oldWasLocked=s.savedVideoLocks[old.track] end
+                assert(sourceFlags.enabled and not oldWasLocked,'选中片段所在视频轨已禁用或锁定')
+                local node=otio_clip(s.document,old.track,old.start,old.finish-old.start,s.fps,s.clock.origin);s.frozen=freeze_state(node)
                 s.sourceRate=node.source_range.start_time.rate;s.sourceFrame=node.source_range.start_time.value+(s.frozen and 0 or (s.position-old.start)*s.sourceRate/s.fps);s.original=old
                 s.copy=copy
                 if s.mode=='plain' then s.targetVideoTrack=copy.track end
@@ -291,14 +294,14 @@ return function(M,decode,guard,getResolve,tplHelper)
                     s.savedVideoEnables={}
                     for tr=1,t:GetTrackCount('video') do
                         if tr~=s.targetVideoTrack then
-                            s.savedVideoEnables[tr]=t:GetIsTrackEnabled('video',tr)==true
+                            s.savedVideoEnables[tr]=M.track_flags(t,'video',tr).enabled
                             if s.savedVideoEnables[tr] then
                                 assert(t:SetTrackEnable('video',tr,false)==true,'无法临时隐藏已有模板轨 V'..tr)
                             end
                         end
                     end
                 end
-                local at=copy.start+s.position-old.start;guard(req.projectId);assert(t:SetCurrentTimecode(tc(at,s.fps)),'无法定位副本取帧位置');assert(id(t:GetCurrentVideoItem())==id(copy.clip),'副本未在监看器中激活')
+                local at=copy.start+s.position-old.start;guard(req.projectId);assert(t:SetCurrentTimecode(s.clock.at(at)),'无法定位副本取帧位置');assert(id(t:GetCurrentVideoItem())==id(copy.clip),'副本未在监看器中激活')
                 s.copyPosition=at;s.phase='freeze';return {message='已核对完整视频副本，准备冻结',frozen=s.frozen,copyTrack=copy.track,targetTrack=s.targetVideoTrack,needsMove=copy.track~=s.targetVideoTrack}
             end)
             if not okAfter then restore_mode_b_tracks(t,s); error(resultAfter,0) end
@@ -314,13 +317,13 @@ return function(M,decode,guard,getResolve,tplHelper)
             -- frame and OTIO freeze state before reporting completion.
             assert(s.phase=='duration','执行阶段不匹配');return {ready=s.copy.clip:GetDuration()==s.duration}
         elseif step=='before_duration' then
-            assert(s.phase=='duration','执行阶段不匹配');unchanged(s.baseline,snapshot(t));assert(frame(t:GetCurrentTimecode(),s.fps)==s.copyPosition and id(t:GetCurrentVideoItem())==id(s.copy.clip),'副本位置已变化，尚未修改时长');return {message='副本位置已确认'}
+            assert(s.phase=='duration','执行阶段不匹配');unchanged(s.baseline,snapshot(t));assert(s.clock.position(t:GetCurrentTimecode())==s.copyPosition and id(t:GetCurrentVideoItem())==id(s.copy.clip),'副本位置已变化，尚未修改时长');return {message='副本位置已确认'}
         elseif step=='before_freeze' then
-            assert(s.phase=='freeze','执行阶段不匹配');unchanged(s.baseline,snapshot(t));assert(frame(t:GetCurrentTimecode(),s.fps)==s.copyPosition and id(t:GetCurrentVideoItem())==id(s.copy.clip),'取帧位置已变化，操作已停止')
+            assert(s.phase=='freeze','执行阶段不匹配');unchanged(s.baseline,snapshot(t));assert(s.clock.position(t:GetCurrentTimecode())==s.copyPosition and id(t:GetCurrentVideoItem())==id(s.copy.clip),'取帧位置已变化，操作已停止')
             s.phase='duration';return {message='取帧位置已确认'}
         elseif step=='after_freeze' or step=='freeze_ready' then
             assert(s.phase=='duration','执行阶段不匹配');unchanged(s.baseline,snapshot(t));local copy=s.copy.clip
-            local node=otio_clip(export(t,s.path),s.copy.track,copy:GetStart(),copy:GetDuration(),s.fps)
+            local node=otio_clip(export(t,s.path),s.copy.track,copy:GetStart(),copy:GetDuration(),s.fps,s.clock.origin)
             local frozen=freeze_state(node)
             if step=='freeze_ready' and not frozen then return {ready=false} end
             assert(frozen,'未检测到原生冻结状态，已停止；请核对副本，不要重复按冻结键')
@@ -332,7 +335,7 @@ return function(M,decode,guard,getResolve,tplHelper)
             local all=snapshot(t);unchanged(s.baseline,all);local copy=s.copy.clip
             assert(copy:GetStart()==s.insertStart and copy:GetDuration()==s.duration and copy:GetEnd()==s.insertStart+s.duration,'定格片段位置或目标时长未确认，请核对副本')
             for key in pairs(all) do assert(s.baseline[key] or key==id(copy),'定格后出现额外片段') end
-            local node=otio_clip(export(t,s.path),s.copy.track,s.insertStart,s.duration,s.fps)
+            local node=otio_clip(export(t,s.path),s.copy.track,s.insertStart,s.duration,s.fps,s.clock.origin)
             assert(freeze_state(node) and math.abs(node.source_range.start_time.value-s.sourceFrame)<0.51 and node.source_range.start_time.rate==s.sourceRate,'定格状态或取帧位置未确认')
             local delta=s.targetVideoTrack-s.copy.track
             if delta==0 then s.freezeConfirmed=true end
@@ -343,10 +346,10 @@ return function(M,decode,guard,getResolve,tplHelper)
             local fromTr,toTr=s.copy.track,s.targetVideoTrack
             local dir=toTr<fromTr and -1 or 1
             for tr=fromTr+dir,toTr,dir do
-                assert(t:GetIsTrackEnabled('video',tr) and not t:GetIsTrackLocked('video',tr),'中间或目标视频轨 V'..tr..' 已禁用或锁定，无法移动定格片段')
+                M.require_writable_track(t,'video',tr)
                 assert(#tplHelper.track_overlaps(t,'video',tr,s.insertStart,s.insertStart+s.duration)==0,'视频轨 V'..tr..' 在目标区间已有素材，无法下移定格片段')
             end
-            assert(t:SetCurrentTimecode(tc(s.insertStart,s.fps)),'无法将播放头定位到定格副本以移动轨道')
+            assert(t:SetCurrentTimecode(s.clock.at(s.insertStart)),'无法将播放头定位到定格副本以移动轨道')
             s.phase='move_track'
             return {delta=toTr-fromTr,fromTrack=fromTr,toTrack=toTr}
         elseif step=='move_track_ready' then
@@ -449,9 +452,9 @@ return function(M,decode,guard,getResolve,tplHelper)
             else
                 assert(t:GetEndFrame()==s.finish+s.duration,'时间线结尾存在额外变化，请核对')
             end
-            local node=otio_clip(export(t,s.path),checkTrack,s.insertStart,s.duration,s.fps)
+            local node=otio_clip(export(t,s.path),checkTrack,s.insertStart,s.duration,s.fps,s.clock.origin)
             assert(freeze_state(node) and math.abs(node.source_range.start_time.value-s.sourceFrame)<0.51 and node.source_range.start_time.rate==s.sourceRate,'最终冻结状态或取帧位置未确认')
-            guard(req.projectId);assert(t:SetCurrentTimecode(tc(s.insertStart,s.fps)),'定格已完成，但无法定位片尾预览')
+            guard(req.projectId);assert(t:SetCurrentTimecode(s.clock.at(s.insertStart)),'定格已完成，但无法定位片尾预览')
             sessions[req.projectId]=nil
             local summary
             if not s.templatePlan then
