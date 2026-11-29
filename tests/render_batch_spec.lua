@@ -45,6 +45,31 @@ check(#results==4 and #f.switches==5 and f.current==f.original,'multiple presets
 check(f.jobs[1].preset=='A' and f.jobs[2].preset=='A' and f.jobs[3].preset=='B','existing queue ordering preserved')
 f=fixture(1);f.current=f.entries[1].timeline;results=f.run()
 check(#results==1 and #f.switches==0,'already active timeline never switched unnecessarily')
+local realWait=M.wait_milliseconds
+local function retry_fixture(onWait,secondLoad)
+    local state=fixture(1);local loads=0
+    state.project.LoadRenderPreset=function()
+        loads=loads+1
+        return loads==2 and secondLoad
+    end
+    M.wait_milliseconds=function() if onWait then onWait(state) end end
+    local ok,rows=pcall(M.queue_configs,state.project,state.entries,{{preset='A'}},nil,state.check,
+        function() return state.cancelled end)
+    M.wait_milliseconds=realWait
+    return state,loads,ok,rows
+end
+local rf,loads,ran,rows=retry_fixture(nil,true)
+check(ran and loads==2 and rf.adds==1 and rows[1].status=='ok','one transient preset load failure creates exactly one job')
+rf,loads,ran,rows=retry_fixture(nil,false)
+check(ran and loads==2 and rf.adds==0 and rows[1].status=='failed','a persistent preset failure does not queue a job')
+rf,loads,ran,rows=retry_fixture(function(s) s.current=s.original end,true)
+check(ran and loads==1 and rf.adds==0 and rows[1].status=='failed','a changed timeline during the retry delay is never written')
+rf,loads,ran,rows=retry_fixture(function(s) s.active=false end,true)
+check(ran and rows[1].status=='failed' and loads==1 and rf.adds==0 and #rf.switches==1,'a changed project prevents the second preset load and restoration')
+rf,loads,ran,rows=retry_fixture(function(s) s.cancelled=true end,true)
+check(ran and rows[1].status=='failed' and loads==1 and rf.adds==0,'a cancelled batch never retries the preset')
+rf,loads,ran,rows=retry_fixture(function(s) s.project.IsRenderingInProgress=function() return true end end,true)
+check(ran and rows[1].status=='failed' and loads==1 and rf.adds==0,'an active render prevents the second preset load')
 f=fixture(2);f.failAdd=1;results=f.run()
 check(results[1].status=='failed' and results[2].status=='ok' and f.current==f.original,'partial failure preserves other jobs and restores')
 f=fixture(2);f.hideJobs=true;results=f.run()

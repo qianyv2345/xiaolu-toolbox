@@ -720,7 +720,16 @@ function M.queue_render(project,entries,preset,target,onResult,context)
                     assert(project:SetCurrentTimeline(entry.timeline)==true,'无法切换到该时间线')
                 end
                 if targetId then assert(identity(project:GetCurrentTimeline())==targetId,'目标时间线尚未激活') end
-                assert(project:LoadRenderPreset(preset)==true,'无法加载渲染预设')
+                if project:LoadRenderPreset(preset)~=true then
+                    -- Resolve 21 can reject the first load after a timeline switch.
+                    -- Only retry the preset load, before any job has been added.
+                    M.wait_milliseconds(250)
+                    if context.check then context.check() end
+                    assert(not context.cancelled or not context.cancelled(),'渲染任务已取消')
+                    assert(targetId and identity(project:GetCurrentTimeline())==targetId,'目标时间线已变化')
+                    assert(not project:IsRenderingInProgress(),'已有渲染正在进行')
+                    assert(project:LoadRenderPreset(preset)==true,'无法加载渲染预设：'..preset)
+                end
                 if target and target~='' then
                     local ok,fmt=pcall(function() return project:GetCurrentRenderFormatAndCodec() end)
                     local ext=ok and type(fmt)=='table' and tostring(fmt.format):lower()
