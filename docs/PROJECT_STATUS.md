@@ -4,6 +4,8 @@
 
 本轮的功能矩阵、技术限制、测试记录及接续任务见[持续开发记录](CONTINUOUS_DEVELOPMENT.md)。起点为本机 v6.6.7 的完整工作区，含已有上轨、录屏和剪映实验修改。
 
+Resolve Studio 21.0.0.47 独立项目已实际验证普通片尾定格、8 份 H.264 成片和无余帧剪辑点的手动转场。局部减速后可加居中 6 帧、24 帧交叉叠化。仅替换 V1 两段的 6 帧样片保留了锁定图层、立体声音轨及后续剪辑点。整条 FCPXML 导入会影响本例的音轨格式。批量自动变速入口及 Resolve 20 实测仍待完成。[实机样片与验收方法](CONTINUOUS_DEVELOPMENT.md#resolve-21-独立项目实测)
+
 ## 工具箱 v6.6.7（2026-11-27）
 
 - 移除 Helios 页面、下载监听、顺场表存储和浏览器扩展打包。Helios 功能由独立的 [Helios 扩展](https://github.com/qianyv2345/helios-extension) 发布。
