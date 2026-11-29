@@ -46,7 +46,8 @@ namespace Xiaolu.Desktop {
                 SyncXingJiangContext();
             }
             timer=new System.Windows.Forms.Timer{Interval=1000};timer.Tick+=async(s,e)=>{if(wake!=null&&wake.WaitOne(0))Restore();if(!testMode){await ProcessExplorerImport();await PollAsync();}};timer.Start();
-            Shown+=async(s,e)=>{if(!testMode)await RefreshCatalog(false);};
+            Shown+=async(s,e)=>{if(!testMode){StartReleaseChecks();await Task.WhenAll(CheckRelease(false),RefreshCatalog(false));if(!exiting&&Preferences.LoadWarning!="")SetStatus(Preferences.LoadWarning);}};
+            FormClosed+=(s,e)=>{if(releaseTimer!=null)releaseTimer.Dispose();};
             FormClosing+=(s,e)=>{if(!exiting&&e.CloseReason!=CloseReason.WindowsShutDown){e.Cancel=true;Hide();}};
             FormClosed+=(s,e)=>{if(notification!=null)notification.Close();if(XingJiangBridge!=null)XingJiangBridge.Dispose();captionPin.Dispose();statusTip.Dispose();StopJianyingBatch();if(jianyingWorkspace!=null)jianyingWorkspace.Dispose();DisposeRecording();timer.Stop();timer.Dispose();tray.Visible=false;tray.Dispose();trayMenu.Dispose();Backend.Dispose();};
         }
@@ -273,7 +274,7 @@ namespace Xiaolu.Desktop {
             RoundCardPanel appearanceCard,integCard;
             var c1=UI.CardStack(out appearanceCard,16,12,true,12,48,48);
             var themes=UI.Combo(240,Palette.All.Select(p=>p.Name).ToArray());themes.SelectedItem=CurrentPalette.Name;themes.SelectedIndexChanged+=(s,e)=>{Preferences.Theme=Convert.ToString(themes.SelectedItem);Preferences.Save();CurrentPalette=Palette.Find(Preferences.Theme);ApplyTheme();};c1.Controls.Add(UI.Row(UI.Label("界面主题",110),themes),0,0);
-            c1.Controls.Add(UI.Row(UI.Label("运行日志",110),UI.Button("打开日志目录",(s,e)=>OpenLogs(),160),UI.Button("打开配置目录",(s,e)=>OpenFolder(Settings.Folder),160)),0,1);
+            c1.Controls.Add(UI.Row(UI.Label("运行日志",110),UI.Button("打开日志目录",(s,e)=>OpenLogs(),160),UI.Button("打开配置目录",(s,e)=>OpenFolder(Settings.Folder),160),UI.Button("检查更新",async(s,e)=>await CheckRelease(true),112)),0,1);
             layout.Controls.Add(appearanceCard,0,1);
             var c2=UI.CardStack(out integCard,16,12,true,12,50,48,50);
             c2.Controls.Add(UI.WrapRow(50,UI.Label("素材右键菜单",110),UI.Button("启用第一层右键菜单",async(s,e)=>await ChangeModernExplorerMenu(true),220),UI.Button("移除右键菜单",async(s,e)=>await ChangeModernExplorerMenu(false),160),UI.Button("音乐／音效目录",(s,e)=>OpenImportTargets(),180)),0,0);
