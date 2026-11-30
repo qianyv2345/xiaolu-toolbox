@@ -8,13 +8,22 @@ using System.Runtime.InteropServices;
 
 [assembly:AssemblyTitle("小鹿的妙妙工具箱")]
 [assembly:AssemblyProduct("小鹿的妙妙工具箱")]
-[assembly:AssemblyVersion("6.6.7.0")]
+[assembly:AssemblyVersion("6.6.9.0")]
 namespace Xiaolu.Desktop {
     internal static class Program {
         [DllImport("user32.dll")]static extern bool SetProcessDPIAware();
         [STAThread]static int Main(string[] args){
             try{
                 SetProcessDPIAware();Application.EnableVisualStyles();Application.SetCompatibleTextRenderingDefault(false);
+                if(args.Length>1&&args[0]=="--workflow-self-test"){
+                    string dir=Path.GetFullPath(args[1]);Directory.CreateDirectory(dir);
+                    Settings.Folder=Path.Combine(dir,"settings");Settings.FilePath=Path.Combine(Settings.Folder,"设置.json");
+                    using(var form=new MainForm(null,true)){int code=1;form.Shown+=async(s,e)=>{
+                        try{await form.RunWorkflowReviewSmoke(dir,args.Length>2&&args[2]=="--screen");code=0;}
+                        catch(Exception error){File.WriteAllText(Path.Combine(dir,"error.txt"),error.ToString());}
+                        finally{form.TestClose();}
+                    };Application.Run(form);return code;}
+                }
                 if(args.Length>1&&(args[0]=="--audio-stems-self-test"||args[0]=="--audio-stems-workbench")){
                     string folder=Path.GetFullPath(args[1]);Directory.CreateDirectory(folder);Settings.Folder=Path.Combine(folder,"settings");Settings.FilePath=Path.Combine(Settings.Folder,"设置.json");
                     File.Delete(Path.Combine(folder,"result.txt"));File.Delete(Path.Combine(folder,"error.txt"));

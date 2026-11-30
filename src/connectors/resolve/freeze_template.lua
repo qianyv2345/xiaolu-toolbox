@@ -4,21 +4,8 @@ return function(M)
     local T={}
     local function norm_id(value) return tostring(value or ''):gsub('^unique:','') end
     local function raw_id(obj) return assert(obj and obj:GetUniqueId(),'无法确认达芬奇对象身份') end
-    local function objects(list)
-        assert(type(list)=='table','无法读取达芬奇片段列表')
-        local keys,result={},{}
-        for key,value in pairs(list) do if type(key)=='number' and key>=1 and key%1==0 then
-            assert(type(value)=='table' or type(value)=='userdata','达芬奇片段列表包含无效对象')
-            keys[#keys+1]=key
-        end end
-        table.sort(keys)
-        for _,key in ipairs(keys) do result[#result+1]=list[key] end
-        return result
-    end
-    local function items(t,kind,index) return objects(t:GetItemListInTrack(kind,index) or {}) end
-    local function tc(value,fps)
-        return string.format('%02d:%02d:%02d:%02d',math.floor(value/fps/3600),math.floor(value/fps/60)%60,math.floor(value/fps)%60,value%fps)
-    end
+    local function items(t,kind,index) return M.resolve_items(t:GetItemListInTrack(kind,index)) end
+    local tc=M.frame_timecode
     local function clean_err(err) return tostring(err or ''):gsub('^.-:%d+:%s*','') end
 
     function T.find_timeline(p,timelineId)
@@ -43,19 +30,22 @@ return function(M)
         return out
     end
 
-    function T.list_audio_tracks(t)
-        local count=tonumber(t:GetTrackCount('audio')) or 0
+    function T.list_audio_tracks(t,overrides)
+        local count=assert(tonumber(t:GetTrackCount('audio')),'无法读取音频轨道数量')
         local out={}
         for i=1,count do
             local okName,tname=pcall(function() return t:GetTrackName('audio',i) end)
             local okSub,sub=pcall(function() return t:GetTrackSubType('audio',i) end)
             local name=okName and type(tname)=='string' and tname~='' and tname or ('音频 '..i)
+            local flags=M.track_flags(t,'audio',i)
+            local role,source=M.audio_role(name,i,overrides)
             out[#out+1]={
                 index=i,
                 name=name,
+                role=role,roleSource=source,
                 subType=okSub and type(sub)=='string' and sub~='' and sub or 'mono',
-                enabled=t:GetIsTrackEnabled('audio',i)==true,
-                locked=t:GetIsTrackLocked('audio',i)==true,
+                enabled=flags.enabled,
+                locked=flags.locked,
                 label='A'..i..' · '..name
             }
         end
@@ -74,7 +64,7 @@ return function(M)
     local function read_track_flags(t,kind,count)
         local flags={}
         for i=1,count do
-            flags[i]={enabled=t:GetIsTrackEnabled(kind,i),locked=t:GetIsTrackLocked(kind,i)}
+            flags[i]=M.track_flags(t,kind,i)
         end
         return flags
     end
@@ -128,7 +118,8 @@ return function(M)
         local tpl=assert(T.find_timeline(p,timelineId),'未找到所选模板时间线，请重新选择或刷新列表')
         local fps=M.fps(tpl:GetSetting('timelineFrameRate'))
         assert(fps==math.floor(fps),'模板时间线暂仅支持整数帧率（如24、25、30、50、60）')
-        local origin=assert(tonumber(tpl:GetStartFrame()),'无法读取模板时间线起点帧')
+        local templateClock=M.timeline_clock(tpl,fps)
+        local origin=templateClock.origin
         local tplEnd=assert(tonumber(tpl:GetEndFrame()),'无法读取模板时间线结束帧')
         local vCount=tonumber(tpl:GetTrackCount('video')) or 0
         local aCount=tonumber(tpl:GetTrackCount('audio')) or 0
@@ -252,8 +243,8 @@ return function(M)
             sigParts[#sigParts+1]=table.concat({entry.kind,entry.track,entry.start,entry.finish,entry.name,entry.mediaId},':')
         end
         local anchorLabel=anchorKey=='auto'
-            and ('自动（V'..anchorItem.track..' · '..anchorItem.name..' 起点 '..tc(anchorStart,fps)..'）')
-            or ((anchorItem.kind=='video' and 'V' or 'A')..anchorItem.track..' · '..anchorItem.name..'（'..tc(anchorStart,fps)..'）')
+            and ('自动（V'..anchorItem.track..' · '..anchorItem.name..' 起点 '..templateClock.at(anchorStart)..'）')
+            or ((anchorItem.kind=='video' and 'V' or 'A')..anchorItem.track..' · '..anchorItem.name..'（'..templateClock.at(anchorStart)..'）')
 
         return {
             id='unique:'..raw_id(tpl),
@@ -293,9 +284,10 @@ return function(M)
         local mode=tostring(cfg.audioMode or 'auto')
         local allowCreate=cfg.audioAllowCreate~=false
         local aCount=tonumber(t:GetTrackCount('audio')) or 0
-        local tracks=T.list_audio_tracks(t)
+        local tracks=T.list_audio_tracks(t,cfg.audioRoles)
 
         local function is_usable(tr)
+            if tr.role=='对白' then return false,'A'..tr.index..' 为对白轨，请选择其他定帧音轨' end
             if not tr.enabled then return false,'A'..tr.index..'（'..tr.name..'）已禁用' end
             if tr.locked then return false,'A'..tr.index..'（'..tr.name..'）已锁定' end
             local hits=track_overlaps(t,'audio',tr.index,audioStart,audioEnd)
@@ -313,6 +305,7 @@ return function(M)
                 newName=baseName..'_'..suffix
             end
             local newIdx=aCount+1
+            assert(M.audio_role(newName,newIdx,cfg.audioRoles)~='对白','计划新建的位置属于项目对白轨，请更换定帧音轨')
             return {
                 mode=modeTag,
                 trackIndex=newIdx,
@@ -374,6 +367,7 @@ return function(M)
         elseif mode=='index' then
             local idx=tonumber(cfg.audioTrackIndex)
             assert(idx and idx>=1 and idx==math.floor(idx) and idx<=64,'请选择有效的目标音轨编号（1–64）')
+            assert(M.audio_role(tracks[idx] and tracks[idx].name,idx,cfg.audioRoles)~='对白','A'..idx..' 为对白轨，请选择其他定帧音轨')
             if idx<=aCount then
                 local tr=tracks[idx]
                 assert(tr.enabled,'目标音轨 A'..idx..'（'..tr.name..'）已禁用，请启用或更换轨道')
@@ -411,6 +405,7 @@ return function(M)
             assert(#matches<=1,'存在多个名为“'..targetName..'”的音轨（'..#matches..' 条），请消除重名歧义或改用指定编号')
             if #matches==1 then
                 local tr=matches[1]
+                assert(tr.role~='对白','A'..tr.index..' 为对白轨，请选择其他定帧音轨')
                 assert(tr.enabled,'目标音轨 A'..tr.index..'（'..tr.name..'）已禁用，请启用或更换轨道')
                 assert(not tr.locked,'目标音轨 A'..tr.index..'（'..tr.name..'）已锁定，请解锁或更换轨道')
                 local hits=track_overlaps(t,'audio',tr.index,audioStart,audioEnd)
@@ -427,6 +422,7 @@ return function(M)
             end
             assert(allowCreate,'未找到名为“'..targetName..'”的音轨，且未允许自动补建音轨')
             local newIdx=aCount+1
+            assert(M.audio_role(targetName,newIdx,cfg.audioRoles)~='对白','计划新建的位置属于项目对白轨，请更换定帧音轨')
             return {
                 mode='name',
                 trackIndex=newIdx,
@@ -580,19 +576,28 @@ return function(M)
     end
 
     function T.plan_preview(p,t,fps,baseline,cfg,manualSeconds)
+        local clock=M.timeline_clock(t,fps)
         assert(type(cfg)=='table' and cfg.enabled==true,'模板配置无效')
         assert(tostring(cfg.timelineId or '')~='','请先在“当前帧接片尾”中选择一条片尾模板时间线')
         local tpl=T.inspect_template(p,cfg.timelineId,{anchorKey=cfg.anchorKey,readFlags=false})
         assert(norm_id(t:GetUniqueId())~=tpl.rawId,'不能在模板时间线自身上执行片尾定格')
         assert(tpl.fps==fps,'模板时间线帧率（'..tpl.fps..'fps）与当前时间线（'..fps..'fps）不一致')
         if #tpl.issues>0 then error(tpl.issues[1]) end
+        local shift=tonumber(cfg.audioShiftFrames or 0)
+        assert(shift and shift%1==0 and math.abs(shift)<=9999,'音效微调须为 -9999 至 9999 的整数帧')
+        if tpl.hasAudio then
+            tpl.audioOffsetFrames=tpl.audioOffsetFrames+shift
+            tpl.audioEndOffset=tpl.audioEndOffset+shift
+            for _,clip in ipairs(tpl.audioItems) do
+                clip.offset=clip.offset+shift;clip.endOffset=clip.endOffset+shift
+            end
+        end
 
         local freezeVideoTrack=tonumber(cfg.freezeVideoTrack or 1)
         assert(freezeVideoTrack and freezeVideoTrack>=1 and freezeVideoTrack==math.floor(freezeVideoTrack) and freezeVideoTrack<=32,'目标冻结视频轨须为 1–32 的整数')
         local vCount=tonumber(t:GetTrackCount('video')) or 0
         assert(freezeVideoTrack<=vCount,'当前时间线仅有 '..vCount..' 条视频轨，不存在目标轨道 V'..freezeVideoTrack)
-        assert(t:GetIsTrackEnabled('video',freezeVideoTrack),'目标冻结视频轨 V'..freezeVideoTrack..' 已禁用，请先启用')
-        assert(not t:GetIsTrackLocked('video',freezeVideoTrack),'目标冻结视频轨 V'..freezeVideoTrack..' 已锁定，请先解锁')
+        M.require_writable_track(t,'video',freezeVideoTrack)
 
         local durationMode=tostring(cfg.durationMode or 'template')
         local durationFrames
@@ -641,14 +646,13 @@ return function(M)
 
         if mode=='full' then
             local freezeHits=track_overlaps(t,'video',freezeVideoTrack,freezeStart,freezeEnd)
-            assert(#freezeHits==0,'目标冻结轨 V'..freezeVideoTrack..' 在 '..tc(freezeStart,fps)..' 位置已有素材，无法插入')
+            assert(#freezeHits==0,'目标冻结轨 V'..freezeVideoTrack..' 在 '..clock.at(freezeStart)..' 位置已有素材，无法插入')
 
             local maxNeededVTrack=freezeVideoTrack
             for _,mv in ipairs(mappedVideos) do
                 if mv.targetTrack>maxNeededVTrack then maxNeededVTrack=mv.targetTrack end
                 if mv.targetTrack<=vCount then
-                    assert(t:GetIsTrackEnabled('video',mv.targetTrack),'模板目标视频轨 V'..mv.targetTrack..' 已禁用，请先启用')
-                    assert(not t:GetIsTrackLocked('video',mv.targetTrack),'模板目标视频轨 V'..mv.targetTrack..' 已锁定，请先解锁')
+                    M.require_writable_track(t,'video',mv.targetTrack)
                     local hits=track_overlaps(t,'video',mv.targetTrack,baseFrame+mv.offset,baseFrame+mv.endOffset)
                     assert(#hits==0,'模板目标视频轨 V'..mv.targetTrack..' 在目标区间存在已有素材，请检查时间线')
                 end
@@ -698,17 +702,18 @@ return function(M)
             durationMode=durationMode,
             durationFrames=durationFrames,
             baseFrame=baseFrame,
-            baseTimecode=tc(baseFrame,fps),
+            origin=clock.origin,displayOffset=clock.offset,baseTimecode=clock.at(baseFrame),
             freezeStart=freezeStart,
             freezeEnd=freezeEnd,
-            freezeStartTimecode=tc(freezeStart,fps),
+            freezeStartTimecode=clock.at(freezeStart),
             audioStart=audioStart,
             audioEnd=audioEnd,
-            audioStartTimecode=audioStart and tc(audioStart,fps) or '',
+            audioStartTimecode=audioStart and clock.at(audioStart) or '',
             audioPlan=audioPlan,
+            audioRoles=cfg.audioRoles,originalAudioTracks=t:GetTrackCount('audio'),
             expectedNewClips=expectedNewClips,
             expectedEnd=expectedEnd,
-            expectedEndTimecode=tc(expectedEnd,fps),
+            expectedEndTimecode=clock.at(expectedEnd),
             minVideoOffset=tpl.videoStartOffset,
             audioOffsetFrames=tpl.audioOffsetFrames
         }
@@ -779,7 +784,7 @@ return function(M)
         end
         for tr=1,(dup:GetTrackCount('video') or 0) do
             if #items(dup,'video',tr)>0 then
-                assert(dup:GetIsTrackEnabled('video',tr) and not dup:GetIsTrackLocked('video',tr),'模板视频轨 V'..tr..' 已禁用或锁定，无法复制模板')
+                M.require_writable_track(dup,'video',tr)
             end
         end
         -- Verify live template items match planned signature before copying.
@@ -787,23 +792,29 @@ return function(M)
         s.expectedTimelineId=dupId
         return {
             pastePlayhead=plan.baseFrame+plan.minVideoOffset,
-            pasteTimecode=tc(plan.baseFrame+plan.minVideoOffset,s.fps),
+            pasteTimecode=tc(plan.baseFrame+plan.minVideoOffset+plan.displayOffset,s.fps),
             expectedCount=#plan.mappedVideos
         }
     end
 
+    local function check_target_clock(t,plan)
+        local clock=M.timeline_clock(t,plan.template.fps)
+        assert(clock.origin==plan.origin and clock.offset==plan.displayOffset,'目标时间线起点或时间码已变化，请重新预览')
+        return clock
+    end
     function T.before_paste_video(p,s)
         local plan=s.templatePlan
         local t=activate_timeline(p,s.timelineId,'目标时间线')
         s.expectedTimelineId=s.timelineId
+        local clock=check_target_clock(t,plan)
         for _,mv in ipairs(plan.mappedVideos) do
-            assert(t:GetIsTrackEnabled('video',mv.targetTrack),'模板目标视频轨 V'..mv.targetTrack..' 已禁用')
-            assert(not t:GetIsTrackLocked('video',mv.targetTrack),'模板目标视频轨 V'..mv.targetTrack..' 已锁定')
+            M.require_writable_track(t,'video',mv.targetTrack)
             assert(#track_overlaps(t,'video',mv.targetTrack,plan.baseFrame+mv.offset,plan.baseFrame+mv.endOffset)==0,'模板目标视频轨 V'..mv.targetTrack..' 出现占用')
         end
         local pasteAt=plan.baseFrame+plan.minVideoOffset
-        assert(t:SetCurrentTimecode(tc(pasteAt,s.fps))==true,'无法定位模板视频粘贴位置')
-        return {pasteTimecode=tc(pasteAt,s.fps)}
+        local timecode=clock.at(pasteAt)
+        assert(t:SetCurrentTimecode(timecode)==true and t:GetCurrentTimecode()==timecode,'无法定位模板视频粘贴位置')
+        return {pasteTimecode=timecode}
     end
 
     function T.check_video_pasted(t,s,strict)
@@ -885,30 +896,38 @@ return function(M)
         return tmp..'\\xiaolu_tpl_audio_'..tostring(os.time())..'.aaf'
     end
 
+    local function check_audio_destination(t,plan)
+        check_target_clock(t,plan)
+        local index=plan.audioPlan.trackIndex
+        M.require_writable_track(t,'audio',index)
+        local name=t:GetTrackName('audio',index)
+        assert(name==plan.audioPlan.trackName,'目标音轨已改名或移动，请重新预览')
+        assert(M.audio_role(name,index,plan.audioRoles)~='对白','目标音轨为对白轨，请重新预览')
+        assert(#track_overlaps(t,'audio',index,plan.audioStart,plan.audioEnd)==0,'A'..index..' 目标时间范围存在素材')
+    end
     function T.prepare_audio_copy(p,s,getResolve)
         local plan=s.templatePlan
         local tpl=plan.template
         assert(tpl.hasAudio and plan.audioPlan,'当前模板无需复制音频')
         local t=activate_timeline(p,s.timelineId,'目标时间线')
         s.expectedTimelineId=s.timelineId
-        local dstOrigin=tonumber(t:GetStartFrame()) or 0
+        local dstOrigin=check_target_clock(t,plan).origin
 
         -- Create target audio track(s) on target timeline if planned.
         local aPlan=plan.audioPlan
+        assert(t:GetTrackCount('audio')==plan.originalAudioTracks,'音轨数量已变化，请重新预览')
         if aPlan.willCreate then
             for _,newName in ipairs(aPlan.createNames) do
                 assert(t:AddTrack('audio','stereo')==true,'无法新建片尾专用音轨：'..newName)
                 local idx=tonumber(t:GetTrackCount('audio'))
                 assert(t:SetTrackName('audio',idx,newName)==true,'无法命名新建音轨：'..newName)
                 assert(t:GetTrackName('audio',idx)==newName,'新建音轨名称回读不一致：'..newName)
-                assert(t:GetIsTrackEnabled('audio',idx)==true and not t:GetIsTrackLocked('audio',idx),'新建音轨状态异常')
+                M.require_writable_track(t,'audio',idx)
             end
         end
         -- Re-verify audio target is enabled, unlocked, and conflict-free right before copy.
         assert(aPlan.trackIndex<=t:GetTrackCount('audio'),'目标音轨数量未到位')
-        assert(t:GetIsTrackEnabled('audio',aPlan.trackIndex),'目标音轨 A'..aPlan.trackIndex..' 已禁用')
-        assert(not t:GetIsTrackLocked('audio',aPlan.trackIndex),'目标音轨 A'..aPlan.trackIndex..' 已锁定')
-        assert(#track_overlaps(t,'audio',aPlan.trackIndex,plan.audioStart,plan.audioEnd)==0,'A'..aPlan.trackIndex..' 目标时间范围存在素材')
+        check_audio_destination(t,plan)
         local targetAudioCount=tonumber(t:GetTrackCount('audio')) or 0
 
         local dup,dupId=create_temp_duplicate(p,plan.templateRawId,'a')
@@ -936,7 +955,7 @@ return function(M)
             end
         end
         assert(#items(dup,'audio',dstTr)==#tpl.audioItems,'临时副本音频轨道对齐失败')
-        assert(dup:GetIsTrackEnabled('audio',dstTr) and not dup:GetIsTrackLocked('audio',dstTr),'模板音频轨已禁用或锁定，无法复制模板音效')
+        M.require_writable_track(dup,'audio',dstTr)
 
         local minTplAudioStart=nil
         local preferredIds={}
@@ -966,6 +985,7 @@ return function(M)
                     autoImportSourceClipsIntoMediaPool=false,
                     sourceClipsFolders=folders
                 }
+                check_audio_destination(t,plan)
                 t:ImportIntoTimeline(aafPath,opts)
                 if not T.check_audio_pasted(t,s,false) then
                     local hasExtra=false
@@ -977,6 +997,7 @@ return function(M)
                     end
                     local fallbackDir=parent_dir(tpl.audioItems[1] and tpl.audioItems[1].filePath)
                     if not hasExtra and fallbackDir~='' then
+                        check_audio_destination(t,plan)
                         t:ImportIntoTimeline(aafPath,{
                             insertAdditionalTracks=false,
                             insertWithOffset=tc(insertOffset,s.fps),
@@ -993,7 +1014,7 @@ return function(M)
                     applied=true,
                     method='native_aaf',
                     pastePlayhead=plan.audioStart,
-                    pasteTimecode=tc(plan.audioStart,s.fps),
+                    pasteTimecode=tc(plan.audioStart+plan.displayOffset,s.fps),
                     targetTrack=dstTr,
                     targetTrackName=aPlan.trackName
                 }
@@ -1007,7 +1028,7 @@ return function(M)
             applied=false,
             method='clipboard',
             pastePlayhead=plan.audioStart,
-            pasteTimecode=tc(plan.audioStart,s.fps),
+            pasteTimecode=tc(plan.audioStart+plan.displayOffset,s.fps),
             targetTrack=dstTr,
             targetTrackName=aPlan.trackName
         }
@@ -1018,10 +1039,10 @@ return function(M)
         local t=activate_timeline(p,s.timelineId,'目标时间线')
         s.expectedTimelineId=s.timelineId
         local aPlan=plan.audioPlan
-        assert(t:GetIsTrackEnabled('audio',aPlan.trackIndex) and not t:GetIsTrackLocked('audio',aPlan.trackIndex),'目标音轨 A'..aPlan.trackIndex..' 被锁定或禁用')
-        assert(#track_overlaps(t,'audio',aPlan.trackIndex,plan.audioStart,plan.audioEnd)==0,'A'..aPlan.trackIndex..' 目标时间范围出现素材占用')
-        assert(t:SetCurrentTimecode(tc(plan.audioStart,s.fps))==true,'无法定位片尾音效粘贴位置')
-        return {pasteTimecode=tc(plan.audioStart,s.fps)}
+        check_audio_destination(t,plan)
+        local timecode=tc(plan.audioStart+plan.displayOffset,s.fps)
+        assert(t:SetCurrentTimecode(timecode)==true and t:GetCurrentTimecode()==timecode,'无法定位片尾音效粘贴位置')
+        return {pasteTimecode=timecode}
     end
 
     local function audio_transition_edge(clip,matched)

@@ -13,8 +13,9 @@ parser.add_argument('--jianying-runtime',type=Path,help='Use an existing prepare
 parser.set_defaults(recording=True,jianying=True)
 options=parser.parse_args()
 root=Path(__file__).resolve().parents[1];build=root/'work/independent-build';build.mkdir(parents=True,exist_ok=True)
-name='小鹿的妙妙工具箱_独立EXE_v6.6.7_整合版' if options.jianying else '小鹿的妙妙工具箱_独立EXE_v6.6.7_OBS试用版'
-if not options.recording:name='小鹿的妙妙工具箱_独立EXE_v6.6.7_剪映版' if options.jianying else '小鹿的妙妙工具箱_独立EXE_v6.6.7_精简检查版'
+package_prefix='小鹿的妙妙工具箱_独立EXE_v6.6.9_'
+name=package_prefix+('整合版' if options.jianying else 'OBS试用版')
+if not options.recording:name=package_prefix+('剪映版' if options.jianying else '精简检查版')
 out=(options.output or root/'outputs/current'/name).resolve()
 runtime=(options.jianying_runtime or root/'outputs/jianying-runtime').resolve()
 if options.jianying:
@@ -47,7 +48,7 @@ if options.jianying:
 if options.recording:
  from prepare_obs_runtime import prepare
  obs_payload=prepare(root)
-assets={name:root/'src/connectors/resolve'/name for name in ['bootstrap.lua','bridge.lua','core.lua','json.lua','video_overlay.lua','freeze_frame.lua','freeze_template.lua','audio_stems.lua']}
+assets={name:root/'src/connectors/resolve'/name for name in ['bootstrap.lua','bridge.lua','core.lua','json.lua','video_overlay.lua','freeze_frame.lua','freeze_template.lua','audio_stems.lua','timeline_qc.lua']}
 assets['xingjiang-landscape.xml']=root/'src/connectors/resolve/presets/星酱横屏.xml'
 assets['xingjiang-portrait.xml']=root/'src/connectors/resolve/presets/星酱竖屏.xml'
 assets['toolbox-logo.png']=root/'assets/toolbox-logo.png'

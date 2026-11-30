@@ -7,6 +7,19 @@ using System.Windows.Forms;
 
 namespace Xiaolu.Desktop {
     internal sealed partial class MainForm {
+        bool ReviewRenderFindings(Form owner,object result,bool mayContinue){
+            using(var dialog=UI.Dialog(owner,"渲染前质检",840,540)){
+                var layout=UI.Stack(dialog,46,0,50);layout.Controls.Add(UI.Label(Data.Text(result,"message"),740),0,0);
+                var detail=new RoundedTextArea{Dock=DockStyle.Fill};detail.Editor.ReadOnly=true;
+                detail.Editor.Text=String.Join(Environment.NewLine,Data.Items(Data.Get(result,"findings")).Select(x=>
+                    Data.Text(x,"level")+" · "+Data.Text(x,"name")+" "+Data.Text(x,"track")+" "+Data.Text(x,"frame")+"　"+Data.Text(x,"description")+" "+Data.Text(x,"advice")));
+                layout.Controls.Add(detail,0,1);
+                var back=UI.Button("返回检查",(s,e)=>dialog.Close(),112,true);
+                var proceed=UI.Button("接受警告并添加",(s,e)=>dialog.DialogResult=DialogResult.OK,166);
+                layout.Controls.Add(mayContinue?UI.Row(back,proceed):UI.Row(back),0,2);dialog.CancelButton=back;
+                StyleDialog(dialog);return dialog.ShowDialog(owner)==DialogResult.OK;
+            }
+        }
         internal Form CreateRenderConfirmation(Form owner,string projectName,string[] timelines,object[] configs,bool autoStart,Action<int,string> directoryChanged=null,Func<Form,string,string,string> directoryPicker=null,Func<Form,string[],bool> deliveryConfirm=null){
             var dialog=UI.Dialog(owner,"确认添加渲染任务",1000,660);
             dialog.KeyPreview=true;dialog.KeyDown+=(s,e)=>{if(e.KeyCode==Keys.Escape){e.Handled=true;dialog.DialogResult=DialogResult.Cancel;dialog.Close();}};
