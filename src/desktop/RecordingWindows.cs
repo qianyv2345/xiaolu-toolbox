@@ -20,6 +20,16 @@ namespace Xiaolu.Desktop {
         [DllImport("user32.dll")]static extern bool GetWindowRect(IntPtr window,out Rect rect);
         [DllImport("user32.dll",CharSet=CharSet.Unicode)]static extern int GetWindowText(IntPtr window,StringBuilder text,int count);
         [DllImport("user32.dll",CharSet=CharSet.Unicode)]static extern int GetClassName(IntPtr window,StringBuilder text,int count);
+        internal static bool IsAvailableDuringRecording(CaptureTarget target){
+            if(IsIconic(target.Window)){
+                uint processId;
+                return IsWindowVisible(target.Window)
+                    && GetWindowThreadProcessId(target.Window,out processId)!=0
+                    && (target.ProcessId==0||target.ProcessId==processId);
+            }
+            var current=Read(target.Window);
+            return current!=null&&(target.ProcessId==0||target.ProcessId==current.ProcessId);
+        }
         internal static CaptureTarget Read(IntPtr window){
             if(!IsWindowVisible(window)||IsIconic(window)||window==GetShellWindow()||GetAncestor(window,2)!=window)return null;
             long style=GetWindowLongPtrW(window,-16).ToInt64(),extended=GetWindowLongPtrW(window,-20).ToInt64();

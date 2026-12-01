@@ -24,102 +24,274 @@ namespace Xiaolu.Desktop {
         }
     }
     internal sealed partial class MainForm {
-        sealed class OverlayRow {internal Timeline Timeline;internal string Video="",Image="",VideoResult="",ImageResult="";}
-        async void OpenVideoOverlay(){
+        sealed class OverlayRow {
+            internal Timeline Timeline;
+            internal string Video="",Image="",VideoResult="",ImageResult="",VideoIssue="",ImageIssue="";
+            internal bool ManualVideo,ManualImage;
+        }
+        async void OpenVideoOverlay(bool fusion=false){
             if(busy||polling){SetStatus("正在处理其他任务，请稍候。");return;}
-            try{Chosen();busy=true;ApplySnapshot(await Backend.Call("snapshot",""));using(var dialog=CreateVideoOverlayDialog())dialog.ShowDialog(this);}
-            catch(Exception error){SetStatus(error.Message);Notify("素材上轨",error.Message);}finally{busy=false;}
+            try{
+                Chosen();busy=true;ApplySnapshot(await Backend.Call("snapshot",""));
+                using(var dialog=fusion?CreateFusionOverlayDialog(Chosen().OrderBy(t=>t.Name,new NaturalComparer()).ToList(),CurrentId):CreateVideoOverlayDialog())
+                    dialog.ShowDialog(this);
+            }catch(Exception error){SetStatus(error.Message);Notify(fusion?"AI 标记":"素材上轨",error.Message);}finally{busy=false;}
         }
         internal Form CreateVideoOverlayDialog(){
-            var selected=Chosen().OrderBy(t=>t.Name,new NaturalComparer()).ToList();string project=CurrentId;var dialog=UI.Dialog(this,"素材上轨",1240,820);dialog.MinimumSize=new Size(1160,740);
-            var layout=UI.Stack(dialog,50,50,50,50,50,0,68,54);
-            var directory=UI.Text(600);directory.Name="OverlayDirectory";
-            var video=new SoftCheckBox{Text="视频（仅画面）",Checked=true,AutoSize=false,Size=new Size(160,36),Name="OverlayVideo"};
-            var image=new SoftCheckBox{Text="图片（铺满）",AutoSize=false,Size=new Size(150,36),Name="OverlayImage"};
+            var selected=Chosen().OrderBy(t=>t.Name,new NaturalComparer()).ToList();
+            string project=CurrentId;
+            var dialog=UI.Dialog(this,"素材上轨",1120,740);
+            dialog.MinimumSize=new Size(900,620);
+            var layout=UI.Stack(dialog,48,48,48,48,48,0,48,55,54);
+            var directory=UI.Text();directory.Name="OverlayDirectory";
+            var video=new SoftCheckBox{Text="视频（仅画面）",Checked=true,AutoSize=false,Size=new Size(150,36),Name="OverlayVideo"};
+            var image=new SoftCheckBox{Text="图片（铺满）",AutoSize=false,Size=new Size(145,36),Name="OverlayImage"};
             var matching=UI.Combo(210,"同名／集数匹配","按数字顺序匹配");matching.Name="OverlayMatching";
-            var mode=UI.Combo(300,"已有内容上方第一条空轨道","最上方空视频轨（否则新建）","始终新建最上方视频轨","指定视频轨");mode.Name="OverlayVideoMode";var track=UI.Number(5,1,128,80);track.Name="OverlayVideoTrack";
-            var imageMode=UI.Combo(300,"已有内容上方第一条空轨道","自动放在视频上方的空轨道","始终新建最上方视频轨","指定视频轨");imageMode.Name="OverlayImageMode";var imageTrack=UI.Number(6,1,128,80);imageTrack.Name="OverlayImageTrack";
-            var grid=UI.Grid();grid.Name="OverlayGrid";UI.Column(grid,"timeline","时间线",80);UI.Column(grid,"video","视频文件",250);UI.Column(grid,"image","图片文件",250);UI.Column(grid,"target","目标轨道",145);UI.Column(grid,"result","检查 / 结果",355);
-            grid.DefaultCellStyle.WrapMode=DataGridViewTriState.True;grid.RowTemplate.Height=54;
-            foreach(var t in selected){int i=grid.Rows.Add(t.Name,"未选择","未启用","","请匹配文件");grid.Rows[i].Tag=new OverlayRow{Timeline=t};}
-            string token="",sharedImage="";bool running=false;var preview=UI.Button("检查并预览",null,140);var apply=UI.Button("执行素材上轨",null,190,true);apply.Enabled=false;
-            var status=new Label{Dock=DockStyle.Fill,Text="可同时添加视频和图片；图片默认放在视频上方，铺满至原结尾。",AutoEllipsis=true};
-            Action invalidate=()=>{token="";apply.Enabled=false;foreach(DataGridViewRow r in grid.Rows)r.Cells[3].Value="";};
-            Action<DataGridViewRow> refresh=r=>{var item=(OverlayRow)r.Tag;r.Cells[1].Value=video.Checked?(item.Video==""?"未选择":item.Video):"未启用";r.Cells[2].Value=image.Checked?(item.Image==""?"未选择":item.Image):"未启用";r.Cells[1].ToolTipText=item.Video;r.Cells[2].ToolTipText=item.Image;};
-            bool readingDirectory=false;
-            Action<bool> controls=null;
+            var mode=UI.Combo(300,"已有内容上方第一条空轨道","最上方空视频轨（否则新建）","始终新建最上方视频轨","指定视频轨");mode.Name="OverlayVideoMode";
+            var imageMode=UI.Combo(300,"已有内容上方第一条空轨道","自动放在视频上方的空轨道","始终新建最上方视频轨","指定视频轨");imageMode.Name="OverlayImageMode";
+            var track=UI.Number(5,1,128,80);track.Name="OverlayVideoTrack";
+            var imageTrack=UI.Number(6,1,128,80);imageTrack.Name="OverlayImageTrack";
+            var trackLabel=UI.Label("轨道 V",65);
+            var imageTrackLabel=UI.Label("轨道 V",65);
+            var grid=UI.Grid();grid.Name="OverlayGrid";
+            UI.Column(grid,"timeline","时间线",100);UI.Column(grid,"video","视频文件",240);UI.Column(grid,"image","图片文件",240);
+            UI.Column(grid,"target","目标轨道",140);UI.Column(grid,"result","匹配 / 结果",275);
+            grid.MultiSelect=false;grid.DefaultCellStyle.WrapMode=DataGridViewTriState.True;grid.RowTemplate.Height=48;
+            foreach(var timeline in selected){
+                int index=grid.Rows.Add(timeline.Name,"未选择","未启用","","");
+                grid.Rows[index].Tag=new OverlayRow{Timeline=timeline};
+            }
+            string token="",sharedImage="",matchedDirectory="";
+            bool running=false,readingDirectory=false,expanded=false;
+            var preview=UI.Button("检查并预览",null,140);
+            var apply=UI.Button("执行素材上轨",null,160,true);
+            var status=new Label{Dock=DockStyle.Fill,AutoEllipsis=true};
+            var details=UI.Button("轨道设置 ▸",null,120);
+            details.Name="OverlayTrackSettings";details.Ghost=true;
+            var videoPosition=UI.Row(UI.Label("视频位置",88),mode,trackLabel,track);
+            var imagePosition=UI.Row(UI.Label("图片位置",88),imageMode,imageTrackLabel,imageTrack);
+            Func<OverlayRow,bool> matched=item=>(!video.Checked||item.Video!="")&&(!image.Checked||item.Image!="");
+            Action<DataGridViewRow> refresh=row=>{
+                var item=(OverlayRow)row.Tag;
+                row.Cells[1].Value=video.Checked?(item.Video==""?"未选择":Path.GetFileName(item.Video)):"未启用";
+                row.Cells[2].Value=image.Checked?(item.Image==""?"未选择":Path.GetFileName(item.Image)):"未启用";
+                row.Cells[1].ToolTipText=item.Video;row.Cells[2].ToolTipText=item.Image;
+                if(!video.Checked&&!image.Checked)row.Cells[4].Value="请选择素材类型";
+                else if(matched(item))row.Cells[4].Value="待预览";
+                else row.Cells[4].Value=String.Join("；",new[]{
+                    video.Checked&&item.Video==""?(item.VideoIssue==""?"缺视频":item.VideoIssue):"",
+                    image.Checked&&item.Image==""?(item.ImageIssue==""?"缺图片":item.ImageIssue):""
+                }.Where(message=>message!=""));
+                row.Cells[4].ToolTipText=Convert.ToString(row.Cells[4].Value);
+            };
+            Action invalidate=()=>{
+                token="";apply.Enabled=false;
+                foreach(DataGridViewRow row in grid.Rows){row.Cells[3].Value="";refresh(row);}
+            };
+            Action showMatchingStatus=()=>{
+                int ready=grid.Rows.Cast<DataGridViewRow>().Count(r=>matched((OverlayRow)r.Tag));
+                if(!video.Checked&&!image.Checked)status.Text="请选择视频或图片。";
+                else if(ready==selected.Count)status.Text="已匹配 "+ready+" 条时间线。预览后确认目标轨道。";
+                else if(ready==0&&String.IsNullOrWhiteSpace(directory.Text))status.Text="选择素材目录后自动匹配，也可以选中一行手动指定。";
+                else status.Text="已匹配 "+ready+" / "+selected.Count+" 条。选中缺素材的行，手动指定对应文件。";
+            };
+            Action update=null;
             Func<Task> match=async()=>{
-                if(running||readingDirectory)return;
-                invalidate();
-                readingDirectory=true;controls(false);
+                string root=directory.Text.Trim();
+                if(running||readingDirectory||root==""||(!video.Checked&&!image.Checked))return;
+                invalidate();readingDirectory=true;update();
                 try{
-                if(!video.Checked&&!image.Checked)throw new InvalidOperationException("请至少勾选视频或图片。");
-                string root=directory.Text;
-                if(String.IsNullOrWhiteSpace(root))throw new IOException("请选择素材所在目录。");
-                status.Text="正在读取素材目录…";
-                var all=await Task.Run(()=>Directory.GetFiles(root));
-                if(dialog.IsDisposed)return;
-                foreach(bool isImage in new[]{false,true}){
-                    if(isImage?!image.Checked:!video.Checked)continue;
-                    var files=all.Where(f=>(isImage?OverlayMatching.ImageExtensions:OverlayMatching.Extensions).Contains(Path.GetExtension(f),StringComparer.OrdinalIgnoreCase)).OrderBy(f=>Path.GetFileName(f),new NaturalComparer()).ToArray();
-                    bool shared=isImage&&sharedImage!="";
-                    bool countOK=shared||matching.SelectedIndex!=1||(files.Length==selected.Count&&selected.Select(t=>t.Name).Distinct(StringComparer.OrdinalIgnoreCase).Count()==selected.Count);
-                    foreach(DataGridViewRow r in grid.Rows){var item=(OverlayRow)r.Tag;var found=shared?new[]{sharedImage}:!countOK?new string[0]:matching.SelectedIndex==1?new[]{files[r.Index]}:OverlayMatching.Candidates(item.Timeline.Name,files,isImage);
-                        if(isImage)item.Image=found.Length==1?found[0]:"";else item.Video=found.Length==1?found[0]:"";
-                        refresh(r);r.Cells[4].Value=countOK?"已匹配项请核对；未选择项可手动指定":(isImage?"图片":"视频")+"顺序匹配数量不一致，请手动指定";
+                    status.Text="正在读取素材目录…";
+                    var all=await Task.Run(()=>Directory.GetFiles(root));
+                    if(dialog.IsDisposed)return;
+                    matchedDirectory=root;
+                    foreach(bool isImage in new[]{false,true}){
+                        if(isImage?!image.Checked:!video.Checked)continue;
+                        var files=all.Where(f=>(isImage?OverlayMatching.ImageExtensions:OverlayMatching.Extensions).Contains(Path.GetExtension(f),StringComparer.OrdinalIgnoreCase))
+                            .OrderBy(Path.GetFileName,new NaturalComparer()).ToArray();
+                        bool shared=isImage&&sharedImage!="";
+                        bool order=matching.SelectedIndex==1;
+                        bool countOK=shared||!order||(files.Length==selected.Count&&selected.Select(t=>t.Name).Distinct(StringComparer.OrdinalIgnoreCase).Count()==selected.Count);
+                        foreach(DataGridViewRow row in grid.Rows){
+                            var item=(OverlayRow)row.Tag;
+                            if(isImage?item.ManualImage:item.ManualVideo)continue;
+                            var found=shared?new[]{sharedImage}:!countOK?new string[0]:order?new[]{files[row.Index]}:OverlayMatching.Candidates(item.Timeline.Name,files,isImage);
+                            string type=isImage?"图片":"视频";
+                            string issue=!countOK?type+"无法按顺序匹配":found.Length>1?type+"有多个候选":found.Length==0?"未匹配到"+type:"";
+                            if(isImage){item.Image=found.Length==1?found[0]:"";item.ImageIssue=issue;}
+                            else{item.Video=found.Length==1?found[0]:"";item.VideoIssue=issue;}
+                        }
                     }
-                }
-                status.Text="图片和视频分别按数字排序匹配；只扫描目录这一层。执行时在素材库主目录新建“目录名_随机码”，两类素材共用。";
-            }catch(Exception error){if(!dialog.IsDisposed)status.Text=error.Message;}
-            finally{readingDirectory=false;if(!dialog.IsDisposed)controls(true);}};
-            var browse=UI.Button("选择目录",async(s,e)=>{try{string path=PathPicker.ChooseFolder(dialog,"选择素材目录",directory.Text,Preferences.LastDirectory);if(path!=null){directory.Text=path;await match();}}catch(Exception error){if(!dialog.IsDisposed)status.Text=error.Message;}},130);
-            var rematch=UI.Button("重新匹配",async(s,e)=>await match(),120);
-            Action<bool> manual=isImage=>{if(grid.SelectedRows.Count!=1){status.Text="请先选中一行。";return;}var exts=isImage?OverlayMatching.ImageExtensions:OverlayMatching.Extensions;
+                    foreach(DataGridViewRow row in grid.Rows)refresh(row);
+                    showMatchingStatus();
+                }catch(Exception error){if(!dialog.IsDisposed)status.Text=error.Message;}
+                finally{readingDirectory=false;if(!dialog.IsDisposed)update();}
+            };
+            var browse=UI.Button("选择目录",async(s,e)=>{
                 try{
-                    string path=PathPicker.ChooseFile(dialog,isImage?"指定图片":"指定视频","素材文件|"+String.Join(";",exts.Select(ext=>"*"+ext)),directory.Text);
+                    string path=PathPicker.ChooseFolder(dialog,"选择素材目录",directory.Text,Preferences.LastDirectory);
+                    if(path!=null){directory.Text=path;await match();}
+                }catch(Exception error){if(!dialog.IsDisposed)status.Text=error.Message;}
+            },122);
+            var rematch=UI.Button("匹配目录",async(s,e)=>await match(),116);
+            Action<bool> manual=isImage=>{
+                if(grid.SelectedRows.Count!=1||running||readingDirectory)return;
+                var extensions=isImage?OverlayMatching.ImageExtensions:OverlayMatching.Extensions;
+                try{
+                    string type=isImage?"图片":"视频";
+                    string path=PathPicker.ChooseFile(dialog,"指定"+type,"素材文件|"+String.Join(";",extensions.Select(ext=>"*"+ext)),directory.Text);
                     if(path==null)return;
-                    invalidate();var r=grid.SelectedRows[0];var item=(OverlayRow)r.Tag;
-                    if(isImage){image.Checked=true;sharedImage="";item.Image=path;}else{video.Checked=true;item.Video=path;}
-                    refresh(r);r.Cells[4].Value="手动指定，待检查";
-                }catch(Exception error){status.Text=error.Message;}};
-            var manualVideo=UI.Button("指定视频",(s,e)=>manual(false),120);var manualImage=UI.Button("指定图片",(s,e)=>manual(true),120);
-            var commonImage=UI.Button("同一张图用于全部",(s,e)=>{try{
-                string path=PathPicker.ChooseFile(dialog,"选择用于全部时间线的图片","图片文件|"+String.Join(";",OverlayMatching.ImageExtensions.Select(ext=>"*"+ext)),directory.Text);
-                if(path==null)return;
-                invalidate();image.Checked=true;sharedImage=path;
-                foreach(DataGridViewRow r in grid.Rows){((OverlayRow)r.Tag).Image=sharedImage;refresh(r);r.Cells[4].Value="共用图片，待检查";}
-            }catch(Exception error){status.Text=error.Message;}},190);
-            Action updateTypes=()=>{invalidate();mode.Enabled=video.Checked;track.Enabled=video.Checked&&mode.SelectedIndex==3;imageMode.Enabled=image.Checked;imageTrack.Enabled=image.Checked&&imageMode.SelectedIndex==3;foreach(DataGridViewRow r in grid.Rows)refresh(r);};
-            video.CheckedChanged+=(s,e)=>updateTypes();image.CheckedChanged+=(s,e)=>updateTypes();
-            directory.TextChanged+=(s,e)=>{invalidate();sharedImage="";foreach(DataGridViewRow r in grid.Rows){var item=(OverlayRow)r.Tag;item.Video=item.Image="";refresh(r);r.Cells[4].Value="目录已变化，请重新匹配";}};
-            matching.SelectedIndexChanged+=async(s,e)=>{invalidate();if(!String.IsNullOrWhiteSpace(directory.Text))await match();};mode.SelectedIndexChanged+=(s,e)=>updateTypes();imageMode.SelectedIndexChanged+=(s,e)=>updateTypes();track.ValueChanged+=(s,e)=>invalidate();imageTrack.ValueChanged+=(s,e)=>invalidate();
-            controls=enabled=>{browse.Enabled=rematch.Enabled=manualVideo.Enabled=manualImage.Enabled=commonImage.Enabled=directory.Enabled=video.Enabled=image.Enabled=matching.Enabled=preview.Enabled=enabled;mode.Enabled=enabled&&video.Checked;track.Enabled=enabled&&video.Checked&&mode.SelectedIndex==3;imageMode.Enabled=enabled&&image.Checked;imageTrack.Enabled=enabled&&image.Checked&&imageMode.SelectedIndex==3;};
-            preview.Click+=async(s,e)=>{if(running)return;invalidate();running=true;controls(false);try{CheckContext(project);if(!video.Checked&&!image.Checked)throw new InvalidOperationException("请至少勾选一种素材。");
-                var mappings=new List<object>();foreach(DataGridViewRow r in grid.Rows){var item=(OverlayRow)r.Tag;item.VideoResult=item.ImageResult="";
-                    if(video.Checked){ExplorerImport.Validate(item.Video);mappings.Add(Data.Map("id",item.Timeline.Id,"path",item.Video,"kind","video","mode",OverlayMatching.TrackMode(mode.SelectedIndex,false,video.Checked),"track",(int)track.Value));}
-                    if(image.Checked){ExplorerImport.Validate(item.Image);mappings.Add(Data.Map("id",item.Timeline.Id,"path",item.Image,"kind","image","mode",OverlayMatching.TrackMode(imageMode.SelectedIndex,true,video.Checked),"track",(int)imageTrack.Value));}}
-                string first=grid.Rows.Cast<DataGridViewRow>().Select(r=>{var item=(OverlayRow)r.Tag;return video.Checked?item.Video:item.Image;}).First();
-                string baseName=new DirectoryInfo(Directory.Exists(directory.Text)?directory.Text:Path.GetDirectoryName(first)).Name;
-                var result=await Backend.Call("video_overlay_preview",project,Data.Map("mappings",mappings.ToArray(),"binBaseName",baseName));
-                foreach(DataGridViewRow r in grid.Rows){var item=(OverlayRow)r.Tag;var plans=Data.Items(Data.Get(result,"rows")).Where(x=>Data.Text(x,"id")==item.Timeline.Id).ToArray();r.Cells[3].Value=String.Join("\n",plans.Select(x=>(Data.Text(x,"kind")=="image"?"图片":"视频")+" V"+Data.Number(x,"track")+(Data.Bool(x,"newTrack")?"（新建）":"")));r.Cells[4].Value="从起点覆盖 "+Data.Number(plans[0],"duration")+" 帧；原音轨保留";}
-                token=Data.Text(result,"token");apply.Enabled=token!="";status.Text="执行时新建素材目录："+Data.Text(result,"folder")+"\n图片铺满至原结尾；视频只取画面，帧率不同时先确认。";
-            }catch(Exception error){status.Text=error.Message;}finally{running=false;controls(true);}};
-            apply.Click+=async(s,e)=>{if(running||token=="")return;running=true;controls(false);apply.Enabled=false;string confirmed=token;token="";try{CheckContext(project);
-                var result=await Backend.Call("video_overlay_apply",project,Data.Map("token",confirmed));
-                Action<object> showResults=value=>{foreach(var item in Data.Items(Data.Get(value,"results"))){var r=grid.Rows.Cast<DataGridViewRow>().First(x=>((OverlayRow)x.Tag).Timeline.Id==Data.Text(item,"id"));var row=(OverlayRow)r.Tag;if(Data.Text(item,"kind")=="image")row.ImageResult="图片："+Data.Text(item,"message");else row.VideoResult="视频："+Data.Text(item,"message");string message=String.Join("\n",new[]{row.VideoResult,row.ImageResult}.Where(x=>x!=""));r.Cells[4].Value=message;r.Cells[4].ToolTipText=message;}ApplyResults(grid.Rows.Cast<DataGridViewRow>().Where(r=>((OverlayRow)r.Tag).VideoResult!=""||((OverlayRow)r.Tag).ImageResult!="").Select(r=>Data.Map("id",((OverlayRow)r.Tag).Timeline.Id,"message",Convert.ToString(r.Cells[4].Value))).ToArray());};
-                showResults(result);
-                if(Data.Bool(result,"needsConfirmation")){bool proceed;using(var confirmation=CreateOverlayRateConfirmation(result))proceed=confirmation.ShowDialog(dialog)==DialogResult.OK;
-                    if(!proceed){await Backend.Call("video_overlay_cancel",project,Data.Map("token",confirmed));status.Text="已取消剩余上轨；已完成 "+Data.Number(result,"completed")+" 项，已完成条目保留。";return;}
-                    CheckContext(project);status.Text="已确认帧率差异，继续上轨…";result=await Backend.Call("video_overlay_apply",project,Data.Map("token",confirmed,"confirmRateMismatch",true));showResults(result);}
-                status.Text=Data.Text(result,"message");Notify("素材上轨",status.Text);
-            }catch(Exception error){status.Text="未确认完成，请检查时间线后重新预览："+error.Message;}finally{running=false;controls(true);}};
-            layout.Controls.Add(UI.Row(UI.Label("素材目录",88),directory,browse),0,0);
-            layout.Controls.Add(UI.Row(video,image,matching,rematch),0,1);
-            layout.Controls.Add(UI.Row(UI.Label("视频位置",88),mode,UI.Label("视频轨 V",80),track,manualVideo),0,2);
-            layout.Controls.Add(UI.Row(UI.Label("图片位置",88),imageMode,UI.Label("视频轨 V",80),imageTrack,manualImage,commonImage),0,3);
-            layout.Controls.Add(new Label{Dock=DockStyle.Fill,Text="可同时勾选视频和图片，分别匹配并放入不同轨道。目标轨道须为空且可用。\n素材统一导入素材库主目录下“所选目录名_随机码”，执行时创建；保留原剪辑和音轨。"},0,4);
-            layout.Controls.Add(grid,0,5);layout.Controls.Add(status,0,6);layout.Controls.Add(UI.Row(preview,apply,UI.Button("关闭",(s,e)=>dialog.Close(),100)),0,7);
-            updateTypes();dialog.FormClosing+=(s,e)=>{if(running){e.Cancel=true;status.Text="操作进行中，请等待结果后关闭。";}};StyleDialog(dialog);return dialog;
+                    var item=(OverlayRow)grid.SelectedRows[0].Tag;
+                    if(isImage){item.ManualImage=true;item.Image=path;item.ImageIssue="";}
+                    else{item.ManualVideo=true;item.Video=path;item.VideoIssue="";}
+                    invalidate();showMatchingStatus();update();
+                }catch(Exception error){status.Text=error.Message;}
+            };
+            var manualVideo=UI.Button("指定视频",(s,e)=>manual(false),104);
+            var manualImage=UI.Button("指定图片",(s,e)=>manual(true),104);
+            var commonImage=UI.Button("所有集共用图片",(s,e)=>{
+                try{
+                    string path=PathPicker.ChooseFile(dialog,"选择用于全部时间线的图片","图片文件|"+String.Join(";",OverlayMatching.ImageExtensions.Select(ext=>"*"+ext)),directory.Text);
+                    if(path==null)return;
+                    sharedImage=path;
+                    foreach(DataGridViewRow row in grid.Rows){
+                        var item=(OverlayRow)row.Tag;item.Image=sharedImage;item.ManualImage=false;item.ImageIssue="";
+                    }
+                    invalidate();showMatchingStatus();update();
+                }catch(Exception error){status.Text=error.Message;}
+            },150);
+            var selectedLabel=UI.Label("选中行",165);
+            selectedLabel.AutoEllipsis=true;
+            var close=UI.Button("关闭",(s,e)=>dialog.Close(),100);
+            update=()=>{
+                bool idle=!running&&!readingDirectory;
+                bool hasType=video.Checked||image.Checked;
+                bool hasFolder=!String.IsNullOrWhiteSpace(directory.Text);
+                bool hasRow=grid.SelectedRows.Count==1;
+                browse.Enabled=directory.Enabled=video.Enabled=image.Enabled=matching.Enabled=details.Enabled=idle;
+                rematch.Enabled=idle&&hasFolder&&hasType;
+                manualVideo.Enabled=idle&&video.Checked&&hasRow;
+                manualImage.Enabled=idle&&image.Checked&&hasRow;
+                manualVideo.Visible=video.Checked;manualImage.Visible=commonImage.Visible=image.Checked;
+                commonImage.Enabled=idle&&image.Checked;
+                preview.Enabled=idle&&hasType&&grid.Rows.Cast<DataGridViewRow>().All(r=>matched((OverlayRow)r.Tag));
+                apply.Enabled=idle&&token!="";
+                close.Enabled=idle;
+                details.Text=expanded?"轨道设置 ▾":"轨道设置 ▸";
+                float trackRowHeight=(float)Math.Round(48*dialog.DeviceDpi/96f);
+                layout.RowStyles[3].Height=expanded&&video.Checked?trackRowHeight:0;
+                layout.RowStyles[4].Height=expanded&&image.Checked?trackRowHeight:0;
+                videoPosition.Visible=expanded&&video.Checked;
+                imagePosition.Visible=expanded&&image.Checked;
+                mode.Enabled=idle&&video.Checked;imageMode.Enabled=idle&&image.Checked;
+                track.Enabled=idle&&video.Checked&&mode.SelectedIndex==3;
+                imageTrack.Enabled=idle&&image.Checked&&imageMode.SelectedIndex==3;
+                trackLabel.Visible=track.Parent.Visible=mode.SelectedIndex==3;
+                imageTrackLabel.Visible=imageTrack.Parent.Visible=imageMode.SelectedIndex==3;
+                grid.Columns[1].Visible=video.Checked;grid.Columns[2].Visible=image.Checked;
+                selectedLabel.Text=hasRow?"选中："+((OverlayRow)grid.SelectedRows[0].Tag).Timeline.Name:"选中一行更换文件";
+            };
+            Action refreshOptions=()=>{invalidate();showMatchingStatus();update();};
+            video.CheckedChanged+=async(s,e)=>{refreshOptions();if(video.Checked)await match();};
+            image.CheckedChanged+=async(s,e)=>{refreshOptions();if(image.Checked)await match();};
+            directory.TextChanged+=(s,e)=>{
+                sharedImage=matchedDirectory="";
+                foreach(DataGridViewRow row in grid.Rows){
+                    var item=(OverlayRow)row.Tag;
+                    item.Video=item.Image=item.VideoIssue=item.ImageIssue="";
+                    item.ManualVideo=item.ManualImage=false;
+                }
+                refreshOptions();
+            };
+            directory.KeyDown+=async(s,e)=>{if(e.KeyCode==Keys.Enter){e.SuppressKeyPress=true;await match();}};
+            matching.SelectedIndexChanged+=async(s,e)=>{refreshOptions();await match();};
+            mode.SelectedIndexChanged+=(s,e)=>refreshOptions();imageMode.SelectedIndexChanged+=(s,e)=>refreshOptions();
+            track.ValueChanged+=(s,e)=>refreshOptions();imageTrack.ValueChanged+=(s,e)=>refreshOptions();
+            details.Click+=(s,e)=>{expanded=!expanded;update();};
+            grid.SelectionChanged+=(s,e)=>update();
+            grid.CellDoubleClick+=(s,e)=>{if(e.RowIndex>=0&&(e.ColumnIndex==1||e.ColumnIndex==2))manual(e.ColumnIndex==2);};
+            preview.Click+=async(s,e)=>{
+                if(!preview.Enabled)return;
+                invalidate();running=true;update();
+                try{
+                    CheckContext(project);
+                    status.Text="正在检查素材和目标轨道…";
+                    var mappings=new List<object>();
+                    foreach(DataGridViewRow row in grid.Rows){
+                        var item=(OverlayRow)row.Tag;item.VideoResult=item.ImageResult="";
+                        if(video.Checked){
+                            ExplorerImport.Validate(item.Video);
+                            mappings.Add(Data.Map("id",item.Timeline.Id,"path",item.Video,"kind","video","mode",OverlayMatching.TrackMode(mode.SelectedIndex,false,video.Checked),"track",(int)track.Value));
+                        }
+                        if(image.Checked){
+                            ExplorerImport.Validate(item.Image);
+                            mappings.Add(Data.Map("id",item.Timeline.Id,"path",item.Image,"kind","image","mode",OverlayMatching.TrackMode(imageMode.SelectedIndex,true,video.Checked),"track",(int)imageTrack.Value));
+                        }
+                    }
+                    var first=(OverlayRow)grid.Rows[0].Tag;
+                    string baseName=new DirectoryInfo(matchedDirectory!=""?matchedDirectory:Path.GetDirectoryName(video.Checked?first.Video:first.Image)).Name;
+                    var result=await Backend.Call("video_overlay_preview",project,Data.Map("mappings",mappings.ToArray(),"binBaseName",baseName));
+                    var plans=Data.Items(Data.Get(result,"rows")).ToLookup(x=>Data.Text(x,"id"));
+                    foreach(DataGridViewRow row in grid.Rows){
+                        var entries=plans[((OverlayRow)row.Tag).Timeline.Id].ToArray();
+                        row.Cells[3].Value=String.Join("\n",entries.Select(x=>(Data.Text(x,"kind")=="image"?"图片":"视频")+" V"+Data.Number(x,"track")+(Data.Bool(x,"newTrack")?"（新建）":"")));
+                        row.Cells[4].Value="覆盖 "+Data.Number(entries[0],"duration")+" 帧，保留原音轨";
+                        row.Cells[4].ToolTipText=Convert.ToString(row.Cells[4].Value);
+                    }
+                    token=Data.Text(result,"token");
+                    status.Text="预览完成。执行时新建素材目录："+Data.Text(result,"folder");
+                }catch(Exception error){status.Text=error.Message;}
+                finally{running=false;update();}
+            };
+            apply.Click+=async(s,e)=>{
+                if(!apply.Enabled)return;
+                string confirmed=token;token="";running=true;update();
+                try{
+                    CheckContext(project);
+                    status.Text="正在执行素材上轨…";
+                    var result=await Backend.Call("video_overlay_apply",project,Data.Map("token",confirmed));
+                    Action<object> showResults=value=>{
+                        foreach(var item in Data.Items(Data.Get(value,"results"))){
+                            var row=grid.Rows.Cast<DataGridViewRow>().First(x=>((OverlayRow)x.Tag).Timeline.Id==Data.Text(item,"id"));
+                            var entry=(OverlayRow)row.Tag;
+                            if(Data.Text(item,"kind")=="image")entry.ImageResult="图片："+Data.Text(item,"message");
+                            else entry.VideoResult="视频："+Data.Text(item,"message");
+                            string message=String.Join("\n",new[]{entry.VideoResult,entry.ImageResult}.Where(x=>x!=""));
+                            row.Cells[4].Value=message;row.Cells[4].ToolTipText=message;
+                        }
+                        ApplyResults(grid.Rows.Cast<DataGridViewRow>()
+                            .Where(row=>((OverlayRow)row.Tag).VideoResult!=""||((OverlayRow)row.Tag).ImageResult!="")
+                            .Select(row=>Data.Map("id",((OverlayRow)row.Tag).Timeline.Id,"message",Convert.ToString(row.Cells[4].Value))).ToArray());
+                    };
+                    showResults(result);
+                    if(Data.Bool(result,"needsConfirmation")){
+                        bool proceed;
+                        using(var confirmation=CreateOverlayRateConfirmation(result))proceed=confirmation.ShowDialog(dialog)==DialogResult.OK;
+                        if(!proceed){
+                            await Backend.Call("video_overlay_cancel",project,Data.Map("token",confirmed));
+                            status.Text="已取消剩余上轨，保留已完成的 "+Data.Number(result,"completed")+" 项。";
+                            return;
+                        }
+                        CheckContext(project);status.Text="已确认帧率差异，继续上轨…";
+                        result=await Backend.Call("video_overlay_apply",project,Data.Map("token",confirmed,"confirmRateMismatch",true));
+                        showResults(result);
+                    }
+                    status.Text=Data.Text(result,"message");Notify("素材上轨",status.Text);
+                }catch(Exception error){status.Text="未确认完成，请检查时间线后重新预览："+error.Message;}
+                finally{running=false;update();}
+            };
+            layout.Controls.Add(UI.Row(UI.Label("素材类型",88),video,image),0,0);
+            layout.Controls.Add(UI.FlexRow(new Control[]{UI.Label("素材目录",88),directory,browse},0,100,0),0,1);
+            layout.Controls.Add(UI.Row(UI.Label("匹配方式",88),matching,rematch,details),0,2);
+            layout.Controls.Add(videoPosition,0,3);
+            layout.Controls.Add(imagePosition,0,4);
+            layout.Controls.Add(grid,0,5);
+            layout.Controls.Add(UI.Row(selectedLabel,manualVideo,manualImage,commonImage),0,6);
+            layout.Controls.Add(status,0,7);
+            layout.Controls.Add(UI.Row(preview,apply,close),0,8);
+            dialog.CancelButton=close;dialog.DpiChanged+=(s,e)=>update();
+            dialog.FormClosing+=(s,e)=>{if(running||readingDirectory)e.Cancel=true;};
+            refreshOptions();StyleDialog(dialog);return dialog;
         }
     }
 }

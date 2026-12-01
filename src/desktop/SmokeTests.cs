@@ -48,13 +48,16 @@ namespace Xiaolu.Desktop {
             CheckCaptureControlStability();
 #endif
             Check(Owner==null,"standalone window is not owned by Resolve");
+            Check(Text==ToolboxName+" · "+Application.ProductVersion&&tray.Text==ToolboxName,"caption and tray show product name without edition label");
             Check(TopMost==Preferences.AlwaysOnTop,"pin follows saved setting on startup");
             if(TopMost)TogglePin();
             Check(!TopMost&&!captionPin.Pinned&&captionPin.Text=="","pin initially off and icon only");
             captionPin.TestClick();
             Check(TopMost&&Settings.Load().AlwaysOnTop&&captionPin.Pinned&&(WindowChrome.GetWindowLongW(Handle,-20)&8)!=0,"pin sets native topmost style and persists: managed="+TopMost+", saved="+Settings.Load().AlwaysOnTop+", pin="+captionPin.Pinned+", native="+WindowChrome.GetWindowLongW(Handle,-20)+", status="+statusLabel.Text);
+            var sidebar=Descendants(this).OfType<ChromePanel>().Single();
             foreach(var palette in Palette.All){
                 CurrentPalette=palette;ApplyTheme();Check(TopMost&&captionPin.Palette==palette,"pin remains enabled across themes");
+                Check(sidebar.BackColor==palette.Background&&sidebar.Controls[0].BackColor==palette.Background&&navigationRail.BackColor==palette.Background,"sidebar meets native caption in the same color: "+palette.Name);
                 CaptureWindow(this,Path.Combine(folder,"pin-"+palette.Name+".png"));
                 Check(captionPin.Visible&&captionPin.Bottom<=PointToScreen(Point.Empty).Y,"pin is above client content in caption");
                 if(!skipScreenCapture)using(var image=new Bitmap(Width,Math.Min(100,Height))){using(var graphics=Graphics.FromImage(image))graphics.CopyFromScreen(Location,Point.Empty,image.Size);image.Save(Path.Combine(folder,"caption-"+palette.Name+".png"));}
@@ -65,7 +68,7 @@ namespace Xiaolu.Desktop {
             WindowState=FormWindowState.Minimized;Application.DoEvents();Restore();Check(TopMost&&WindowState==FormWindowState.Normal,"pin survives minimize and restore");
             captionPin.TestClick();Check(!TopMost&&!Settings.Load().AlwaysOnTop&&!captionPin.Pinned&&(WindowChrome.GetWindowLongW(Handle,-20)&8)==0,"unpin clears native topmost style and persists");
             CurrentPalette=Palette.Find(Preferences.Theme);ApplyTheme();
-            Check(navigation.Count==(RecordingBuild?6:5)&&!navigation.ContainsKey("Helios")&&navigation.ContainsKey("文件工具")&&navigation.ContainsKey("达芬奇")&&!navigation.ContainsKey("文件夹同步"),"module navigation hierarchy");
+            Check(navigation.Count==(RecordingBuild?7:6)&&navigation.ContainsKey("窗口管理")&&!navigation.ContainsKey("Helios")&&navigation.ContainsKey("文件工具")&&navigation.ContainsKey("达芬奇")&&!navigation.ContainsKey("文件夹同步"),"module navigation hierarchy");
             Check(!pages["首页"].Controls.Cast<Control>().SelectMany(Descendants).Any(c=>c is SoftButton),"home quick actions removed");
             Check(statusLabel.Text=="","no startup footer remark");
             string mixed=Path.Combine(folder,"中文 日志目录").Replace('\\','/');string prepared=FolderLauncher.Prepare(mixed);Check(Directory.Exists(prepared)&&!prepared.Contains("/"),"normalized directory path with spaces and Chinese");
@@ -228,6 +231,7 @@ namespace Xiaolu.Desktop {
             Check(jianyingJobs.Rows.Count==2,"Jianying media preview");Check(Convert.ToString(jianyingJobs.Rows[0].Cells[2].Value)=="第167集.md","Jianying episode alias pairing");
             Check(Convert.ToString(jianyingJobs.Rows[1].Cells[4].Value)=="缺少对应文稿","Jianying missing manuscript visible");Check(!Convert.ToBoolean(jianyingJobs.Rows[1].Cells[0].Value),"missing manuscript unchecked");Check(!Directory.Exists(output),"Jianying scan never creates exports");
             Check(!jianyingBackgroundRecognition.Checked,"Jianying background recognition is opt-in");
+            Check(jianyingRetry.Text=="重试"&&!jianyingRetry.Enabled,"Jianying retry is separate and idle-disabled");
             jianyingBackgroundRecognition.Checked=true;
             Check(jianyingJobs.Rows.Count==2&&!Directory.Exists(output)&&jianyingWorkspace==null,"Jianying background option does not operate drafts or create outputs");
             foreach(var palette in Palette.All){
@@ -244,6 +248,7 @@ namespace Xiaolu.Desktop {
                 var hintSize=TextRenderer.MeasureText(jianyingBackgroundHint.Text,jianyingBackgroundHint.Font,new Size(jianyingBackgroundHint.Width,Int32.MaxValue),TextFormatFlags.WordBreak);
                 Check(hintSize.Height<=jianyingBackgroundHint.Height,"Jianying background limitations fit minimum window width");
                 Check(jianyingJobs.Height>=jianyingJobs.ColumnHeadersHeight+jianyingJobs.RowTemplate.Height,"Jianying minimum window retains a task row");
+                Check(jianyingRetry.Bottom<=jianyingRetry.Parent.ClientSize.Height&&jianyingRetry.Right<=jianyingRetry.Parent.ClientSize.Width,"Jianying retry fits the minimum window toolbar");
                 pages["剪映"].ScrollControlIntoView(jianyingMessage);Application.DoEvents();
                 Check(pages["剪映"].RectangleToClient(jianyingMessage.RectangleToScreen(jianyingMessage.ClientRectangle)).Bottom<=pages["剪映"].ClientSize.Height,"Jianying minimum window can reach progress text");
                 CaptureWindow(this,Path.Combine(folder,"jianying-minimum.png"));

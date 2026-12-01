@@ -10,10 +10,11 @@ parser.add_argument('--without-recording',dest='recording',action='store_false',
 parser.add_argument('--jianying',action='store_true',help='Include the offline OCR runtime (default)')
 parser.add_argument('--without-jianying',dest='jianying',action='store_false',help='Keep Jianying scan preview but omit its OCR runtime')
 parser.add_argument('--jianying-runtime',type=Path,help='Use an existing prepared OCR runtime directory')
+parser.add_argument('--timeline-v6',type=Path,help='Bundle verified det.onnx, rec.onnx and v6-keys.txt for timeline name OCR')
 parser.set_defaults(recording=True,jianying=True)
 options=parser.parse_args()
 root=Path(__file__).resolve().parents[1];build=root/'work/independent-build';build.mkdir(parents=True,exist_ok=True)
-package_prefix='小鹿的妙妙工具箱_独立EXE_v6.6.9_'
+package_prefix='小鹿的妙妙工具箱_独立EXE_v6.8.1_'
 name=package_prefix+('整合版' if options.jianying else 'OBS试用版')
 if not options.recording:name=package_prefix+('剪映版' if options.jianying else '精简检查版')
 out=(options.output or root/'outputs/current'/name).resolve()
@@ -45,10 +46,23 @@ if options.jianying:
   return str(destination)
  if runtime!=bundled_runtime:shutil.copytree(runtime,bundled_runtime,dirs_exist_ok=True,copy_function=copy_runtime_file,ignore=shutil.ignore_patterns('__pycache__','*.pyc','*.pyo','*.baiduyun.uploading.cfg'))
  shutil.copy2(root/'src/connectors/jianying/ocr_worker.py',bundled_runtime/'ocr_worker.py')
+ if options.timeline_v6:
+  destination=bundled_runtime/'models/timeline-v6'
+  destination.mkdir(parents=True,exist_ok=True)
+  entries=[]
+  for filename,digest in [('det.onnx','d73e0058b7a8086bbd57f3d10b8bcd4ff95363f67e06e2762b5e814fe9c9410e'),
+                          ('rec.onnx','5435fd747c9e0efe15a96d0b378d5bd157e9492ed8fd80edf08f30d02fa24634'),
+                          ('v6-keys.txt','769e7fa79bb297b5f18d8dbd149e364a45bc61f2b3f574e5ea836f0b261c23a6')]:
+   source=options.timeline_v6/filename
+   if hashlib.sha256(source.read_bytes()).hexdigest()!=digest:raise SystemExit('Timeline OCR checksum mismatch: '+filename)
+   shutil.copy2(source,destination/filename)
+   entries.append(dict(file=filename,sha256=digest))
+  (destination/'manifest.json').write_text(json.dumps(dict(model='PP-OCRv6 small',models=entries[:2],dictionary=entries[2])),encoding='utf-8')
 if options.recording:
  from prepare_obs_runtime import prepare
  obs_payload=prepare(root)
-assets={name:root/'src/connectors/resolve'/name for name in ['bootstrap.lua','bridge.lua','core.lua','json.lua','video_overlay.lua','freeze_frame.lua','freeze_template.lua','audio_stems.lua','timeline_qc.lua']}
+assets={name:root/'src/connectors/resolve'/name for name in ['bootstrap.lua','bridge.lua','core.lua','json.lua','video_overlay.lua','freeze_frame.lua','freeze_template.lua','audio_stems.lua','timeline_qc.lua','subtitle_jobs.lua']}
+for name in ('cut_handles.lua','bin_sort.lua'):assets[name]=root/'src/connectors/resolve'/name
 assets['xingjiang-landscape.xml']=root/'src/connectors/resolve/presets/星酱横屏.xml'
 assets['xingjiang-portrait.xml']=root/'src/connectors/resolve/presets/星酱竖屏.xml'
 assets['toolbox-logo.png']=root/'assets/toolbox-logo.png'

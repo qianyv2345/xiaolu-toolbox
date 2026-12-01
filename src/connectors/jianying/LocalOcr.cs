@@ -13,6 +13,9 @@ using System.Threading.Tasks;
 using System.Web.Script.Serialization;
 
 namespace Xiaolu.Jianying {
+    internal sealed class OcrSampleException:InvalidOperationException {
+        internal OcrSampleException(string message):base(message){}
+    }
     internal sealed class OcrWord {
         public string text { get; set; } public double score { get; set; }
         public int x { get; set; } public int y { get; set; } public int width { get; set; } public int height { get; set; }
@@ -29,7 +32,9 @@ namespace Xiaolu.Jianying {
         internal bool Has(string text,Rectangle? region=null,bool contains=false){return Match(text,region,contains).Length>0;}
         internal OcrWord Need(string text,Rectangle? region=null,bool contains=false){
             var matches=Match(text,region,contains);
-            if(matches.Length!=1)throw new InvalidOperationException("界面文字“"+text+"”未唯一定位（"+matches.Length+"处），已停止操作。");
+            if(matches.Length!=1)throw new OcrSampleException("界面文字“"+text+"”未唯一定位（"+matches.Length+"处），已停止操作。");
+            if((text=="开始识别"||text=="开始匹配"||text=="导出")&&matches[0].score<.72)
+                throw new OcrSampleException("按钮“"+text+"”识别置信度不足");
             return matches[0];
         }
         internal Rectangle Area(double left,double top,double width,double height){return new Rectangle((int)(Bounds.Width*left),(int)(Bounds.Height*top),(int)(Bounds.Width*width),(int)(Bounds.Height*height));}
@@ -37,7 +42,7 @@ namespace Xiaolu.Jianying {
     internal sealed class LocalOcr:IDisposable {
         readonly string runtime,sessionFolder;Process process;readonly JavaScriptSerializer json=new JavaScriptSerializer{MaxJsonLength=4*1024*1024};int counter;bool disposed;
         byte[] lastPixels;IntPtr lastWindow;Rectangle lastBounds;bool lastBackground;
-        readonly Dictionary<Rectangle,OcrWord[]> cachedRegions=new Dictionary<Rectangle,OcrWord[]>();
+        readonly Dictionary<Tuple<Rectangle,bool>,OcrWord[]> cachedRegions=new Dictionary<Tuple<Rectangle,bool>,OcrWord[]>();
         internal LocalOcr(string directory,string session){runtime=directory;sessionFolder=session;}
         internal static string FindRuntime(){
             string beside=Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"jianying-runtime");
@@ -56,12 +61,13 @@ namespace Xiaolu.Jianying {
         async Task<string> Read(CancellationToken token){
             Task<string> line=process.StandardOutput.ReadLineAsync();
             using(var delayCts=CancellationTokenSource.CreateLinkedTokenSource(token)){
-                if(await Task.WhenAny(line,Task.Delay(45000,delayCts.Token))!=line){Dispose();token.ThrowIfCancellationRequested();throw new TimeoutException("本地 OCR 响应超时。");}
+                if(await Task.WhenAny(line,Task.Delay(45000,delayCts.Token))!=line){StopWorker();token.ThrowIfCancellationRequested();throw new OcrSampleException("本地 OCR 采样超时。");}
                 delayCts.Cancel();
             }
             string value=await line;if(value==null)throw new IOException("本地 OCR 进程已结束，请检查运行库。");return value;
         }
         internal async Task Start(CancellationToken token){
+            if(disposed)throw new ObjectDisposedException("LocalOcr");
             if(process!=null){
                 if(!process.HasExited)return;
                 process.Dispose();process=null;
@@ -78,7 +84,7 @@ namespace Xiaolu.Jianying {
             process.Start();process.BeginErrorReadLine();
             var reply=json.Deserialize<OcrReply>(await Read(token));if(!reply.ready)throw new IOException("本地 OCR 未就绪。");
         }
-        internal Task<OcrFrame> Observe(IntPtr window,CancellationToken token,Rectangle? region=null){return ObserveCore(window,token,region,0);}
+        internal Task<OcrFrame> Observe(IntPtr window,CancellationToken token,Rectangle? region=null,bool fresh=false,bool timelineName=false){return ObserveCore(window,token,region,0,fresh,timelineName);}
         internal Task<OcrFrame> ObserveBackground(IntPtr window,int expectedProcess,CancellationToken token,Rectangle? region=null){
             if(expectedProcess<=0)throw new ArgumentOutOfRangeException("expectedProcess");
             return ObserveCore(window,token,region,expectedProcess);
@@ -107,7 +113,7 @@ namespace Xiaolu.Jianying {
             for(int i=0;i<len;i++)if(a[i]!=b[i])return false;
             return true;
         }
-        async Task<OcrFrame> ObserveCore(IntPtr window,CancellationToken token,Rectangle? region,int expectedProcess){
+        async Task<OcrFrame> ObserveCore(IntPtr window,CancellationToken token,Rectangle? region,int expectedProcess,bool fresh=false,bool timelineName=false){
             var elapsed=Stopwatch.StartNew();
             bool background=expectedProcess>0;
             Action requireTarget=()=>{if(background)BackgroundCapture.RequireTarget(window,expectedProcess);else NativeDesktop.RequireForeground(window);};
@@ -116,13 +122,14 @@ namespace Xiaolu.Jianying {
             Rectangle scan=region.HasValue?Rectangle.Intersect(new Rectangle(Point.Empty,bounds.Size),region.Value):new Rectangle(Point.Empty,bounds.Size);
             if(scan.Width<1||scan.Height<1)throw new InvalidOperationException("OCR 局部范围无效。");
             byte[] pixels;bool sameFrame;
+            var cacheKey=Tuple.Create(scan,timelineName);
             using(var image=background?await BackgroundCapture.Capture(window,expectedProcess,token):CaptureScreen(bounds)){
                 requireTarget();
-                if(NativeDesktop.Bounds(window)!=bounds)throw new InvalidOperationException("OCR 截图期间窗口位置或尺寸已变化，请重试。");
+                if(NativeDesktop.Bounds(window)!=bounds)throw new OcrSampleException("OCR 截图期间窗口位置或尺寸已变化，请重试。");
                 pixels=RawPixels(image);
                 sameFrame=SameCaptureSource(window,bounds,background,lastWindow,lastBounds,lastBackground)&&SameBytes(pixels,lastPixels);
                 OcrWord[] cachedWords;
-                if(sameFrame&&cachedRegions.TryGetValue(scan,out cachedWords)){
+                if(!fresh&&sameFrame&&cachedRegions.TryGetValue(cacheKey,out cachedWords)){
                     if(!File.Exists(imagePath))image.Save(imagePath,ImageFormat.Png);
                     File.AppendAllText(Path.Combine(sessionFolder,"ocr-timing.log"),"cache "+elapsed.ElapsedMilliseconds+"ms"+Environment.NewLine);
                     return new OcrFrame{Window=window,Bounds=bounds,Words=cachedWords,SnapshotFile=imagePath,Background=background};
@@ -131,21 +138,27 @@ namespace Xiaolu.Jianying {
             }
             string recognitionPath=imagePath;int magnification=region.HasValue?2:1;
             if(region.HasValue){recognitionPath=Path.Combine(sessionFolder,"ocr-region.png");SaveDetailImage(imagePath,recognitionPath,scan);}
-            byte[] request=Encoding.UTF8.GetBytes(json.Serialize(new{image=recognitionPath})+"\n");
+            byte[] request=Encoding.UTF8.GetBytes(json.Serialize(new{image=recognitionPath,timelineName=timelineName})+"\n");
             await process.StandardInput.BaseStream.WriteAsync(request,0,request.Length,token);await process.StandardInput.BaseStream.FlushAsync(token);
             var reply=json.Deserialize<OcrReply>(await Read(token));
+            token.ThrowIfCancellationRequested();
             if(!reply.ok)throw new IOException("本地 OCR 失败："+reply.error);
             requireTarget();
-            if(NativeDesktop.Bounds(window)!=bounds)throw new InvalidOperationException("OCR 识别期间窗口位置或尺寸已变化，请重试。");
+            if(NativeDesktop.Bounds(window)!=bounds)throw new OcrSampleException("OCR 识别期间窗口位置或尺寸已变化，请重试。");
             counter++;
             var words=reply.items??new OcrWord[0];
             MapWords(words,scan,magnification);
             if(!sameFrame)cachedRegions.Clear();
-            lastPixels=pixels;lastWindow=window;lastBounds=bounds;lastBackground=background;cachedRegions[scan]=words;
+            lastPixels=pixels;lastWindow=window;lastBounds=bounds;lastBackground=background;cachedRegions[cacheKey]=words;
             File.AppendAllText(Path.Combine(sessionFolder,"ocr-timing.log"),"ocr "+elapsed.ElapsedMilliseconds+"ms"+Environment.NewLine);
             File.WriteAllText(Path.Combine(sessionFolder,"last-ocr.json"),json.Serialize(new{step=counter,items=words}),new UTF8Encoding(false));
             return new OcrFrame{Window=window,Bounds=bounds,Words=words,SnapshotFile=imagePath,Background=background};
         }
-        public void Dispose(){if(disposed)return;disposed=true;if(process!=null){try{if(!process.HasExited){try{process.StandardInput.WriteLine("{\"action\":\"exit\"}");process.StandardInput.Flush();}catch{}if(!process.WaitForExit(300))process.Kill();}}catch{}process.Dispose();process=null;}}
+        void StopWorker(){
+            if(process==null)return;
+            try{if(!process.HasExited){try{process.StandardInput.WriteLine("{\"action\":\"exit\"}");process.StandardInput.Flush();}catch{}if(!process.WaitForExit(200))process.Kill();}}
+            catch(InvalidOperationException){}finally{process.Dispose();process=null;lastPixels=null;cachedRegions.Clear();}
+        }
+        public void Dispose(){if(disposed)return;disposed=true;StopWorker();}
     }
 }

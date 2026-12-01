@@ -4,6 +4,7 @@ using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Net;
+using System.Security.Cryptography;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
@@ -34,6 +35,7 @@ namespace Xiaolu.Desktop {
         string lastContextSignature="";
         string latestContextJson="{}";
         Func<string,string,string,string[],Task<object>> onImportOutputs;
+        Func<object,Task<object>> onSubtitleReturn;
 
         internal int BoundPort {get{return boundPort;}}
         int boundPort=Port;
@@ -47,8 +49,9 @@ namespace Xiaolu.Desktop {
 
         internal bool HttpListening {get{return listener!=null&&listener.IsListening;}}
 
-        internal void StartHttp(Func<string,string,string,string[],Task<object>> importHandler){
+        internal void StartHttp(Func<string,string,string,string[],Task<object>> importHandler,Func<object,Task<object>> subtitleHandler=null){
             onImportOutputs=importHandler;
+            onSubtitleReturn=subtitleHandler;
             if(listener!=null)return;
             try{
                 var server=new HttpListener();
@@ -66,7 +69,7 @@ namespace Xiaolu.Desktop {
             string cleanName=(projectName??"").Trim();
             string projDir=ResolveProjectDirectory(projectsRoot,cleanName);
             string roughDir=String.IsNullOrEmpty(projDir)?"":Path.Combine(projDir,"粗剪");
-            string outDir=String.IsNullOrEmpty(roughDir)?"":Path.Combine(roughDir,"智能修正输出");
+            string outDir=String.IsNullOrEmpty(roughDir)||String.IsNullOrWhiteSpace(projectId)?"":ProjectOutputDirectory(Path.Combine(roughDir,"智能修正输出"),projectId);
             string sig=Data.Serialize(new object[]{connected,projectId,cleanName,projDir,outDir,templateDir,renderConfigs??new object[0]});
             var payload=Data.Map(
                 "protocol",1,
@@ -90,18 +93,33 @@ namespace Xiaolu.Desktop {
             }
         }
 
-        internal static string[] OutputFiles(string directory,string[] files,bool fromBridge){
+        internal static string ProjectOutputDirectory(string directory,string projectId){
+            if(String.IsNullOrWhiteSpace(projectId))throw new InvalidOperationException("缺少达芬奇项目 ID，不能导回输出。");
+            using(var sha=SHA256.Create()){
+                string digest=BitConverter.ToString(sha.ComputeHash(Encoding.UTF8.GetBytes(projectId.Trim()))).Replace("-","").ToLowerInvariant();
+                return Path.Combine(directory,"resolve-"+digest);
+            }
+        }
+
+        internal static string[] OutputFiles(string directory,string[] files,bool fromBridge,string projectId=""){
             var extensions=new[]{".srt",".wav",".mp4",".mov",".vtt"};
             var explicitFiles=(files??new string[0]).Where(f=>!String.IsNullOrWhiteSpace(f)).ToArray();
             if(explicitFiles.Length>0){
                 var paths=explicitFiles.Select(Path.GetFullPath).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
                 foreach(string path in paths){
                     if(!File.Exists(path))throw new FileNotFoundException("星酱指定的输出文件不可用："+path);
+                    string folder=Path.GetFileName(Path.GetDirectoryName(path));
+                    if(fromBridge&&folder=="智能修正输出")throw new IOException("旧版混合目录中的文件不能自动回导，请在对应项目重新导出。");
+                    if(fromBridge&&folder.StartsWith("resolve-",StringComparison.OrdinalIgnoreCase)&&folder.Length==72&&
+                        !String.Equals(folder,ProjectOutputDirectory("",projectId),StringComparison.OrdinalIgnoreCase))
+                        throw new IOException("星酱指定的文件属于其他达芬奇项目，未导入任何文件。");
                 }
                 return paths;
             }
             if(!fromBridge&&!String.IsNullOrWhiteSpace(directory)){
-                var found=Directory.GetFiles(directory).Where(f=>extensions.Contains(Path.GetExtension(f),StringComparer.OrdinalIgnoreCase)).OrderBy(f=>f,new NaturalComparer()).ToArray();
+                string scoped=ProjectOutputDirectory(directory,projectId);
+                if(!Directory.Exists(scoped))throw new IOException("没有当前项目的独立输出。旧版混合目录不会扫描，请在星酱重新导出本项目。");
+                var found=Directory.GetFiles(scoped).Where(f=>extensions.Contains(Path.GetExtension(f),StringComparer.OrdinalIgnoreCase)).OrderBy(f=>f,new NaturalComparer()).ToArray();
                 if(found.Length>0)return found;
             }
             throw new IOException("没有收到可导回的输出文件。");
@@ -130,6 +148,17 @@ namespace Xiaolu.Desktop {
                     WriteJson(ctx.Response,200,json);
                     return;
                 }
+                if(ctx.Request.HttpMethod=="POST"&&path=="/api/subtitle-return"){
+                    if(onSubtitleReturn==null)throw new InvalidOperationException("当前工具箱未启用字幕任务回执");
+                    if(ctx.Request.ContentLength64<=0||ctx.Request.ContentLength64>4*1024*1024)
+                        throw new InvalidDataException("字幕任务回调大小无效");
+                    string json;
+                    using(var reader=new StreamReader(ctx.Request.InputStream,Encoding.UTF8))
+                        json=await reader.ReadToEndAsync().ConfigureAwait(false);
+                    object receipt=await onSubtitleReturn(Data.Parse(json)).ConfigureAwait(false);
+                    WriteJson(ctx.Response,200,Data.Serialize(receipt));
+                    return;
+                }
                 if(String.Equals(ctx.Request.HttpMethod,"POST",StringComparison.OrdinalIgnoreCase)&&path=="/api/import-outputs"){
                     string body;
                     using(var reader=new StreamReader(ctx.Request.InputStream,ctx.Request.ContentEncoding??Encoding.UTF8)){
@@ -139,7 +168,7 @@ namespace Xiaolu.Desktop {
                     if(Data.Get(req,"protocol")!=null&&Data.Number(req,"protocol")!=1)throw new InvalidOperationException("不支持的星酱联动协议版本。");
                     string projectName=Data.Text(req,"projectName");
                     string projectId=Data.Text(req,"projectId");
-                    if(String.IsNullOrWhiteSpace(projectName)&&String.IsNullOrWhiteSpace(projectId))throw new InvalidOperationException("导回请求缺少项目名称或标识。");
+                    if(String.IsNullOrWhiteSpace(projectId))throw new InvalidOperationException("导回请求缺少达芬奇项目 ID，未导入任何文件。");
                     string outputDir=Data.Text(req,"outputDir");
                     string[] files=Data.Items(Data.Get(req,"files")).Select(f=>Convert.ToString(f)??"").Where(f=>f!="").ToArray();
                     if(onImportOutputs==null){

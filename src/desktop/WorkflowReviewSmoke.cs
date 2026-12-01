@@ -12,8 +12,8 @@ namespace Xiaolu.Desktop {
         internal async Task RunWorkflowReviewSmoke(string folder,bool screen){
             PrepareMediaFixture();
             var shown=new List<string>();
-            var issue=Data.Map("id","timeline-61","name","61","episode","61","frame",120,"kind","V1 空隙","track","V1","level","警告",
-                "description","V1 空出 1 帧。","advice","查看上层画面和剧情留白。","autoFix",false);
+            var issue=Data.Map("id","timeline-61","name","61","episode","61","frame",120,"kind","全轨画面空隙","track","全视频轨","level","警告",
+                "description","所有视频轨在此均无片段，共 1 帧。","advice","核对是否保留这段留白。","autoFix",false);
             Func<Form,string,Task> capture=async(dialog,name)=>{
                 if(!screen)return;
                 dialog.Activate();dialog.Refresh();await Task.Delay(260);
@@ -26,6 +26,15 @@ namespace Xiaolu.Desktop {
             };
             foreach(var palette in Palette.All){
                 CurrentPalette=palette;ApplyTheme();
+                using(var cut=CreateCutHandlesDialog()){
+                    cut.Size=cut.MinimumSize;cut.Show(this);
+                    var video=(ComboBox)cut.Controls.Find("CutTrack",true).Single();
+                    Check(video.SelectedIndex==0&&video.Text=="自动识别","automatic cut detection is the default");
+                    var apply=Descendants(cut).OfType<SoftButton>().Single(b=>b.Text=="应用到试剪副本");
+                    Check(!apply.Enabled,"cut requires a verified preview");
+                    if(palette.Name=="浅樱粉")await capture(cut,"cut-tracks");
+                    cut.Close();
+                }
                 bool located=false;
                 using(var dialog=CreateTimelineQualityDialog((action,args)=>{
                     if(action=="timeline_qc_profile")return Task.FromResult(Data.Map("name","规格样本","profile",
@@ -48,7 +57,7 @@ namespace Xiaolu.Desktop {
                                 var controls=Descendants(rulesForm).OfType<SoftButton>().ToArray();
                                 controls.Single(b=>b.Name=="QualitySample").PerformClick();
                                 Check(Descendants(rulesForm).OfType<TextBox>().Any(t=>t.Text=="01:00:00:00"),"sample timecode entered into editable fields");
-                                var handles=Descendants(rulesForm).OfType<SoftCheckBox>().Single(c=>c.Text=="V1 直切余帧");handles.Checked=true;
+                                var handles=Descendants(rulesForm).OfType<SoftCheckBox>().Single(c=>c.Text=="各视频轨直切余帧");handles.Checked=true;
                                 await capture(rulesForm,"quality-rules");controls.Single(b=>b.Text=="保存规则").PerformClick();
                             }catch(Exception ex){failure=ex;rulesForm.Close();}
                         }));
@@ -58,7 +67,7 @@ namespace Xiaolu.Desktop {
                     }
                     buttons.Single(b=>b.Name=="QualityRun").PerformClick();Application.DoEvents();
                     var grid=(DataGridView)dialog.Controls.Find("QualityResults",true)[0];
-                    Check(grid.Rows.Count==1&&Convert.ToString(grid.Rows[0].Cells["track"].Value)=="V1","QC row and track");
+                    Check(grid.Rows.Count==1&&Convert.ToString(grid.Rows[0].Cells["track"].Value)=="全视频轨","QC row and track");
                     buttons.Single(b=>b.Text=="定位选中问题").PerformClick();Check(located,"normal issue navigation");
                     var levels=Descendants(dialog).OfType<ComboBox>().Single(c=>c.Items.Contains("未核实"));
                     levels.SelectedItem="错误";Check(grid.Rows.Count==0,"severity filter");

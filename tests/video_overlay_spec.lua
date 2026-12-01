@@ -7,7 +7,10 @@ local activeTimeline
 local function setup()
     local state={imports=0,appends=0,fps='25',frames='150',active=true,switches={},catalogCalls=0,folderReads=0,trackReads={}}
     local function item(clip,start,duration)
-        return {GetStart=function() return start end,GetEnd=function() return start+duration end,GetDuration=function() return duration end,GetName=function() return 'clip' end,GetMediaPoolItem=function() return clip end}
+        return {GetStart=function() return start end,GetEnd=function() return start+duration end,GetDuration=function() return duration end,GetName=function() return 'clip' end,GetMediaPoolItem=function()
+            if state.requireActiveSource and activeTimeline~=state.targets.timeline then return nil end
+            return clip
+        end}
     end
     local folder={clips={__flags=0},GetUniqueId=function() return 'folder' end,GetName=function() return 'Master' end};folder.GetClipList=function() state.folderReads=state.folderReads+1;return folder.clips end
     local original={GetName=function() return 'original' end,GetUniqueId=function() return 'original' end}
@@ -47,16 +50,22 @@ local function setup()
         local target=state.currentTimeline or t
         local duration=target:GetEndFrame()-target:GetStartFrame()
         local sourceFps=tonumber(info.mediaPoolItem:GetClipProperty('FPS'));if not sourceFps or sourceFps<=0 then sourceFps=tonumber(target:GetSetting('timelineFrameRate')) end
-        local expectedEnd=duration*sourceFps/tonumber(target:GetSetting('timelineFrameRate'))
+        local timelineFps=tonumber(target:GetSetting('timelineFrameRate'))
+        local expectedEnd=duration*sourceFps/timelineFps
+        if info.mediaPoolItem:GetClipProperty('Type')~='Still' and sourceFps-timelineFps>=0.001 then expectedEnd=math.ceil(expectedEnd-0.0001) end
         assert(info.mediaType==1 and info.startFrame==0 and math.abs(info.endFrame-expectedEnd)<0.00001 and info.recordFrame==100,'video only, source trim and timeline start frame')
         if state.type=='Still' then local mark=info.mediaPoolItem:GetMarkInOut().video;assert(mark.out==0 and mark['in']==0,'still marks must be explicitly initialized before append') end
-        local added=item(info.mediaPoolItem,100,state.badStillDuration and 25 or duration);target.tracks[info.trackIndex][#target.tracks[info.trackIndex]+1]=added
+        local actualDuration=duration
+        if state.resolve21Rounding then actualDuration=math.floor(math.floor(info.endFrame+0.5)*timelineFps/sourceFps) end
+        if state.badStillDuration then actualDuration=25 end
+        local added=item(info.mediaPoolItem,100,actualDuration);target.tracks[info.trackIndex][#target.tracks[info.trackIndex]+1]=added
         if state.badAudio then t.audio[1][#t.audio[1]+1]=item(nil,100,100) end
         if state.badReadback then return {} end
         return {added,__flags=0}
     end
     local p={current=original,GetUniqueId=function() return 'project' end,GetMediaPool=function() return pool end,GetCurrentTimeline=function(self) return self.current end,SetCurrentTimeline=function(self,value) if state.failActivation and value==t then return false end;state.switches[#state.switches+1]=value:GetUniqueId();self.current=value;state.currentTimeline=value;activeTimeline=value;return true end,IsRenderingInProgress=function() return state.rendering or false end}
     local M={read_timeline_context=core.read_timeline_context,read_timeline_batch=core.read_timeline_batch,exists=function(path) return path~='D:\\missing.mp4',false end,sync_key=function(path) assert(type(path)=='string');return path:lower() end,media_folders=function() return {{folder=folder,folderId='unique:folder'}} end}
+    setmetatable(M,{__index=core})
     local api=factory(M,function(id) assert(id=='project' and state.active,'wrong project');return p end,function(_,ids) state.catalogCalls=state.catalogCalls+1;local result={};for _,id in ipairs(ids) do local target=assert(state.targets[id],'unknown timeline');result[#result+1]={timeline=target,timelineId=id,name=id=='timeline' and '61' or '62'} end;return result end,function() end)
     local function preview(mode,track,path,kind)
         serial=serial+1;return api.preview({id=tostring(serial),projectId='project',args={mappings={{id='timeline',path=path or 'D:\\61.mp4'}},mode=mode or 'top',track=track,kind=kind}})
@@ -131,7 +140,19 @@ do local s,t,p,pool,folder,api,preview,apply=setup();check(not pcall(apply,previ
 do local s,t,p,pool,folder,api,preview,apply=setup();s.fps='30';local plan=preview();apply(plan);t.locked[2]=true;check(apply(plan,true).failed==1 and s.appends==0,'changed destination during confirmation is blocked by lightweight guard') end
 do local s,t,p,pool,folder,api,preview,apply=setup();s.fps='12';s.frames='60';local plan=preview();check(apply(plan).needsConfirmation and apply(plan,true).failed==0 and s.info.endFrame==48,'source length is checked in seconds rather than comparing raw frame counts') end
 do local s,t,p,pool,folder,api,preview,apply=setup();s.fps='30';s.frames='100';local result=apply(preview());check(result.failed==1 and not result.needsConfirmation and s.appends==0,'insufficient real duration cannot be bypassed by confirmation') end
-do local s,t,p,pool,folder,api,preview,apply=setup();s.fps='30';s.timelineFps=24;s.frames='2289';s.finish=1931;local plan=preview();apply(plan);check(apply(plan,true).failed==0 and s.info.endFrame==2288.75,'30fps cq-1 style fractional source boundary preserves 1831 timeline frames') end
+do local s,t,p,pool,folder,api,preview,apply=setup();s.fps='30';s.timelineFps=24;s.frames='2289';s.finish=1931;local plan=preview();apply(plan);check(apply(plan,true).failed==0 and s.info.endFrame==2289,'round fractional source boundary within the available frames') end
+do local s,t,p,pool,folder,api,preview,apply=setup();s.fps='30';s.timelineFps=24;s.frames='4032';s.finish=3325;s.resolve21Rounding=true
+    local plan=preview();check(apply(plan).needsConfirmation,'30 fps clip on a 24 fps timeline still needs confirmation')
+    local done=apply(plan,true)
+    check(done.completed==1 and s.appends==1 and s.info.endFrame==4032 and t.tracks[2][1]:GetEnd()==3325,'Resolve 21 source rounding fills all 3225 timeline frames exactly')
+end
+do local s,t,p,pool,folder,api,preview,apply,original,item=setup()
+    s.requireActiveSource=true
+    local source={GetClipProperty=function() return 'D:\\61.mp4' end}
+    t.tracks[2]={item(source,100,99)}
+    local ok,err=pcall(preview)
+    check(not ok and tostring(err):find('片尾差 1 帧',1,true) and s.imports==0 and p.current==original,'preview detects previous one-frame-short clip in its active context')
+end
 do local s,t,p,pool,folder,api,preview,apply=setup();local plan=preview('track',2);s.trackReads={};s.catalogCalls=0;local result=apply(plan);check(result.failed==0 and not s.trackReads.video1 and s.catalogCalls==0,'execution checks destination only and does not repeat full track/catalog preview') end
 do local s,t,p,pool,folder,api=setup();local _,other=setup();other.GetUniqueId=function() return 'timeline2' end;s.targets.timeline2=other;s.fps='30'
     local plan=api.preview({id='confirm-batch',projectId='project',args={mode='track',track=2,mappings={{id='timeline',path='D:\\61.mp4'},{id='timeline2',path='D:\\62.mp4'}}}})
@@ -204,5 +225,90 @@ end
 for _,changed in ipairs({4,7}) do
     local s,t,p,pool,folder,api,preview,apply,original,item=setup();occupied(t,3,9,item);local plan=preview('first');t.tracks[changed][1]=item(nil,100,100)
     check(apply(plan).failed==1 and s.appends==0 and s.imports==0,'content added after preview on V'..changed..' stops before importing or appending')
+end
+do
+    local s,t,p,pool,folder,api,preview,apply,original,item=setup()
+    local setting=t.GetSetting
+    function t:GetSetting(key)
+        if key=='timelineResolutionWidth' then return '1920' end
+        if key=='timelineResolutionHeight' then return '1080' end
+        return setting(self,key)
+    end
+    local function title(start,length,source,enabled)
+        local clip=item(source,start,length)
+        clip.GetName=function() return source and '底图.png' or 'ai标记横屏' end
+        clip.GetClipEnabled=function() return enabled~=false end
+        clip.GetFusionCompCount=function() return 1 end
+        clip.GetUniqueId=function() return 'title-'..start end
+        clip.GetFusionCompByIndex=function()
+            return {
+                GetToolList=function() return {
+                    {GetAttrs=function() return {TOOLS_RegID='TextPlus'} end,GetInputList=function() return {} end,GetInput=function() return 'AI GENERATED' end},
+                    {GetAttrs=function() return {TOOLS_RegID='MediaOut'} end,Input={GetConnectedOutput=function() return true end}}
+                } end,
+                GetAttrs=function() return {COMPN_GlobalStart=0,COMPN_GlobalEnd=length-1} end
+            }
+        end
+        clip.ExportFusionComp=function() return true end
+        clip.GetProperty=function() return {} end
+        clip.ImportFusionComp=clip.GetFusionCompByIndex
+        return clip
+    end
+    local carrier='D:\\AI.png'
+    local source={GetClipProperty=function() return carrier end}
+    t.tracks[1]={title(107,40),title(149,50)}
+    t.tracks[2]={title(100,100,nil,false),title(145,3,source)}
+    local args={timelineId='timeline',clipId='title-107',ids={'timeline'},width=1920,height=1080,carrier=carrier}
+    local preview=api.fusion_preview({id='partial-fusion',projectId='project',args=args})
+    local row=preview.rows[1]
+    check(preview.ready==1 and row.track==3 and row.missingFrames==9 and #row.gaps==3,'static AI coverage merges active native and carrier intervals and ignores disabled clips')
+    check(row.gaps[1].start==100 and row.gaps[1].finish==107 and row.gaps[2].start==148 and row.gaps[2].finish==149 and row.gaps[3].start==199 and row.gaps[3].finish==200,'AI coverage finds head, interior and one-frame tail exactly')
+    t.tracks[2][3]=title(148,1,source)
+    local stale=api.fusion_apply({projectId='project',args={token=preview.token,compPath='unused.comp'}})
+    check(stale.failed==1 and s.imports==0 and s.appends==0,'coverage changed after preview stops before creating or importing')
+    t.tracks[2][3]=nil
+    s.emptyMarks=true
+    local appended={}
+    function pool:AppendToTimeline(clips)
+        local info=clips[1]
+        assert(info.mediaType==1 and info.trackIndex==3 and info.startFrame==0)
+        local clip=title(info.recordFrame,info.endFrame,info.mediaPoolItem)
+        appended[#appended+1]=clip
+        t.tracks[3][#t.tracks[3]+1]=clip
+        return {clip}
+    end
+    local plan=api.fusion_preview({id='repair-fusion',projectId='project',args=args})
+    local repaired=api.fusion_apply({projectId='project',args={token=plan.token,compPath='unused.comp'}})
+    check(repaired.completed==1 and #appended==3 and #t.tracks[1]==2 and #t.audio[1]==1,'repair appends only gaps on the empty track and leaves the earlier markers and audio intact')
+    check(appended[1]:GetStart()==100 and appended[1]:GetEnd()==107 and appended[2]:GetStart()==148 and appended[2]:GetEnd()==149 and appended[3]:GetStart()==199 and appended[3]:GetEnd()==200,'repair writes exact head, interior and single-frame tail intervals')
+    local done=api.fusion_preview({id='complete-fusion',projectId='project',args=args})
+    check(done.ready==0 and done.token=='' and done.rows[1].message:find('已铺满',1,true),'combined complete marking skips with no writes')
+    local _,other=setup()
+    other.GetUniqueId=function() return 'timeline2' end
+    function other:GetSetting(key)
+        if key=='timelineResolutionWidth' then return '1080' end
+        if key=='timelineResolutionHeight' then return '1920' end
+        return '25'
+    end
+    s.targets.timeline2=other;args.ids={'timeline2'}
+    other.tracks[1]={title(100,100)}
+    local mismatched=api.fusion_preview({id='mismatch-complete',projectId='project',args=args})
+    check(mismatched.ready==0 and mismatched.covered==1 and mismatched.rows[1].covered,'fully marked timeline skips despite incompatible template resolution')
+    other.tracks[1]={title(100,99)}
+    local incompatible=api.fusion_preview({id='mismatch-gap',projectId='project',args=args})
+    check(incompatible.ready==0 and incompatible.covered==0 and incompatible.rows[1].message:find('与目标画幅一致',1,true),'portrait target requires a portrait title for actual gaps')
+    local portraitTitle=other.tracks[1][1]
+    portraitTitle.GetName=function() return 'ai标记横屏' end
+    args.timelineId='timeline2';args.clipId=portraitTitle:GetUniqueId();args.width=1080;args.height=1920;args.ids={'timeline'}
+    t.tracks[1]={title(100,99)}
+    t.tracks[2]={};t.tracks[3]={}
+    local mixed=api.fusion_preview({id='landscape-title-in-portrait',projectId='project',args=args})
+    check(mixed.ready==1 and mixed.rows[1].adjustCanvas and mixed.rows[1].width==1920 and mixed.rows[1].height==1080 and mixed.rows[1].missingFrames==1,'explicit landscape title in portrait template fills a landscape target')
+    args.timelineId='timeline';args.clipId='title-100';args.width=1920;args.height=1080;args.ids={'timeline2'}
+    args.carrier='D:\\overlay-assets\\AI 标记 1920x1080.png'
+    local portraitCarrier={GetClipProperty=function() return 'D:\\overlay-assets\\AI 标记 1080x1920.png' end}
+    other.tracks[1]={title(100,100,portraitCarrier)}
+    local prior=api.fusion_preview({id='mismatch-existing-carrier',projectId='project',args=args})
+    check(prior.covered==1 and prior.ready==0,'existing toolbox mark is recognized across carrier resolutions')
 end
 print('PASS '..checks..' video/image overlay checks; simulated Resolve only')

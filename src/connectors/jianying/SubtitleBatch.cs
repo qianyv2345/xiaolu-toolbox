@@ -12,6 +12,7 @@ namespace Xiaolu.Jianying {
     internal sealed class SubtitleJob {
         internal string MediaPath, ManuscriptPath, OutputPath, Problem="", State="待处理";
         internal long SourceLength, SourceModified;
+        internal bool Published;
         internal bool Ready { get { return Problem.Length==0; } }
     }
     internal static class SubtitlePlan {
@@ -125,7 +126,7 @@ namespace Xiaolu.Jianying {
                     Directory.CreateDirectory(staging);temporary=Path.Combine(staging,Path.GetFileName(job.OutputPath));
                     job.State="导出并校验";changed(job);await workspace.ExportSrt(job,temporary,token);
                     token.ThrowIfCancellationRequested();int cues=SrtCheck.Validate(temporary);
-                    File.Move(temporary,job.OutputPath);published=true;
+                    File.Move(temporary,job.OutputPath);published=job.Published=true;
                     // Only remove our now-empty staging folder; failed exports remain inspectable.
                     try{Directory.Delete(staging);}catch{}
                     token.ThrowIfCancellationRequested();await workspace.CheckOwnedDraft(token);

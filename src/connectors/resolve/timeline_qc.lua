@@ -24,6 +24,7 @@ return function(M)
         table.sort(rows,function(a,b) return a.start<b.start or a.start==b.start and a.finish>b.finish end)
         return rows
     end
+    Q.integer,Q.ranges=integer,ranges
     function Q.profile(p,guard)
         guard()
         local t=assert(p:GetCurrentTimeline(),'请先打开用作规格样本的时间线')
@@ -117,84 +118,110 @@ return function(M)
             rule(options.subtitle,'字幕轨',function()
                 if count('subtitle')==0 then issue('字幕轨','警告','ST',nil,'时间线没有字幕轨。','核对该交付版本是否需要字幕。') end
             end)
-            local videoSpans
-            local function v1()
-                if not videoSpans then videoSpans=ranges(t,'video',1) end
-                return videoSpans
+            local trackSpans={}
+            local function spans(kind,tr)
+                local key=kind..tr
+                if not trackSpans[key] then trackSpans[key]={pcall(ranges,t,kind,tr)} end
+                local cached=trackSpans[key]
+                if not cached[1] then error(cached[2],0) end
+                return cached[2]
             end
-            rule(options.sourceFiles,'V1 源文件',function()
-                assert(count('video')>=1,'缺少 V1，无法检查源文件')
-                for _,span in ipairs(v1()) do
-                    local ok,path=pcall(M.source_file,span.clip)
-                    if not ok or not path then
-                        unconfirmed('V1 源文件','V1',span.start,'无法确认该片段对应的单个原文件。','在媒体池核对生成器、嵌套素材或图像序列。')
-                    else
-                        local key=M.sync_key(path)
-                        if not fileStates[key] then
-                            local readable,present,isdir=pcall(M.exists,path)
-                            fileStates[key]=readable and (present and not isdir and 'present' or 'missing') or 'unknown'
-                        end
-                        if fileStates[key]=='missing' then
-                            issue('V1 源文件缺失','警告','V1',span.start,'找不到原文件 '..path,'核对盘符和代理媒体，再在达芬奇中确认离线状态。')
-                        elseif fileStates[key]=='unknown' then
-                            unconfirmed('V1 源文件','V1',span.start,'无法访问原路径 '..path,'检查存储连接和读取权限。')
+            local function each_track(kind,label,visit)
+                local complete=true
+                for tr=1,count(kind) do
+                    local tag=({video='V',audio='A',subtitle='ST'})[kind]..tr
+                    local ok,err=pcall(function() visit(spans(kind,tr),tag) end)
+                    if not ok then
+                        complete=false
+                        unconfirmed(label,tag,nil,tostring(err):gsub('^.-:%d+:%s*',''),'在达芬奇核对该轨道后重新检查。')
+                    end
+                end
+                return complete
+            end
+            rule(options.sourceFiles,'音视频源文件',function()
+                local function sources(rows,tag)
+                    for _,span in ipairs(rows) do
+                        local ok,path=pcall(M.source_file,span.clip)
+                        if not ok or not path then
+                            unconfirmed('音视频源文件',tag,span.start,'无法确认该片段的单个原文件。','在媒体池核对生成器、嵌套素材或图像序列。')
+                        else
+                            local key=M.sync_key(path)
+                            if not fileStates[key] then
+                                local readable,present,isdir=pcall(M.exists,path)
+                                fileStates[key]=readable and (present and not isdir and 'present' or 'missing') or 'unknown'
+                            end
+                            if fileStates[key]=='missing' then
+                                issue('源文件缺失','警告',tag,span.start,'找不到原文件 '..path,'核对盘符和代理媒体，再在达芬奇中确认离线状态。')
+                            elseif fileStates[key]=='unknown' then
+                                unconfirmed('音视频源文件',tag,span.start,'无法访问原路径 '..path,'检查存储连接和读取权限。')
+                            end
                         end
                     end
                 end
+                each_track('video','音视频源文件',sources)
+                each_track('audio','音视频源文件',sources)
             end)
-            rule(options.gaps or options.overlaps,'V1 区间',function()
+            rule(options.gaps or options.overlaps,'视频区间',function()
                 local origin=integer(t:GetStartFrame(),'时间线起点')
                 local finish=integer(t:GetEndFrame(),'时间线终点')
                 assert(finish>=origin,'时间线起止无效')
-                if count('video')<1 then issue('缺少 V1','错误','V1',origin,'时间线没有 V1。','检查轨道配置。');return end
+                if count('video')==0 then issue('缺少视频轨','错误','V',origin,'时间线没有视频轨。','检查轨道配置。');return end
+                local coverage={}
+                local complete=each_track('video','视频区间',function(rows,tag)
+                    local cursor=origin
+                    for _,span in ipairs(rows) do
+                        assert(span.finish>span.start and span.start>=origin and span.finish<=finish,'片段超出时间线范围')
+                        if options.overlaps and span.start<cursor then
+                            issue('视频同轨重叠','警告',tag,span.start,tag..' 同轨重叠 '..(math.min(cursor,span.finish)-span.start)..' 帧。','核对该处转场或叠放。')
+                        end
+                        if options.gaps then coverage[#coverage+1]=span end
+                        cursor=math.max(cursor,span.finish)
+                    end
+                end)
+                if not options.gaps or not complete then return end
+                table.sort(coverage,function(a,b) return a.start<b.start end)
                 local cursor=origin
-                local function gap(a,b)
-                    if options.gaps and b>a then issue('V1 空隙','警告','V1',a,'V1 空出 '..(b-a)..' 帧。','查看上层画面和剧情留白，确认是否需要处理。') end
+                local function gap(stop)
+                    if stop>cursor then issue('全轨画面空隙','警告','全视频轨',cursor,'所有视频轨在此均无片段，共 '..(stop-cursor)..' 帧。','核对是否需要保留这段留白。') end
                 end
-                for _,span in ipairs(v1()) do
-                    assert(span.finish>span.start and span.start>=origin and span.finish<=finish,'片段超出时间线范围，请重新检查')
-                    gap(cursor,span.start)
-                    if options.overlaps and span.start<cursor then issue('V1 重叠','警告','V1',span.start,'同轨片段重叠 '..(math.min(cursor,span.finish)-span.start)..' 帧。','核对该处转场或叠放。') end
-                    cursor=math.max(cursor,span.finish)
-                end
-                gap(cursor,finish)
+                for _,span in ipairs(coverage) do gap(span.start);cursor=math.max(cursor,span.finish) end
+                gap(finish)
             end)
             rule(options.handles,'剪辑点余帧',function()
                 local tail=integer(options.tailHandleFrames or 3,'前片尾部所需余帧')
                 local head=integer(options.headHandleFrames or 3,'后片头部所需余帧')
                 assert(tail<=999 and head<=999,'余帧阈值超过 999')
-                assert(count('video')>=1,'缺少 V1，无法检查剪辑点')
-                local ends,starts,leftAt={},{},{}
-                local spans=v1()
-                for _,span in ipairs(spans) do
-                    assert(span.finish>span.start,'V1 片段区间无效')
-                    starts[span.start]=(starts[span.start] or 0)+1;ends[span.finish]=(ends[span.finish] or 0)+1;leftAt[span.finish]=span
-                end
-                local furthest=-1
-                for _,right in ipairs(spans) do
-                    local left=leftAt[right.start]
-                    if left and ends[right.start]==1 and starts[right.start]==1 and furthest<=right.start then
-                        local ok,a,b=pcall(function() return integer(left.clip:GetRightOffset(),'前片尾部余帧'),integer(right.clip:GetLeftOffset(),'后片头部余帧') end)
-                        if not ok then
-                            unconfirmed('剪辑点余帧','V1',right.start,'达芬奇未返回该剪辑点的可延长帧数。','在剪辑页核对两侧源边界。')
-                        elseif a<tail or b<head then
-                            issue('剪辑点余帧','警告','V1',right.start,('前片尾部 %d / %d 帧，后片头部 %d / %d 帧。'):format(a,tail,b,head),
-                                '在剪辑页检查转场所需的源画面。')
-                        end
+                each_track('video','剪辑点余帧',function(rows,tag)
+                    local ends,starts,leftAt={},{},{}
+                    for _,span in ipairs(rows) do
+                        assert(span.finish>span.start,'视频片段区间无效')
+                        starts[span.start]=(starts[span.start] or 0)+1;ends[span.finish]=(ends[span.finish] or 0)+1;leftAt[span.finish]=span
                     end
-                    furthest=math.max(furthest,right.finish)
-                end
+                    local furthest=-1
+                    for _,right in ipairs(rows) do
+                        local left=leftAt[right.start]
+                        if left and ends[right.start]==1 and starts[right.start]==1 and furthest<=right.start then
+                            local ok,a,b=pcall(function() return integer(left.clip:GetRightOffset(),'前片尾部余帧'),integer(right.clip:GetLeftOffset(),'后片头部余帧') end)
+                            if not ok then
+                                unconfirmed('剪辑点余帧',tag,right.start,'达芬奇未返回该剪辑点的可延长帧数。','在剪辑页核对两侧源边界。')
+                            elseif a<tail or b<head then
+                                issue('剪辑点余帧','警告',tag,right.start,('前片尾部 %d / %d 帧，后片头部 %d / %d 帧。'):format(a,tail,b,head),
+                                    '在剪辑页检查转场所需的源画面。')
+                            end
+                        end
+                        furthest=math.max(furthest,right.finish)
+                    end
+                end)
             end)
             rule(options.subtitleTiming,'字幕时序',function()
-                for tr=1,count('subtitle') do
+                each_track('subtitle','字幕时序',function(rows,track)
                     local cursor=nil
-                    for _,span in ipairs(ranges(t,'subtitle',tr)) do
-                        local track='ST'..tr
+                    for _,span in ipairs(rows) do
                         if span.finish<=span.start then issue('字幕时长','错误',track,span.start,'字幕结束位置早于或等于开始位置。','检查该字幕的起止帧。')
                         elseif cursor and span.start<cursor then issue('字幕重叠','警告',track,span.start,'同一字幕轨的显示区间重叠。','核对前后两条字幕的显示时序。') end
                         cursor=math.max(cursor or span.finish,span.finish)
                     end
-                end
+                end)
             end)
             guard()
             if progress then progress(i,#entries,entry.name,entry) end

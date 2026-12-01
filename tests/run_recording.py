@@ -48,7 +48,19 @@ if args.decode:
     for kind in ['window', 'region', 'screen', 'audio', 'static', 'exit']:
         with av.open(files[kind]) as container:
             video = container.streams.video[0]
-            count = sum(1 for _ in container.decode(video=0))
+            if kind == 'window':
+                count = 0
+                before_minimize = after_restore = False
+                for frame in container.decode(video=0):
+                    count += 1
+                    red, green, blue = map(int, frame.to_ndarray(format='rgb24')[frame.height * 3 // 4, frame.width // 2])
+                    if blue > green + 10 and green > red + 5:
+                        before_minimize = True
+                    if before_minimize and green > red + 30 and green > blue + 30:
+                        after_restore = True
+                assert after_restore, 'same MP4 contains the target before minimization and after restoration'
+            else:
+                count = sum(1 for _ in container.decode(video=0))
             duration = container.duration / av.time_base
             if kind == 'exit' and args.long_seconds:
                 assert duration >= args.long_seconds-1, 'long recording duration'

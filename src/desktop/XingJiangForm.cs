@@ -32,10 +32,12 @@ namespace Xiaolu.Desktop {
             page.Name="XingJiangSyncPage";
 
             var layout=UI.Stack(page,38,120,156,0);layout.Padding=new Padding(0,10,0,12);
-            var summaryRow=new TableLayoutPanel{Dock=DockStyle.Fill,ColumnCount=2,RowCount=1,Margin=Padding.Empty,Padding=Padding.Empty};
+            var summaryRow=new TableLayoutPanel{Dock=DockStyle.Fill,ColumnCount=3,RowCount=1,Margin=Padding.Empty,Padding=Padding.Empty};
             summaryRow.RowStyles.Add(new RowStyle(SizeType.Percent,100));
             summaryRow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));
             summaryRow.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+            summaryRow.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+            summaryRow.Controls.Add(UI.Button("本集字幕任务",(s,e)=>OpenSubtitleJob(),148),2,0);
             xjSummaryLabel=new Label{Text="达芬奇项目：未连接",Dock=DockStyle.Fill,TextAlign=ContentAlignment.MiddleLeft,AutoEllipsis=true,UseMnemonic=false,Margin=Padding.Empty};
             xjSummaryLabel.Name="XingJiangSummary";
             xjStatusBadge=new StatusBadge{Text="星酱声幕未启动",Height=28,Tone=BadgeTone.Neutral,Anchor=AnchorStyles.Right,Margin=new Padding(12,0,0,0)};
@@ -467,9 +469,9 @@ namespace Xiaolu.Desktop {
             try{
                 if(String.IsNullOrEmpty(CurrentId))throw new InvalidOperationException("达芬奇未连接或未打开项目。");
                 string projDir=XingJiangBridgeService.ResolveProjectDirectory(Preferences.XingJiangProjectsRoot,CurrentName);
+                if(String.IsNullOrEmpty(projDir))throw new InvalidOperationException("尚未配置当前项目目录，请检查星酱联动设置。");
                 string outDir=Path.Combine(projDir,"粗剪","智能修正输出");
-                if(!Directory.Exists(outDir))throw new InvalidOperationException("尚未找到智能修正输出目录："+outDir);
-                var result=await ImportXingJiangOutputsOnUi(CurrentName,CurrentId,outDir,new string[0],false);
+                var result=await ImportXingJiangOutputsOnUi(CurrentId,outDir,new string[0],false);
                 AppendXingJiangLog(Data.Text(result,"message"));
                 SetStatus(Data.Text(result,"message"));
             }catch(Exception error){
@@ -486,7 +488,7 @@ namespace Xiaolu.Desktop {
             try{
                 BeginInvoke(new Action(async()=>{
                     try{
-                        var res=await ImportXingJiangOutputsOnUi(projectName,expectedId,outputDir,files,true);
+                        var res=await ImportXingJiangOutputsOnUi(expectedId,outputDir,files,true);
                         tcs.TrySetResult(res);
                     }catch(Exception ex){
                         tcs.TrySetException(ex);
@@ -498,16 +500,12 @@ namespace Xiaolu.Desktop {
             return await tcs.Task.ConfigureAwait(false);
         }
 
-        async Task<object> ImportXingJiangOutputsOnUi(string projectName,string expectedId,string outputDir,string[] files,bool fromBridge){
+        async Task<object> ImportXingJiangOutputsOnUi(string expectedId,string outputDir,string[] files,bool fromBridge){
             if(String.IsNullOrEmpty(CurrentId))throw new InvalidOperationException("达芬奇尚未连接项目。");
-            if(!String.IsNullOrEmpty(expectedId))CheckContext(expectedId);
-            if(fromBridge&&String.IsNullOrEmpty(expectedId)&&Preferences.AmbiguousXingJiangName(CurrentId,projectName))
-                throw new InvalidOperationException("已有同名的达芬奇项目。星酱回调未携带项目标识，请核对项目后手动导回。");
-            if(!String.IsNullOrWhiteSpace(projectName)&&!String.Equals(projectName.Trim(),CurrentName.Trim(),StringComparison.OrdinalIgnoreCase)){
-                throw new InvalidOperationException("达芬奇当前项目为「"+CurrentName+"」，与星酱发来的「"+projectName+"」不一致。");
-            }
-            string projectId=CurrentId;
-            var list=await Task.Run(()=>XingJiangBridgeService.OutputFiles(outputDir,files,fromBridge));
+            if(String.IsNullOrWhiteSpace(expectedId))throw new InvalidOperationException("缺少达芬奇项目 ID，未导入任何文件。");
+            string projectId=expectedId;
+            CheckContext(projectId);
+            var list=await Task.Run(()=>XingJiangBridgeService.OutputFiles(outputDir,files,fromBridge,projectId));
             CheckContext(projectId);
 
             string prefBin=Preferences.XingJiangTargetBin;
@@ -573,9 +571,13 @@ namespace Xiaolu.Desktop {
                 ApplySnapshot(snap);
                 Preferences.RememberXingJiangProject("p-other","清冷权臣好好亲");
                 bool rejected=false;
-                try{await ImportXingJiangOutputsOnUi("清冷权臣好好亲","",proj,new string[0],true);}
-                catch(InvalidOperationException ex){rejected=ex.Message.Contains("同名");}
-                Check(rejected,"ambiguous legacy callback stops before reading files or contacting Resolve");
+                try{await ImportXingJiangOutputsOnUi("",proj,new string[0],true);}
+                catch(InvalidOperationException ex){rejected=ex.Message.Contains("项目 ID");}
+                Check(rejected,"unbound callback stops before reading files or contacting Resolve");
+                rejected=false;
+                try{await ImportXingJiangOutputsOnUi("p-other",proj,new string[0],true);}
+                catch(InvalidOperationException){rejected=true;}
+                Check(rejected,"same-name callback with another project ID is rejected");
                 Check(xjLogArea.Editor.Text.Contains("已自动为当前项目安装星酱预设：星酱横屏、星酱竖屏"),"snapshot logs auto-installed XingJiang presets");
                 if(xjProjectsRootBox!=null)xjProjectsRootBox.Text=root;
                 if(xjTemplateBox!=null)xjTemplateBox.Text=tpl;
@@ -593,7 +595,7 @@ namespace Xiaolu.Desktop {
                     }
                     var post=(System.Net.HttpWebRequest)System.Net.WebRequest.Create("http://127.0.0.1:"+testPort+"/api/import-outputs");
                     post.Method="POST";post.ContentType="application/json; charset=utf-8";post.Timeout=2000;
-                    byte[] body=System.Text.Encoding.UTF8.GetBytes(Data.Serialize(Data.Map("projectName","清冷权臣好好亲","outputDir",proj,"files",new[]{"a.wav","a.srt"})));
+                    byte[] body=System.Text.Encoding.UTF8.GetBytes(Data.Serialize(Data.Map("projectName","清冷权臣好好亲","projectId",CurrentId,"outputDir",proj,"files",new[]{"a.wav","a.srt"})));
                     post.ContentLength=body.Length;
                     using(var s=await post.GetRequestStreamAsync())s.Write(body,0,body.Length);
                     using(var resp=(System.Net.HttpWebResponse)await post.GetResponseAsync())

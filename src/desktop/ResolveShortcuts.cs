@@ -12,6 +12,7 @@ namespace Xiaolu.Desktop {
         internal string Name,DirectoryPath,Fingerprint;
         byte[] savedConfig,savedPreset;
         internal readonly Dictionary<string,uint[]> Bindings=new Dictionary<string,uint[]>(StringComparer.Ordinal);
+        internal readonly HashSet<uint> FirstStrokes=new HashSet<uint>();
         internal static readonly string[] Actions={"viewActiveWindowSelectionTimeline","editSelectItemAtPlayhead","editCopy","editPaste","clipFreezeFrame","clipChangeClipDuration"};
         internal static readonly string[] Labels={"聚焦时间线","选中片段（仅副本阶段）","复制","粘贴","冻结帧","修改片段时长"};
         internal static readonly string[] TemplateActions={"editSelectAll","editMoveClipsDown","editMoveClipsUp"};
@@ -33,7 +34,7 @@ namespace Xiaolu.Desktop {
                 string name=input.String();var data=new QtReader(input.Block());if(data.UInt()!=1)throw new InvalidDataException("快捷键方案版本不支持。");int entries=data.Count(10000);var parsed=new ResolveShortcuts{Name=name,DirectoryPath=directory};
                 for(int j=0;j<entries;j++){
                     string action=data.String();int alternatives=data.Count(32);var values=new List<uint>();
-                    for(int k=0;k<alternatives;k++){int length=data.Count(4);uint[] sequence=new uint[length];for(int n=0;n<length;n++)sequence[n]=data.UInt();if(length==1&&sequence[0]!=0)values.Add(sequence[0]);}
+                    for(int k=0;k<alternatives;k++){int length=data.Count(4);uint[] sequence=new uint[length];for(int n=0;n<length;n++)sequence[n]=data.UInt();if(length>0&&sequence[0]!=0)parsed.FirstStrokes.Add(sequence[0]);if(length==1&&sequence[0]!=0)values.Add(sequence[0]);}
                     if(parsed.Bindings.ContainsKey(action))throw new InvalidDataException("快捷键操作重复。");parsed.Bindings[action]=values.Distinct().ToArray();
                 }
                 if(!data.End)throw new InvalidDataException("快捷键方案存在未识别数据。");

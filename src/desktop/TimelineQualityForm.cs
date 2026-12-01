@@ -11,8 +11,8 @@ using System.Windows.Forms;
 namespace Xiaolu.Desktop {
     internal sealed partial class MainForm {
         static readonly string[][] QualitySwitches={
-            new[]{"names","集数命名与重复"},new[]{"subtitle","字幕轨存在"},new[]{"gaps","V1 空隙"},
-            new[]{"overlaps","V1 重叠"},new[]{"subtitleTiming","字幕时长与重叠"},new[]{"dialogue","对白轨角色"}
+            new[]{"names","集数命名与重复"},new[]{"subtitle","字幕轨存在"},new[]{"gaps","全轨画面空隙"},
+            new[]{"overlaps","视频同轨重叠"},new[]{"subtitleTiming","字幕时长与重叠"},new[]{"dialogue","对白轨角色"}
         };
         static readonly string[][] QualityFields={
             new[]{"width","画面宽度"},new[]{"height","画面高度"},new[]{"fps","帧率"},
@@ -31,14 +31,14 @@ namespace Xiaolu.Desktop {
                 var checks=QualitySwitches.Select(f=>new SoftCheckBox{Text=f[1],Checked=Data.Bool(rules,f[0]),AutoSize=true}).ToArray();
                 layout.Controls.Add(UI.WrapRow(46,checks.Take(3).Cast<Control>().ToArray()),0,0);
                 layout.Controls.Add(UI.WrapRow(46,checks.Skip(3).Cast<Control>().ToArray()),0,1);
-                var sources=new SoftCheckBox{Text="V1 源文件",Checked=Data.Bool(rules,"sourceFiles"),AutoSize=true};
-                var handles=new SoftCheckBox{Text="V1 直切余帧",Checked=Data.Bool(rules,"handles"),AutoSize=true};
+                var sources=new SoftCheckBox{Text="音视频源文件",Checked=Data.Bool(rules,"sourceFiles"),AutoSize=true};
+                var handles=new SoftCheckBox{Text="各视频轨直切余帧",Checked=Data.Bool(rules,"handles"),AutoSize=true};
                 var tail=UI.Number(rules.ContainsKey("tailHandleFrames")?Math.Max(0,Math.Min(999,Data.Number(rules,"tailHandleFrames"))):3,0,999,70);
                 var head=UI.Number(rules.ContainsKey("headHandleFrames")?Math.Max(0,Math.Min(999,Data.Number(rules,"headHandleFrames"))):3,0,999,70);
                 handles.CheckedChanged+=(s,e)=>tail.Enabled=head.Enabled=handles.Checked;tail.Enabled=head.Enabled=handles.Checked;
                 layout.Controls.Add(UI.Row(sources,handles,UI.Label("前片尾部",76),tail,UI.Label("后片头部",76),head,UI.Label("帧",28)),0,2);
                 var sample=UI.Button("读取当前时间线规格",null,166);sample.Name="QualitySample";
-                layout.Controls.Add(UI.FlexRow(new Control[]{UI.Label("交付规格可手填，留空会跳过该项。",400),sample},100,0),0,3);
+                layout.Controls.Add(UI.FlexRow(new Control[]{UI.Label("空隙按全部视频轨的片段占位合并计算。交付规格可留空。",400),sample},100,0),0,3);
                 var fields=QualityFields.Select(f=>{var box=UI.Text(120);box.Text=Data.Text(rules,f[0]);return box;}).ToArray();
                 for(int i=0;i<3;i++)layout.Controls.Add(UI.FlexRow(new Control[]{
                     UI.Label(QualityFields[2*i][1],90),fields[2*i],UI.Label(QualityFields[2*i+1][1],96),fields[2*i+1]},0,50,0,50),0,i+4);
@@ -97,7 +97,7 @@ namespace Xiaolu.Desktop {
             var scope=UI.Combo(155,"当前时间线",(previous==null?"已勾选":"记录中的时间线")+"（"+ids.Length+"）","全项目");scope.SelectedIndex=ids.Length>0?1:0;
             var run=UI.Button("开始检查",null,112,true);run.Name="QualityRun";
             var configure=UI.Button("检查规则",null,104);
-            layout.Controls.Add(UI.FlexRow(new Control[]{UI.Label("检查范围",76),scope,configure,run}),0,0);
+            layout.Controls.Add(UI.FlexRow(new Control[]{UI.Label("时间线范围",88),scope,configure,run}),0,0);
             var levels=UI.Combo(112,"全部等级","错误","警告","未核实");
             var kinds=UI.Combo(150,"全部类型");var filter=UI.Text(90);
             layout.Controls.Add(UI.FlexRow(new Control[]{UI.Label("严重程度",80),levels,UI.Label("类型",45),kinds,UI.Label("集数",42),filter},0,0,0,0,0,100),0,1);

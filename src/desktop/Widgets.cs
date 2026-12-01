@@ -33,7 +33,7 @@ namespace Xiaolu.Desktop {
         internal static Palette Find(string name){foreach(var p in All)if(p.Name==name)return p;return All[3];}
         internal void Apply(Control root){Apply(root,Background);}
         void Apply(Control root,Color surface){
-            Color nextSurface=root is RoundCardPanel?Surface:root is ChromePanel?ChromeSurface:surface;
+            Color nextSurface=root is RoundCardPanel?Surface:surface;
             root.BackColor=root is TextBoxBase||root is ComboBox||root is DataGridView?Surface:nextSurface;root.ForeColor=Text;
             var chrome=root as ChromePanel;if(chrome!=null){chrome.Tag=this;chrome.Invalidate();}
             var check=root as SoftCheckBox;if(check!=null){check.Palette=this;check.Invalidate();}
@@ -332,14 +332,15 @@ namespace Xiaolu.Desktop {
             for(int i=0;i<controls.Length;i++){
                 Control item=Wrap(controls[i]);bool last=i==controls.Length-1;
                 float w=i<weights.Length?weights[i]:0;
+                item.Margin=new Padding(0,item is Label?3:0,last?0:8,0);
                 if(w>0){
                     row.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,w));
                     item.Anchor=AnchorStyles.Top|AnchorStyles.Left|AnchorStyles.Right;
-                    item.Margin=new Padding(0,item is Label?3:0,last?0:8,0);
+                }else if(item.AutoSize){
+                    row.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
                 }else{
-                    int colWidth=item.Width+(last?0:8);
+                    int colWidth=item.Width+item.Margin.Horizontal;
                     row.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute,colWidth));
-                    item.Margin=new Padding(0,item is Label?3:0,last?0:8,0);
                 }
                 row.Controls.Add(item,i,0);
             }

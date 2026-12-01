@@ -45,6 +45,31 @@ check(#results==4 and #f.switches==5 and f.current==f.original,'multiple presets
 check(f.jobs[1].preset=='A' and f.jobs[2].preset=='A' and f.jobs[3].preset=='B','existing queue ordering preserved')
 f=fixture(1);f.current=f.entries[1].timeline;results=f.run()
 check(#results==1 and #f.switches==0,'already active timeline never switched unnecessarily')
+local realWait=M.wait_milliseconds
+local function retry_fixture(onWait,secondLoad)
+    local state=fixture(1);local loads=0
+    state.project.LoadRenderPreset=function()
+        loads=loads+1
+        return loads==2 and secondLoad
+    end
+    M.wait_milliseconds=function() if onWait then onWait(state) end end
+    local ok,rows=pcall(M.queue_configs,state.project,state.entries,{{preset='A'}},nil,state.check,
+        function() return state.cancelled end)
+    M.wait_milliseconds=realWait
+    return state,loads,ok,rows
+end
+local rf,loads,ran,rows=retry_fixture(nil,true)
+check(ran and loads==2 and rf.adds==1 and rows[1].status=='ok','one transient preset load failure creates exactly one job')
+rf,loads,ran,rows=retry_fixture(nil,false)
+check(ran and loads==2 and rf.adds==0 and rows[1].status=='failed','a persistent preset failure does not queue a job')
+rf,loads,ran,rows=retry_fixture(function(s) s.current=s.original end,true)
+check(ran and loads==1 and rf.adds==0 and rows[1].status=='failed','a changed timeline during the retry delay is never written')
+rf,loads,ran,rows=retry_fixture(function(s) s.active=false end,true)
+check(ran and rows[1].status=='failed' and loads==1 and rf.adds==0 and #rf.switches==1,'a changed project prevents the second preset load and restoration')
+rf,loads,ran,rows=retry_fixture(function(s) s.cancelled=true end,true)
+check(ran and rows[1].status=='failed' and loads==1 and rf.adds==0,'a cancelled batch never retries the preset')
+rf,loads,ran,rows=retry_fixture(function(s) s.project.IsRenderingInProgress=function() return true end end,true)
+check(ran and rows[1].status=='failed' and loads==1 and rf.adds==0,'an active render prevents the second preset load')
 f=fixture(2);f.failAdd=1;results=f.run()
 check(results[1].status=='failed' and results[2].status=='ok' and f.current==f.original,'partial failure preserves other jobs and restores')
 f=fixture(2);f.hideJobs=true;results=f.run()
@@ -122,5 +147,39 @@ xml=originalXml
 f=fixture(2);xml=xml:gsub('854','invalid')
 ok=pcall(M.queue_configs,f.project,f.entries,{{preset='A'}},nil,f.check,nil,resolve,root)
 check(not ok and f.adds==0 and #f.switches==0 and not M.exists(exported[#exported]),'invalid custom settings abort before queue changes and clean up')
+local function withOutputs()
+    local case=fixture(1)
+    case.project.GetCurrentRenderFormatAndCodec=function() return {format='mp4'} end
+    case.project.GetRenderJobStatus=function(_,id) return {JobStatus=case.oldStatus or 'Ready'} end
+    local add=case.project.AddRenderJob
+    case.project.AddRenderJob=function()
+        local id=add()
+        local job=case.jobs[#case.jobs]
+        job.TargetDir=first
+        job.OutputFilename=case.nativeName or case.settings.CustomName..'.mp4'
+        return id
+    end
+    case.queue=function() return case.run({{preset='A',target=first}}) end
+    return case
+end
+local path=first..'\\时间线1.mp4'
+f=withOutputs();assert(M.write_new(path,'existing'))
+results=f.queue()
+check(results[1].status=='failed' and f.adds==0 and M.read_text(path)=='existing','existing file blocks adding without changing the file')
+M.delete_temp_file(path)
+f=withOutputs();f.jobs[1]={JobId='old',TargetDir=first:upper(),OutputFilename='时间线1.MP4'}
+results=f.queue();check(results[1].status=='failed' and f.adds==0,'another pending job blocks same output across batches and letter case')
+f.oldStatus='完成';results=f.queue();check(results[1].status=='ok' and f.adds==1,'completed older job and absent file allow deliberate requeue')
+f=withOutputs();f.project.GetCurrentRenderFormatAndCodec=nil;f.nativeName='碰撞.mp4'
+f.jobs[1]={JobId='old',TargetDir=first,OutputFilename=f.nativeName};results=f.queue()
+check(results[1].status=='unverified' and results[1].jobId=='job1','native naming conflict after adding keeps job ID and blocks auto-start')
+f=withOutputs();results=f.queue();f.project.StartRendering=function() error('unexpected start') end
+assert(M.write_new(path,'new file after queue'))
+local allowed,reason=pcall(M.start_render_batch,f.project,results,1)
+check(not allowed and tostring(reason):find('已存在',1,true),'new file between queue and start blocks dispatch')
+M.delete_temp_file(path)
+f.jobs[#f.jobs+1]={JobId='newer',TargetDir=first,OutputFilename='时间线1.mp4'}
+allowed,reason=pcall(M.start_render_batch,f.project,results,1)
+check(not allowed and tostring(reason):find('相同输出',1,true),'new competing job between queue and start blocks dispatch')
 assert(M.delete_temp_dir(first) and M.delete_temp_dir(second) and M.delete_temp_dir(root))
 print('PASS '..checks..' render batch checks')

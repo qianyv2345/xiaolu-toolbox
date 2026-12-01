@@ -379,6 +379,13 @@ local function ensure_xingjiang_presets(p,id,presetList)
     if #installed==0 and #warnings==0 then return nil end
     return {installed=installed,warnings=warnings}
 end
+local function read_catalog(p,state)
+    local entries,_,catalogFolders=M.catalog(p)
+    for _,entry in ipairs(entries) do
+        state.timelines[#state.timelines+1]={id=entry.timelineId,index=entry.index,name=entry.name,folder=entry.sourceFolder,outputName=entry.outputName,tracks=entry.timeline:GetTrackCount('subtitle') or 0}
+    end
+    for _,entry in ipairs(catalogFolders or M.media_folders(p)) do state.folders[#state.folders+1]={id=entry.folderId or '',path=entry.path} end
+end
 local function snapshot()
     local state=tick();state.timelines={};state.folders={};state.presets={}
     if not state.projectId or state.projectId=='' then return state end
@@ -386,11 +393,7 @@ local function snapshot()
     local presets=M.render_presets(p)
     local presetInstall=ensure_xingjiang_presets(p,p:GetUniqueId(),presets)
     if presetInstall then state.xingJiangPresetInstall=presetInstall;presets=M.render_presets(p) end
-    local entries,_,catalogFolders=M.catalog(p)
-    for _,entry in ipairs(entries) do
-        state.timelines[#state.timelines+1]={id=entry.timelineId,index=entry.index,name=entry.name,folder=entry.sourceFolder,outputName=entry.outputName,tracks=entry.timeline:GetTrackCount('subtitle') or 0}
-    end
-    for _,entry in ipairs(catalogFolders or M.media_folders(p)) do state.folders[#state.folders+1]={id=entry.folderId or '',path=entry.path} end
+    read_catalog(p,state)
     guard(state.projectId)
     state.presets=presets;return state
 end
@@ -401,6 +404,7 @@ local function quality_rules()
     return quality
 end
 local freeze,freezeTemplate
+local cutHandles,binSort
 local function get_freeze_template()
     if not freezeTemplate then freezeTemplate=assert(loadstring(XIAOLU_READ(dir..'\\freeze_template.lua'),'@freeze_template.lua'))()(M) end
     return freezeTemplate
@@ -418,6 +422,23 @@ local function execute(req)
     if action=='video_overlay_cancel' then return overlay.cancel(req) end
     if action=='sync_stop' then local s=sessions[req.projectId];if s then s.desired=false;pause(s,'已停止') end;return tick() end
     local p=guard(req.projectId)
+    if action=='editing_qa_bins' then
+        assert(p:GetName():upper():find('QA',1,true) and p:IsRenderingInProgress()==false,'请打开独立 QA 工程并等待渲染结束')
+        local listing={folders={},timelines={}};read_catalog(p,listing)
+        guard(req.projectId);return listing
+    end
+    if action:match('^cut_') then
+        if not cutHandles then cutHandles=assert(loadstring(XIAOLU_READ(dir..'\\cut_handles.lua'),'@cut_handles.lua'))()(M,quality_rules()) end
+        return cutHandles(action,p,a,function() return guard(req.projectId) end,resolve)
+    end
+    if action:match('^sort_') then
+        if not binSort then binSort=assert(loadstring(XIAOLU_READ(dir..'\\bin_sort.lua'),'@bin_sort.lua'))()(M) end
+        return binSort(action,p,a,function() return guard(req.projectId) end)
+    end
+    if action:match('^subtitle_job_') then
+        local jobs=assert(loadstring(XIAOLU_READ(dir..'\\subtitle_jobs.lua'),'@subtitle_jobs.lua'))()(M)
+        return jobs(action,p,a,function() return guard(req.projectId) end,resolve)
+    end
     if action=='media_bin_view' or action=='media_bin_select' then
         local pool=assert(p:GetMediaPool(),'无法读取媒体池')
         local folder=a.folderId and a.folderId~='' and folder_by_id(p,a.folderId).folder or pool:GetCurrentFolder()
@@ -486,6 +507,9 @@ local function execute(req)
     end
     if action=='video_overlay_preview' then return overlay.preview(req) end
     if action=='video_overlay_apply' then return overlay.apply(req) end
+    if action=='fusion_overlay_sources' then return overlay.fusion_sources(req) end
+    if action=='fusion_overlay_preview' then return overlay.fusion_preview(req) end
+    if action=='fusion_overlay_apply' then return overlay.fusion_apply(req) end
     if action=='import_to_bin' then
         assert(not p:IsRenderingInProgress(),'达芬奇正在渲染，请等待渲染结束后再导入')
         local paths,seen,already={},{},0
@@ -731,12 +755,14 @@ for line in io.lines() do
     if parsed and type(req)=='table' then
         local reqAction=req.action
         auditRequest=req
-        if reqAction~='tick' then audit_emit("request_begin",{args=req.args or {}}) end
+        local quiet=reqAction=='tick' or reqAction=='sort_ids'
+        if not quiet then audit_emit("request_begin",{args=req.args or {}}) end
         local ok,data=pcall(execute,req)
-        if reqAction~='tick' or not ok or (type(data)=='table' and data.xingJiangRenderJobs and #data.xingJiangRenderJobs>0) then
+        if not quiet or not ok or (type(data)=='table' and data.xingJiangRenderJobs and #data.xingJiangRenderJobs>0) then
             local result=(ok and reqAction~="tick" and reqAction~="snapshot") and data or nil
             if result and reqAction=="timeline_qc" then result={message=data.message,checked=data.checked,unknown=data.unknown} end
             if result and reqAction=="media_bin_view" then result={message=data.message,folderId=data.folderId} end
+            if result and reqAction=="sort_scan" then result={bin=data.bin,count=#data.rows} end
             audit_emit("request_end",{ok=ok,error=ok and "" or clean(data),result=result})
         end
         auditRequest=nil

@@ -717,6 +717,7 @@ function M.queue_render(project,entries,preset,target,onResult,context)
                 assert(not project:IsRenderingInProgress(),'正在渲染，请等待渲染结束后再添加任务')
                 local targetId=identity(entry.timeline)
                 if not targetId or identity(project:GetCurrentTimeline())~=targetId then
+                    assert(not context.currentOnly,'当前时间线已改变，本次任务已停止')
                     assert(project:SetCurrentTimeline(entry.timeline)==true,'无法切换到该时间线')
                 end
                 if targetId then assert(identity(project:GetCurrentTimeline())==targetId,'目标时间线尚未激活') end

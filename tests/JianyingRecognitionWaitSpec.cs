@@ -12,11 +12,25 @@ internal static class JianyingRecognitionWaitSpec {
     static async Task Throws<T>(Func<Task> action,string name) where T:Exception {try{await action();}catch(T){checks++;return;}throw new Exception(name);}
     static OcrFrame Frame(string text,bool background=false,IntPtr? window=null){
         return new OcrFrame{Window=window??editor,Bounds=new Rectangle(0,0,1000,800),Background=background,
-            Words=new[]{new OcrWord{text=text,x=500,y=40,width=40,height=20,score=.99}}};
+            Words=text=="字幕"?new[]{new OcrWord{text=text,x=500,y=40,width=40,height=20,score=.99},
+                new OcrWord{text="字幕列表",x=550,y=160,width=80,height=24,score=.96}}:
+                new[]{new OcrWord{text=text,x=500,y=40,width=40,height=20,score=.99}}};
     }
     static Task Done(CancellationToken token){return Task.FromResult(0);}
     static async Task Run(){
         Check(RecognitionWait.Ready(Frame("字幕"),editor),"editor subtitle inspector is ready");
+        var bare=Frame("字幕");bare.Words=new[]{bare.Words[0]};
+        Check(!RecognitionWait.Ready(bare,editor),"lone inspector tab cannot confirm completion");
+        var weak=Frame("字幕");weak.Words[1].score=.6;
+        Check(!RecognitionWait.Ready(weak,editor),"weak detail is unknown");
+        int reads=0,resumes=0;await RecognitionWait.Run(t=>Task.FromResult(++reads<=4?bare:Frame("字幕")),editor,()=>true,Done,s=>{},false,"测试",CancellationToken.None,1,2000,
+            t=>{resumes++;return Done(t);});
+        Check(reads==6&&resumes==1,"four unknown samples park, manual resume requires two new confirmed frames");
+        using(var stop=new CancellationTokenSource()){
+            int seen=0;await Throws<OperationCanceledException>(()=>RecognitionWait.Run(t=>{seen++;return Task.FromResult(bare);},editor,()=>true,Done,s=>{},false,"测试",stop.Token,1,2000,
+                t=>{stop.Cancel();return Task.FromCanceled(t);}),"pause can cancel");
+            Check(seen==4,"cancelled pause does not observe or submit again");
+        }
         Check(!RecognitionWait.Ready(Frame("字幕",false,new IntPtr(52)),editor),"dialog subtitle label never completes editor");
         Check(!RecognitionWait.Ready(Frame("识别中"),editor),"recognition progress is pending");
         Check(!RecognitionWait.Ready(Frame("匹配中"),editor),"matching progress is pending");

@@ -7,7 +7,7 @@ compiler=r'C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe'
 programs={}
 for mode in ['old','new']:
     exe=area/(mode+'.exe');programs[mode]=exe
-    cmd=[compiler,'/nologo','/target:exe','/platform:x64','/main:InstanceHandoffSpec','/reference:System.Windows.Forms.dll','/reference:System.Drawing.dll','/reference:System.Web.Extensions.dll',f'/out:{exe}']
+    cmd=[compiler,'/nologo','/target:exe','/platform:x64','/main:InstanceHandoffSpec','/reference:System.Windows.Forms.dll','/reference:System.Drawing.dll','/reference:System.Web.Extensions.dll','/reference:System.IO.Compression.dll','/reference:System.IO.Compression.FileSystem.dll',f'/out:{exe}']
     if mode=='old':cmd+=['/define:OLD']
     subprocess.run(cmd+sources+[str(root/'tests/InstanceHandoffSpec.cs')],check=True)
 subprocess.run([str(programs['new']),'self',str(area/'ui')],check=True)

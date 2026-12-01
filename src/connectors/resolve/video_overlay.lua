@@ -33,18 +33,66 @@ return function(M,guard,chosen,progress)
         end end
         table.sort(result);return table.concat(result,'\n')
     end
+    local function fusion_coverage(t,title,sourceKey,start,finish)
+        local intervals,highest={},0
+        local carrierPattern='^(.*[/\\]ai 标记 )%d+x%d+%.png$'
+        local family=sourceKey:match(carrierPattern)
+        for track=1,t:GetTrackCount('video') do
+            local clips=items(t,'video',track)
+            if #clips>0 then
+                highest=track
+                if t:GetIsTrackEnabled('video',track) then
+                    for _,item in ipairs(clips) do
+                        if item:GetClipEnabled() and (tonumber(item:GetFusionCompCount()) or 0)>0 then
+                            local src=item:GetMediaPoolItem()
+                            local same
+                            if src then
+                                local key=M.sync_key(src:GetClipProperty('File Path') or '')
+                                same=key==sourceKey or family and key:match(carrierPattern)==family
+                            else same=item:GetName()==title end
+                            if same then
+                                local first=math.max(start,item:GetStart())
+                                local last=math.min(finish,item:GetEnd())
+                                if last>first then intervals[#intervals+1]={start=first,finish=last} end
+                            end
+                        end
+                    end
+                end
+            end
+        end
+        table.sort(intervals,function(a,b) return a.start<b.start end)
+        local gaps,cursor={},start
+        for _,interval in ipairs(intervals) do
+            if interval.start>cursor then gaps[#gaps+1]={start=cursor,finish=interval.start} end
+            cursor=math.max(cursor,interval.finish)
+        end
+        if cursor<finish then gaps[#gaps+1]={start=cursor,finish=finish} end
+        return {highest=highest,gaps=gaps}
+    end
     local function plan(p,mapping,mode,index,kind,entry,virtual)
-        exists(mapping.path,kind)
+        exists(mapping.path,kind=='fusion' and 'image' or kind)
         entry=entry or chosen(p,{mapping.id})[1];local t=entry.timeline
         local count=assert(t:GetTrackCount('video'));local start=assert(t:GetStartFrame());local finish=assert(t:GetEndFrame())
         local fps=number(t:GetSetting('timelineFrameRate'));assert(fps and fps>0,'无法读取时间线帧率')
         assert(finish>start,'空时间线不能用于铺满上轨')
-        local highestContent=0
-        for track=1,count do for _,item in pairs(items(t,'video',track)) do
-            highestContent=track
-            local source=item:GetMediaPoolItem();local path=source and source:GetClipProperty('File Path')
-            assert(not (type(path)=='string' and path~='' and M.sync_key(path)==M.sync_key(mapping.path) and item:GetStart()==start and item:GetEnd()>=finish),'该素材已从起点覆盖这条时间线，请勿重复上轨')
-        end end
+        local coverage=M.read_timeline_context(p,t,function()
+            local highest=0
+            local sourceKey=M.sync_key(mapping.path)
+            if kind=='fusion' then return fusion_coverage(t,mapping.title,sourceKey,start,finish) end
+            for track=1,count do for _,item in ipairs(items(t,'video',track)) do
+                highest=track
+                if item:GetStart()==start then
+                    local itemEnd=item:GetEnd()
+                    local source=item:GetMediaPoolItem();local path=source and source:GetClipProperty('File Path')
+                    if type(path)=='string' and path~='' and M.sync_key(path)==sourceKey then
+                        assert(itemEnd<finish,'该素材已从起点覆盖这条时间线，请勿重复上轨')
+                        assert(kind~='video' or itemEnd~=finish-1,'同一素材已在 V'..track..'，片尾差 1 帧，请先检查现有片段')
+                    end
+                end
+            end end
+            return {highest=highest}
+        end,function() guard(p:GetUniqueId()) end)
+        if coverage.gaps and #coverage.gaps==0 then return {id=entry.timelineId,name=entry.name,covered=true,message='AI 标记已铺满，跳过'} end
         local actual=count;count=virtual.count or count
         local trackStates={}
         local function get_track_state(track)
@@ -59,7 +107,7 @@ return function(M,guard,chosen,progress)
         end
         local target
         if mode=='first' then
-            target=math.max(highestContent+1,kind=='image' and virtual.video and virtual.video+1 or 1)
+            target=math.max(coverage.highest+1,kind=='image' and virtual.video and virtual.video+1 or 1)
             while target<=count and not available(target) do target=target+1 end
         elseif mode=='top' then
             target=count>0 and available(count) and count or count+1
@@ -78,7 +126,7 @@ return function(M,guard,chosen,progress)
             assert(next(items(t,'video',target))==nil,'时间线“'..entry.name..'”：目标 V'..target..' 已有内容，请选择空轨道或新建最上方轨道')
         end
         virtual.reserved[target]=true;virtual.count=math.max(count,target);if kind=='video' then virtual.video=target end
-        return {id=entry.timelineId,key=entry.timelineId..'|'..kind,timelineUid=t:GetUniqueId(),name=entry.name,path=mapping.path,kind=kind,track=target,trackCount=count,start=start,finish=finish,duration=finish-start,fps=fps,newTrack=target>count,aboveContent=mode=='first'}
+        return {id=entry.timelineId,key=entry.timelineId..'|'..kind,timelineUid=t:GetUniqueId(),name=entry.name,path=mapping.path,kind=kind,track=target,trackCount=count,start=start,finish=finish,duration=finish-start,fps=fps,newTrack=target>count,aboveContent=mode=='first',gaps=coverage.gaps}
     end
     local function quick_target(p,t,row)
         assert(t and t:GetUniqueId()==row.timelineUid,'时间线已变更，请重新预览')
@@ -105,6 +153,245 @@ return function(M,guard,chosen,progress)
     end
     local function clean(value) return tostring(value):gsub('^.-:%d+:%s*','') end
     local api={}
+    local fusionPreviews={}
+    local transformKeys={'ZoomGang','ZoomX','ZoomY','Pan','Tilt','RotationAngle','AnchorPointX','AnchorPointY','Pitch','Yaw','FlipX','FlipY','CropLeft','CropRight','CropTop','CropBottom','CropSoftness','CropRetain','CompositeMode','Opacity'}
+    local horizontalPixels={Pan=true,AnchorPointX=true,CropLeft=true,CropRight=true}
+    local verticalPixels={Tilt=true,AnchorPointY=true,CropTop=true,CropBottom=true}
+    local function title_orientation(name)
+        local landscape=name:find('横屏',1,true)
+        local portrait=name:find('竖屏',1,true)
+        if landscape and not portrait then return '横屏' end
+        if portrait and not landscape then return '竖屏' end
+    end
+    local function resolution(project,timeline)
+        local function setting(key)
+            local value=tonumber(timeline:GetSetting(key)) or tonumber(project:GetSetting(key))
+            assert(value and value>=1 and value<=8192 and value%1==0,'无法确认时间线分辨率')
+            return value
+        end
+        return setting('timelineResolutionWidth'),setting('timelineResolutionHeight')
+    end
+    local function text_title(item)
+        if item:GetFusionCompCount()~=1 or item:GetMediaPoolItem() then return end
+        local comp=item:GetFusionCompByIndex(1)
+        if not comp then return end
+        local text,output
+        for _,node in pairs(comp:GetToolList(false) or {}) do
+            if type(node)=='table' or type(node)=='userdata' then
+                local attrs=node:GetAttrs()
+                if attrs.TOOLS_RegID=='TextPlus' and not text then text=node
+                elseif attrs.TOOLS_RegID=='MediaOut' and not output then output=node
+                else return end
+            end
+        end
+        if not (text and output and output.Input:GetConnectedOutput()) then return end
+        for _,input in pairs(text:GetInputList() or {}) do
+            if type(input)=='table' or type(input)=='userdata' then
+                local expression=input:GetExpression()
+                if input:GetConnectedOutput() or (type(expression)=='string' and expression~='') then return end
+            end
+        end
+        local attrs=comp:GetAttrs()
+        local value=text:GetInput('StyledText',attrs.COMPN_GlobalStart or 0)
+        if type(value)=='string' and value:match('%S') then return text,value end
+    end
+    local function fusion_source(p,projectId,timelineId,clipId)
+        local entry=chosen(p,{timelineId})[1]
+        local timeline=entry.timeline
+        return M.read_timeline_context(p,timeline,function()
+            local width,height=resolution(p,timeline)
+            local candidates={}
+            local clip
+            for track=1,timeline:GetTrackCount('video') do
+                for _,item in ipairs(items(timeline,'video',track)) do
+                    if (not clipId or item:GetUniqueId()==clipId) and text_title(item) then
+                        candidates[#candidates+1]={id=item:GetUniqueId(),name=item:GetName(),track=track}
+                        clip=item
+                    end
+                end
+            end
+            if clipId then assert(clip,'模板已变更，或标题包含动画及不支持的节点，请重新选择') end
+            return {entry=entry,clip=clip,candidates=candidates,width=width,height=height}
+        end,function() guard(projectId) end)
+    end
+    function api.fusion_sources(req)
+        local p=guard(req.projectId)
+        assert(not p:IsRenderingInProgress(),'达芬奇正在渲染，请结束后再操作')
+        local source=fusion_source(p,req.projectId,req.args.timelineId)
+        return {items=source.candidates,width=source.width,height=source.height}
+    end
+    function api.fusion_preview(req)
+        local p=guard(req.projectId);local args=req.args
+        fusionPreviews[req.projectId]=nil
+        assert(not p:IsRenderingInProgress(),'达芬奇正在渲染，请结束后再操作')
+        assert(type(args.ids)=='table' and #args.ids>0 and #args.ids<=1000,'请选择 1–1000 条时间线')
+        assert(type(args.clipId)=='string' and args.clipId~='','请选择 Fusion 标题模板')
+        exists(args.carrier,'image')
+        local source=fusion_source(p,req.projectId,args.timelineId,args.clipId)
+        assert(source.width==args.width and source.height==args.height,'模板分辨率已更改，请重新读取')
+        local title=source.clip:GetName()
+        local orientation=title_orientation(title)
+        local rows,targets,ready,covered={}, {},0,0
+        for _,entry in ipairs(chosen(p,args.ids)) do
+            guard(req.projectId)
+            local row={id=entry.timelineId,name=entry.name}
+            local ok,out=pcall(function()
+                local mapping={id=entry.timelineId,path=args.carrier,title=title}
+                local planned=plan(p,mapping,'first',nil,'fusion',entry,{reserved={}})
+                if planned.track then
+                    local width,height=resolution(p,entry.timeline)
+                    local targetOrientation=width>height and '横屏' or width<height and '竖屏' or nil
+                    assert(not orientation or orientation==targetOrientation,'需要补标记，请选择与目标画幅一致的标题')
+                    local compatible=width==source.width and height==source.height
+                        or orientation and width==source.height and height==source.width
+                    assert(compatible,string.format('需要补标记；目标 %d×%d，模板 %d×%d。请选择对应尺寸的标题。',width,height,source.width,source.height))
+                    planned.width=width;planned.height=height
+                    planned.adjustCanvas=width~=source.width or height~=source.height
+                end
+                return planned
+            end)
+            if ok then
+                row=out
+                if row.track then
+                    local missing=0
+                    for _,gap in ipairs(row.gaps) do missing=missing+gap.finish-gap.start end
+                    row.missingFrames=missing
+                    targets[row.id]=entry.timeline;ready=ready+1
+                elseif row.covered then
+                    covered=covered+1
+                end
+            else row.message=clean(out) end
+            rows[#rows+1]=row
+        end
+        if ready>0 then
+            fusionPreviews[req.projectId]={token=req.id,rows=rows,targets=targets,source=args.timelineId,clipId=args.clipId,carrier=args.carrier,width=source.width,height=source.height,title=title}
+        end
+        return {rows=rows,ready=ready,covered=covered,token=ready>0 and req.id or ''}
+    end
+    function api.fusion_apply(req)
+        local p=guard(req.projectId);local args=req.args
+        local saved=fusionPreviews[req.projectId];fusionPreviews[req.projectId]=nil
+        assert(saved and saved.token==args.token,'预览已失效，请重新预览')
+        assert(not p:IsRenderingInProgress(),'达芬奇正在渲染，请结束后再操作')
+        local source=fusion_source(p,req.projectId,saved.source,saved.clipId)
+        assert(source.width==saved.width and source.height==saved.height,'模板分辨率已更改，请重新预览')
+        local template=M.read_timeline_context(p,source.entry.timeline,function()
+            assert(source.clip:GetName()==saved.title,'模板标题已更改，请重新预览')
+            local _,value=text_title(source.clip);assert(value,'模板样式已变更，请重新预览')
+            assert(source.clip:ExportFusionComp(args.compPath,1),'导出 Fusion 标题失败')
+            return {values=source.clip:GetProperty(),text=value}
+        end,function() guard(req.projectId) end)
+        local pool=p:GetMediaPool()
+        local originalFolder=assert(pool:GetCurrentFolder(),'无法读取原素材库目录')
+        local carriers,carrierFolder={},nil
+        local function prepare_carrier(path)
+            if carriers[path] then return carriers[path] end
+            local root=assert(pool:GetRootFolder())
+            if not carrierFolder then
+                for _,folder in ipairs(objects(root:GetSubFolderList())) do
+                    if folder:GetName()=='AI 标记素材' then carrierFolder=folder;break end
+                end
+            end
+            carrierFolder=carrierFolder or assert(pool:AddSubFolder(root,'AI 标记素材'),'无法创建 AI 标记素材目录')
+            for _,clip in ipairs(objects(carrierFolder:GetClipList())) do
+                if M.sync_key(clip:GetClipProperty('File Path') or '')==M.sync_key(path) then carriers[path]=clip;return clip end
+            end
+            assert(pool:SetCurrentFolder(carrierFolder),'无法打开 AI 标记素材目录')
+            carriers[path]=imported(pool,path,{})
+            return carriers[path]
+        end
+        local results,completed,failed={},0,0
+        local function apply_comp(item,duration,row)
+            local comp=assert(item:ImportFusionComp(args.compPath),'无法加载 Fusion 标题')
+            local attrs=comp:GetAttrs()
+            assert(attrs.COMPN_GlobalEnd-attrs.COMPN_GlobalStart+1==duration,'Fusion 标题长度未确认')
+            local textNode
+            for _,node in pairs(comp:GetToolList(false) or {}) do
+                if (type(node)=='table' or type(node)=='userdata') and node:GetAttrs().TOOLS_RegID=='TextPlus' then textNode=node;break end
+            end
+            assert(textNode and textNode:GetInput('StyledText',attrs.COMPN_GlobalStart)==template.text,'Fusion 标题内容未确认')
+            if row.adjustCanvas then
+                textNode:SetInput('Width',row.width)
+                textNode:SetInput('Height',row.height)
+                assert(tonumber(textNode:GetInput('Width'))==row.width and tonumber(textNode:GetInput('Height'))==row.height,'无法确认 Fusion 标题已使用目标画布')
+            end
+            for _,key in ipairs(transformKeys) do
+                local value=template.values[key]
+                -- Resolve reports pixel transforms in the currently active timeline's dimensions.
+                if row.adjustCanvas and type(value)=='number' then
+                    if horizontalPixels[key] then value=value*row.width/saved.width
+                    elseif verticalPixels[key] then value=value*row.height/saved.height end
+                end
+                if value~=nil and item:GetProperty(key)~=value then assert(item:SetProperty(key,value),'无法复制标题的 '..key..' 设置') end
+            end
+        end
+        for index,row in ipairs(saved.rows) do
+            local timeline=saved.targets[row.id]
+            if timeline then
+                local added,initMarks,carrier={},false,nil
+                local ok,err=pcall(function()
+                    guard(req.projectId);assert(not p:IsRenderingInProgress(),'达芬奇正在渲染，已停止')
+                    quick_target(p,timeline,row)
+                    local width,height=resolution(p,timeline)
+                    assert(width==row.width and height==row.height,'目标时间线分辨率已更改')
+                    local coverage=fusion_coverage(timeline,saved.title,M.sync_key(saved.carrier),row.start,row.finish)
+                    assert(#coverage.gaps==#row.gaps,'AI 标记覆盖已更改，请重新预览')
+                    for i,gap in ipairs(coverage.gaps) do
+                        assert(gap.start==row.gaps[i].start and gap.finish==row.gaps[i].finish,'AI 标记覆盖已更改，请重新预览')
+                    end
+                    local carrierPath=row.adjustCanvas and args.carriers and args.carriers[row.width..'x'..row.height] or saved.carrier
+                    assert(not row.adjustCanvas or carrierPath~=saved.carrier,'缺少目标尺寸的标记底图')
+                    exists(carrierPath,'image')
+                    carrier=prepare_carrier(carrierPath)
+                    local original=assert(carrier:GetMarkInOut(),'无法读取标记底图的原始入出点')
+                    local marks=original.video or {}
+                    assert(marks['in']==nil and marks.out==nil,'AI 标记底图已有自定义入出点')
+                    if row.newTrack then assert(timeline:AddTrack('video'),'无法创建目标视频轨') end
+                    M.require_writable_track(timeline,'video',row.track)
+                    assert(next(items(timeline,'video',row.track))==nil,'目标轨道已改变')
+                    local fps=number(carrier:GetClipProperty('FPS'));if not fps or fps<=0 then fps=row.fps end
+                    local before=audio(timeline)
+                    for _,gap in ipairs(row.gaps) do
+                        guard(req.projectId)
+                        assert(p:GetCurrentTimeline():GetUniqueId()==row.timelineUid,'目标时间线已切换')
+                        assert(carrier:SetMarkInOut(0,0,'video'),'无法初始化标记底图时长')
+                        initMarks=true
+                        local duration=gap.finish-gap.start
+                        local list=pool:AppendToTimeline({{mediaPoolItem=carrier,startFrame=0,endFrame=duration*fps/row.fps,mediaType=1,trackIndex=row.track,recordFrame=gap.start}})
+                        assert(type(list)=='table' and #list==1,'放入标记片段后无法确认结果')
+                        local item=list[1]
+                        added[#added+1]=item
+                        assert(carrier:ClearMarkInOut('video'),'无法恢复标记底图的入出点');initMarks=false
+                        apply_comp(item,duration,row)
+                        assert(item:GetStart()==gap.start and item:GetEnd()==gap.finish,'补入标记的起止帧校验失败')
+                    end
+                    local final=fusion_coverage(timeline,saved.title,M.sync_key(carrierPath),row.start,row.finish)
+                    assert(#final.gaps==0 and timeline:GetEndFrame()==row.finish and audio(timeline)==before,'全段标记覆盖、片尾或音轨校验失败')
+                end)
+                if initMarks then pcall(function() guard(req.projectId);carrier:ClearMarkInOut('video') end) end
+                if not ok and #added>0 then
+                    local removed=pcall(function()
+                        guard(req.projectId)
+                        assert(p:GetCurrentTimeline():GetUniqueId()==timeline:GetUniqueId())
+                        assert(timeline:DeleteClips(added,false))
+                    end)
+                    if not removed then err=tostring(err)..'；请检查目标轨上的标记片段' end
+                end
+                if ok then
+                    row.message=row.missingFrames==row.duration and ('已铺满 V'..row.track..'，'..row.duration..' 帧')
+                        or ('已补齐 '..#row.gaps..' 处，共 '..row.missingFrames..' 帧（V'..row.track..'）')
+                else row.message=clean(err) end
+                results[#results+1]=row
+                progress(req,index,#saved.rows,row.message,{timelineId=row.id})
+                if not ok then failed=1;break end
+                completed=completed+1
+            end
+        end
+        guard(req.projectId)
+        local current=pool:GetCurrentFolder()
+        if not current or current:GetUniqueId()~=originalFolder:GetUniqueId() then assert(pool:SetCurrentFolder(originalFolder),'无法恢复原素材库目录') end
+        return {results=results,completed=completed,failed=failed}
+    end
     function api.preview(req)
         local p=guard(req.projectId);assert(not p:IsRenderingInProgress(),'达芬奇正在渲染，请结束后再操作')
         local a=req.args;assert(type(a.mappings)=='table' and #a.mappings>0 and #a.mappings<=1000,'请选择 1–1000 项素材')
@@ -186,6 +473,9 @@ return function(M,guard,chosen,progress)
                         if not saved.rateConfirmed then
                             pending={id=row.id,name=row.name,path=row.path,sourceFps=fps,timelineFps=row.fps};return
                         end
+                        -- Resolve 21 rounds the source boundary before conforming it.
+                        -- For a faster source, the next whole source frame is less than one timeline frame away.
+                        if fps>row.fps then sourceEnd=math.min(frames,math.ceil(sourceEnd-0.0001)) end
                     end
                 end
                 guard(req.projectId);quick_target(p,t,row)
@@ -203,7 +493,10 @@ return function(M,guard,chosen,progress)
                     local source=item:GetMediaPoolItem()
                     if source and M.sync_key(source:GetClipProperty('File Path') or '')==M.sync_key(row.path) and item:GetStart()==row.start and math.abs(item:GetDuration()-row.duration)<0.01 then matched=true end
                 end
-                assert(matched,'位置或时长未确认，请检查时间线，勿直接重试')
+                if not matched then
+                    local actual=added[1]
+                    error('位置或时长未确认（V'..row.track..'，预期起点 '..row.start..' / '..row.duration..' 帧，实际 '..tostring(actual:GetStart())..' / '..tostring(actual:GetDuration())..' 帧），请检查时间线，勿直接重试')
+                end
                 assert(audio(t)==before,'音轨状态发生变化，请检查时间线，操作已停止')
             end)
             if imageClip then
@@ -243,7 +536,7 @@ return function(M,guard,chosen,progress)
         if saved and saved.token==req.args.token then previews[req.projectId]=nil;return {completed=#saved.results,message='已取消剩余上轨，已完成条目保留'} end
         return {completed=0,message='预览已结束或失效'}
     end
-    for _,name in ipairs({'preview','apply'}) do
+    for _,name in ipairs({'preview','apply','fusion_sources','fusion_preview','fusion_apply'}) do
         local operation,operationName=api[name],name
         api[name]=function(req)
             local p=guard(req.projectId)

@@ -185,7 +185,9 @@ namespace Xiaolu.Recording {
             }
         }
         async void Pump(){if(disposed||pumpBusy||State!=CaptureState.Recording&&State!=CaptureState.Paused)return;if(!await gate.WaitAsync(0))return;pumpBusy=true;var connection=client;try{
-            if(activeTarget!=null&&activeTarget.Window!=IntPtr.Zero){var current=CaptureWindowCatalog.Read(activeTarget.Window);if(current==null||(activeTarget.ProcessId!=0&&current.ProcessId!=activeTarget.ProcessId)){Trace("TARGET_LOST stopping and saving original recording");context.Post(_=>{Stop();},null);return;}}
+            if(activeTarget!=null&&activeTarget.Window!=IntPtr.Zero&&!CaptureWindowCatalog.IsAvailableDuringRecording(activeTarget)){
+                Trace("TARGET_LOST stopping and saving original recording");context.Post(_=>{Stop();},null);return;
+            }
             var status=await client.RequestAsync("GetRecordStatus",null);if(!Data.Bool(status,"outputActive"))throw new ObsException("OBS 意外停止录制，未确认保存；可恢复文件目录："+stageFolder);
             double milliseconds;if(State==CaptureState.Recording&&Double.TryParse(Data.Text(status,"outputDuration"),out milliseconds)){elapsedBase=TimeSpan.FromMilliseconds(milliseconds);clock.Restart();}
             if((DateTime.UtcNow-lastStats).TotalSeconds>=5){lastStats=DateTime.UtcNow;try{var stats=await connection.RequestAsync("GetStats",null);ObserveEncodingStats(stats);Trace("HEARTBEAT "+runtime.Resources()+" outputBytes="+Data.Text(status,"outputBytes")+" elapsedMs="+Data.Text(status,"outputDuration")+" stats="+Data.Serialize(stats));}catch(Exception statsError){Trace("STATS_FAILED "+statsError.Message);}}

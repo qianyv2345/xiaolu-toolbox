@@ -111,6 +111,14 @@ namespace Xiaolu.Desktop {
                 capturePreviewToggle.Checked=false;await Task.Delay(350);int offFrames=capturePreviewFrames;double offElapsed=capture.Elapsed.TotalSeconds;await Task.Delay(400);
                 Check(capturePreviewFrames==offFrames&&capturePreview.Image==null,"preview off stops frame delivery and clears image");Check(capture.Elapsed.TotalSeconds>offElapsed&&capture.Active,"recording continues with preview disabled");
                 capturePreviewToggle.Checked=true;await Task.Delay(700);Check(capturePreviewFrames>offFrames,"preview can be enabled during recording");
+                string windowRecording=capture.FilePath;
+                var beforeMinimize=capture.Elapsed;
+                fixture.WindowState=FormWindowState.Minimized;await Task.Delay(1200);
+                Check(capture.State==CaptureState.Recording&&capture.Elapsed>beforeMinimize&&savedPaths.Count==0,"minimizing the target keeps the recording running");
+                fixture.WindowState=FormWindowState.Normal;
+                fixture.Backdrop=Color.FromArgb(40,120,60);
+                await Task.Delay(1400);
+                Check(capture.State==CaptureState.Recording&&capture.FilePath==windowRecording,"restoring the target keeps the same recording");
                 bool duplicate=false;try{capture.Start(new CaptureRequest{Target=window,Folder=captureFolder.Text});}catch(InvalidOperationException){duplicate=true;}Check(duplicate,"double start rejected");
                 captureFloating.Actions.Items[2].PerformClick();await WaitCapture(CaptureState.Paused);Check(captureFloating.PauseButton.Text=="继续","floating pause changes to resume");double elapsed=capture.Elapsed.TotalSeconds;await Task.Delay(1200);Check(Math.Abs(capture.Elapsed.TotalSeconds-elapsed)<0.1,"paused elapsed frozen");
                 captureFloating.PauseButton.PerformClick();await WaitCapture(CaptureState.Recording);await Task.Delay(1700);captureFloating.SetPresentation(true);await Task.Delay(240);Hide();var stopEdge=new Point(captureFloating.CompactActionBounds.Right+6,captureFloating.Height/2);FloatingMouse(captureFloating,true,stopEdge);FloatingMouse(captureFloating,false,stopEdge);await WaitCapture(CaptureState.Idle);await Task.Delay(300);Check(!captureFloating.Capsule&&captureFloating.Width==captureFloating.Height,"capsule inner stop square saves real recording and shrinks back into a ball");Check(await StopCapture(),"floating stop saves window recording");Check(!captureFloating.Visible&&Visible,"auto floating closes after saving and auto-hidden main window returns");log.Add("window="+capture.FilePath);log.Add("active_seconds="+capture.Elapsed.TotalSeconds.ToString(System.Globalization.CultureInfo.InvariantCulture));
@@ -149,8 +157,9 @@ namespace Xiaolu.Desktop {
     }
     internal sealed class RecordingFixture:Form {
         readonly Timer animation=new Timer{Interval=33};int frame;
+        internal Color Backdrop=Color.FromArgb(30,45,65);
         internal RecordingFixture(){Text="小鹿录屏测试画面";ClientSize=new Size(640,360);StartPosition=FormStartPosition.Manual;Location=new Point(Screen.PrimaryScreen.WorkingArea.X+60,Screen.PrimaryScreen.WorkingArea.Y+80);TopMost=true;DoubleBuffered=true;animation.Tick+=(s,e)=>{frame++;Invalidate();};animation.Start();}
-        protected override void OnPaint(PaintEventArgs e){base.OnPaint(e);e.Graphics.Clear(Color.FromArgb(30,45,65));using(var brush=new SolidBrush(Color.FromArgb(252,108,133)))e.Graphics.FillEllipse(brush,30+frame*5%500,130,70,70);using(var font=new Font("Microsoft YaHei UI",24))using(var brush=new SolidBrush(Color.White))e.Graphics.DrawString("小鹿录屏测试\n帧 "+frame,font,brush,25,20);}
+        protected override void OnPaint(PaintEventArgs e){base.OnPaint(e);e.Graphics.Clear(Backdrop);using(var brush=new SolidBrush(Color.FromArgb(252,108,133)))e.Graphics.FillEllipse(brush,30+frame*5%500,130,70,70);using(var font=new Font("Microsoft YaHei UI",24))using(var brush=new SolidBrush(Color.White))e.Graphics.DrawString("小鹿录屏测试\n帧 "+frame,font,brush,25,20);}
         internal void Freeze(){animation.Stop();}
         protected override void Dispose(bool disposing){if(disposing)animation.Dispose();base.Dispose(disposing);}
     }

@@ -1,3 +1,4 @@
+local core=dofile('src/connectors/resolve/core.lua')
 local factory=dofile('src/connectors/resolve/freeze_frame.lua');local checks=0
 local function check(value,message) checks=checks+1;assert(value,message) end
 local function reject(action,message) check(not pcall(action),message) end
@@ -14,14 +15,16 @@ local function fixture(options)
     t.GetItemListInTrack=function(_,kind,index) local list={};for _,c in ipairs(t.clips) do if c.kind==kind and c.track==index then list[#list+1]=c end end;return list end
     t.GetIsTrackEnabled=function() return true end;t.GetIsTrackLocked=function() return false end
     t.GetEndFrame=function() local value=0;for _,c in ipairs(t.clips) do value=math.max(value,c.start+c.duration) end;return value end
-    t.GetCurrentTimecode=function() return string.format('%02d:%02d:%02d:%02d',0,0,math.floor(t.position/24),t.position%24) end
-    t.SetCurrentTimecode=function(_,value) local h,m,s,f=value:match('(%d+):(%d+):(%d+):(%d+)');t.position=((tonumber(h)*60+tonumber(m))*60+tonumber(s))*24+tonumber(f);return true end
+    t.displayOffset=options.displayOffset or 0
+    t.GetStartFrame=function() return 0 end;t.GetStartTimecode=function() return core.frame_timecode(t.displayOffset,24) end
+    t.GetCurrentTimecode=function() return core.frame_timecode(t.position+t.displayOffset,24) end
+    t.SetCurrentTimecode=function(_,value) t.position=core.timecode_frame(value,24)-t.displayOffset;return true end
     t.GetCurrentVideoItem=function() local found;for _,c in ipairs(t.clips) do if c.kind=='video' and t.position>=c.start and t.position<c.start+c.duration and (not found or c.track>=found.track) then found=c end end;return found end
     t.DeleteClips=function(_,list,ripple) assert(p.active and ripple==false);for _,c in ipairs(list) do assert(c~=audio and c.kind=='audio','never delete original or video');for i=#t.clips,1,-1 do if t.clips[i]==c then table.remove(t.clips,i);p.deletes=p.deletes+1 end end end;return true end
     local function rate(value) return {value=value,rate=24} end
     t.Export=function()
         if p.failExport then return false end
-        document={global_start_time=rate(0),tracks={children={}}}
+        document={global_start_time=rate(t.displayOffset),tracks={children={}}}
         for index=1,2 do
             local lane={kind='Video',children={}};document.tracks.children[#document.tracks.children+1]=lane;local cursor=0
             local list=t:GetItemListInTrack('video',index);table.sort(list,function(a,b) return a.start<b.start end)
@@ -34,7 +37,7 @@ local function fixture(options)
         return true
     end
     p.GetCurrentTimeline=function() return t end;p.IsRenderingInProgress=function() return p.rendering end
-    local api=factory({fps=tonumber,read_text=function() return document end},function(v) return v end,function() assert(p.active,'project switched');return p end,function() return {GetCurrentPage=function() return p.page or 'edit' end,EXPORT_OTIO=1} end)
+    local api=factory(setmetatable({fps=tonumber,read_text=function() return document end},{__index=core}),function(v) return v end,function() assert(p.active,'project switched');return p end,function() return {GetCurrentPage=function() return p.page or 'edit' end,EXPORT_OTIO=1} end)
     local token='preview';local function step(name) return api.step{projectId='p',args={token=token,step=name}} end
     local function preview() return api.preview{id=token,projectId='p',args={path='C:/test.otio',seconds=options.seconds}} end
     local function paste(original,withAudio)
@@ -86,4 +89,9 @@ for _,seconds in ipairs({0,-1,3601,'invalid'}) do f=fixture({seconds=seconds});r
 f=fixture();f.create('video',2,10,100,'source-video',50,'所选下层视频');f.preview();f.step('before_copy');f.step('before_paste');f.paste(f.source);reject(function() f.step('after_paste') end,'overlapping identical candidates remain ambiguous')
 local document={global_start_time={value=0,rate=24},tracks={children={{kind='Video',children={{OTIO_SCHEMA='Clip.2',source_range={duration={value=10,rate=24}}},{OTIO_SCHEMA='Transition.1',in_offset={value=2,rate=24},out_offset={value=2,rate=24}},{OTIO_SCHEMA='Clip.2',name='target',source_range={duration={value=20,rate=24}}}}}}}}
 check(f.api.test.otioClip(document,1,10,20,24).name=='target','transition has no sequential duration and does not offset following clips')
+f=fixture({displayOffset=86400});preview=f.preview()
+check(preview.timecode=='01:00:01:11' and preview.endTimecode=='01:00:04:14' and preview.durationTimecode=='00:00:02:00','display timecode and duration use separate origins')
+copy=copied(f);f.step('before_freeze');copy.frozen=true;copy.source=75;f.step('after_freeze');copy.duration=48
+check(f.step('finish').verified and f.t.position==110,'nonzero display offset preserves copy, source selection and final seek')
+f=fixture();f.preview();f.t.displayOffset=86400;reject(function() f.step('before_copy') end,'changed timeline start timecode expires preview')
 print('PASS '..checks..' freeze frame checks including selected lower layer, ambiguity, clipboard outcomes, frame and duration verification')

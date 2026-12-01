@@ -30,7 +30,8 @@ namespace Xiaolu.Desktop {
             var folders=UI.Combo(320);folders.Items.Add(new MediaFolder{Id="",Path="达芬奇当前素材箱"});
             folders.Items.AddRange(Folders.Cast<object>().ToArray());folders.SelectedIndex=0;
             var read=UI.Button("读取素材",null,112,true);
-            layout.Controls.Add(UI.FlexRow(new Control[]{UI.Label("素材箱",65),folders,read},0,100,0),0,0);
+            var smart=UI.Button("智能排序",(s,e)=>{using(var child=CreateMediaSortDialog())child.ShowDialog(form);},116);
+            layout.Controls.Add(UI.FlexRow(new Control[]{UI.Label("素材箱",65),folders,read,smart},0,100,0,0),0,0);
             var filter=UI.Text(220);var sort=UI.Combo(160,"最新加入优先","按素材名称");var locate=UI.Button("在媒体池定位",null,140);
             layout.Controls.Add(UI.FlexRow(new Control[]{UI.Label("查找",50),filter,sort,locate},0,100,0,0),0,1);
             var grid=UI.Grid();grid.MultiSelect=false;grid.Name="MediaBinClips";UI.Column(grid,"name","素材名称",240);UI.Column(grid,"added","加入媒体池时间",150);layout.Controls.Add(grid,0,2);

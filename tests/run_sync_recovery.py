@@ -8,7 +8,7 @@ compiler = r'C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe'
 subprocess.run([
     compiler, '/nologo', '/target:exe', '/platform:x64', '/main:SyncRecoverySpec',
     '/reference:System.Windows.Forms.dll', '/reference:System.Drawing.dll',
-    '/reference:System.Web.Extensions.dll', f'/out:{output}',
+    '/reference:System.Web.Extensions.dll','/reference:System.IO.Compression.dll','/reference:System.IO.Compression.FileSystem.dll', f'/out:{output}',
     *map(str, sorted((root / 'src/desktop').glob('*.cs'))),
     *map(str, sorted((root / 'src/connectors/recording').glob('*.cs'))),
     *map(str, sorted((root / 'src/connectors/jianying').glob('*.cs'))),

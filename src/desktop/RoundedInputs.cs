@@ -234,7 +234,20 @@ namespace Xiaolu.Desktop {
                     var row=Rows[rowIndex];var cell=row.Cells[column.Index];
                     Color baseFill=rowIndex%2==1?p.SubtleRow:p.Surface;
                     Color fill=row.Selected?p.Selection:rowIndex==hoveredRow?ModernUI.ColorLerp(baseFill,p.Selection,0.52f):baseFill;
-                    DrawFlatCell(g,rect,fill,p.Text,Convert.ToString(cell.FormattedValue),column is DataGridViewCheckBoxColumn,Convert.ToString(cell.Value)=="True",p,rowIndex==hoveredRow);g.Restore(state);
+                    bool imageColumn=column is DataGridViewImageColumn,actionColumn=column is DataGridViewButtonColumn;
+                    DrawFlatCell(g,rect,fill,p.Text,imageColumn||actionColumn?"":Convert.ToString(cell.FormattedValue),column is DataGridViewCheckBoxColumn,Convert.ToString(cell.Value)=="True",p,rowIndex==hoveredRow);
+                    if(imageColumn&&cell.Value is Image){
+                        int size=Math.Max(1,Math.Min(Math.Min(rect.Width,rect.Height)-4,(int)Math.Round(20*DeviceDpi/96.0)));
+                        g.DrawImage((Image)cell.Value,new Rectangle(rect.X+(rect.Width-size)/2,rect.Y+(rect.Height-size)/2,size,size));
+                    }else if(actionColumn&&!String.IsNullOrEmpty(Convert.ToString(cell.Value))){
+                        Rectangle action=Rectangle.Inflate(rect,-4,-4);
+                        if(action.Width>4&&action.Height>4)using(var path=RoundedTrayMenu.Shape(action,Math.Max(3,action.Height/4)))
+                        using(var brush=new SolidBrush(p.Surface))using(var pen=new Pen(Focused&&CurrentCell==cell?p.Accent:p.Line)){
+                            g.FillPath(brush,path);g.DrawPath(pen,path);
+                            TextRenderer.DrawText(g,Convert.ToString(cell.Value),Font,action,p.Text,TextFormatFlags.HorizontalCenter|TextFormatFlags.VerticalCenter|TextFormatFlags.NoPrefix|TextFormatFlags.EndEllipsis);
+                        }
+                    }
+                    g.Restore(state);
                 }
             }
             if(ColumnHeadersVisible&&ColumnHeadersHeight>1&&right>2)using(var pen=new Pen(Color.FromArgb(140,p.Line),1f))g.DrawLine(pen,0,ColumnHeadersHeight-1,right,ColumnHeadersHeight-1);

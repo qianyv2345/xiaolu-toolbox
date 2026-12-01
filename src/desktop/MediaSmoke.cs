@@ -12,6 +12,7 @@ namespace Xiaolu.Desktop {
         }
         internal void RunMediaSmoke(string folder){
             PrepareMediaFixture();
+            Check(Descendants(resolvePages["时间线"]).OfType<SoftButton>().Any(b=>b.Text=="AI 标记"),"AI marker is directly accessible from the timeline toolbar");
             var rateFixture=Data.Map("rateMismatch",Data.Map("name","53","path",@"D:\测试\cq-1.mov","sourceFps",30,"timelineFps",24),"completed",2);
             string rateText=OverlayRateMessage(rateFixture);Check(rateText.Contains("30 fps")&&rateText.Contains("24 fps")&&rateText.Contains("本批次剩余")&&rateText.Contains("已完成 2 条"),"rate confirmation names source, target and batch scope");
             Check(OverlayMatching.Candidates("61",new[]{@"D:\超清\061.mp4",@"D:\超清\61.png"}).Length==1,"episode matching and video-only filter");
@@ -24,15 +25,23 @@ namespace Xiaolu.Desktop {
             string inputs=Path.Combine(folder,"sequence-inputs-"+Guid.NewGuid().ToString("N"));Directory.CreateDirectory(inputs);File.WriteAllText(Path.Combine(inputs,"文字10.mov"),"fixture only");File.WriteAllText(Path.Combine(inputs,"文字2.mov"),"fixture only");
             using(var dialog=CreateVideoOverlayDialog()){
                 var videoMode=(ComboBox)dialog.Controls.Find("OverlayVideoMode",true)[0];var imageMode=(ComboBox)dialog.Controls.Find("OverlayImageMode",true)[0];var target=(NumericUpDown)dialog.Controls.Find("OverlayVideoTrack",true)[0];
+                var options=(SoftButton)dialog.Controls.Find("OverlayTrackSettings",true)[0];
+                var preview=Descendants(dialog).OfType<SoftButton>().Single(b=>b.Text=="检查并预览");
+                dialog.Size=dialog.MinimumSize;dialog.Show(this);Application.DoEvents();
+                Check(!videoMode.Visible&&!imageMode.Visible&&!preview.Enabled,"track controls start collapsed and preview waits for matches");
+                options.PerformClick();Check(videoMode.Visible&&!imageMode.Visible&&!target.Visible,"expanded track controls show only enabled media and relevant fields");
                 Check(videoMode.SelectedIndex==0&&imageMode.SelectedIndex==0&&OverlayMatching.TrackMode(0,false,true)=="first"&&OverlayMatching.TrackMode(0,true,false)=="first","video and image default to first empty above content");
                 Check(!target.Enabled,"automatic placement disables explicit track input");videoMode.SelectedIndex=3;Check(target.Enabled&&OverlayMatching.TrackMode(3,false,true)=="track","explicit track remains selectable after adding new option");videoMode.SelectedIndex=2;Check(!target.Enabled&&OverlayMatching.TrackMode(2,false,true)=="new","always new track keeps original behavior");
                 Check(OverlayMatching.TrackMode(1,false,true)=="top"&&OverlayMatching.TrackMode(1,true,true)=="above"&&OverlayMatching.TrackMode(1,true,false)=="top","previous automatic modes keep their mappings");
                 var directory=(TextBox)dialog.Controls.Find("OverlayDirectory",true)[0];var matching=(ComboBox)dialog.Controls.Find("OverlayMatching",true)[0];var grid=(DataGridView)dialog.Controls.Find("OverlayGrid",true)[0];
                 directory.Text=inputs;matching.SelectedIndex=1;WaitForPickerSmoke(()=>matching.Enabled);
                 Check(Convert.ToString(grid.Rows[0].Cells[1].Value).EndsWith("文字2.mov")&&Convert.ToString(grid.Rows[1].Cells[1].Value).EndsWith("文字10.mov"),"sequence matching uses numeric filename order");
+                Check(preview.Enabled&&!grid.Columns[2].Visible,"complete matches enable preview and unused media column stays hidden");
                 directory.Text=Path.Combine(folder,"another-directory");Check(grid.Rows.Cast<DataGridViewRow>().All(r=>Convert.ToString(r.Cells[1].Value)=="未选择"),"directory edits clear stale mappings");
+                Check(!preview.Enabled,"invalidated mapping disables preview");
                 File.WriteAllText(Path.Combine(inputs,"文字3.mov"),"fixture only");directory.Text=inputs;matching.SelectedIndex=0;WaitForPickerSmoke(()=>matching.Enabled);matching.SelectedIndex=1;WaitForPickerSmoke(()=>matching.Enabled);
                 Check(grid.Rows.Cast<DataGridViewRow>().All(r=>Convert.ToString(r.Cells[1].Value)=="未选择"),"sequence count mismatch refuses assignment");
+                dialog.Close();
             }
             string pictures=Path.Combine(folder,"image-inputs-"+Guid.NewGuid().ToString("N"));Directory.CreateDirectory(pictures);File.WriteAllText(Path.Combine(pictures,"61.png"),"matching fixture only");File.WriteAllText(Path.Combine(pictures,"62.jpg"),"matching fixture only");File.WriteAllText(Path.Combine(pictures,"61.mp4"),"matching fixture only");
             using(var dialog=CreateVideoOverlayDialog()){
@@ -57,6 +66,16 @@ namespace Xiaolu.Desktop {
                     notification.Show();Application.DoEvents();Check(notification.Controls.OfType<RoundedTextArea>().Any(area=>area.Editor.ReadOnly),"very long notification has scrollable read-only details");Check(Screen.FromControl(notification).WorkingArea.Contains(notification.Bounds),"notification remains inside working area");notification.Close();}
                 using(var dialog=CreateImportTargetsDialog()){dialog.Show(this);CaptureWindow(dialog,Path.Combine(folder,"targets-"+palette.Name+".png"));dialog.Close();}
                 using(var dialog=CreateVideoOverlayDialog()){dialog.Show(this);CaptureWindow(dialog,Path.Combine(folder,"overlay-"+palette.Name+".png"));((SoftCheckBox)dialog.Controls.Find("OverlayImage",true)[0]).Checked=true;CaptureWindow(dialog,Path.Combine(folder,"mixed-overlay-"+palette.Name+".png"));dialog.Close();}
+                using(var dialog=CreateFusionOverlayDialog(Chosen(),CurrentId)){
+                    dialog.Size=dialog.MinimumSize;dialog.Show(this);dialog.Activate();Application.DoEvents();
+                    var grid=Descendants(dialog).OfType<DataGridView>().Single();
+                    var preview=Descendants(dialog).OfType<SoftButton>().Single(b=>b.Text=="检查并预览");
+                    var apply=Descendants(dialog).OfType<SoftButton>().Single(b=>b.Text=="铺满 AI 标记");
+                    Check(grid.Rows.Count==2&&grid.Height>100&&!preview.Enabled&&!apply.Enabled,"Fusion overlay fits minimum size and waits for template selection");
+                    CheckDialogCorners(dialog);
+                    CaptureWindow(dialog,Path.Combine(folder,"fusion-overlay-"+palette.Name+".png"));
+                    dialog.Close();
+                }
                 using(var dialog=CreateOverlayRateConfirmation(rateFixture)){dialog.Show(this);CaptureWindow(dialog,Path.Combine(folder,"rate-confirmation-"+palette.Name+".png"));Check(dialog.CancelButton!=null,"rate dialog has explicit cancellation");dialog.Close();}
                 using(var dialog=ExportResultForm.Create(Data.Map("total",9,"complete",0,"incomplete",9,"reportPath",@"D:\导出结果\导出报告_长路径测试.txt"),palette)){dialog.Show(this);CaptureWindow(dialog,Path.Combine(folder,"export-result-"+palette.Name+".png"));dialog.Close();}
                 using(var dialog=ExportResultForm.Create(Data.Map("schema",2,"total",10,"complete",0,"review",10,"failed",0,"summary","文件处理无失败；10 条时间线有无独立源文件或未展开内容，依赖待核对","reportPath",@"D:\导出结果\导出报告_依赖核对.txt"),palette)){dialog.Size=dialog.MinimumSize;dialog.Show(this);Check(dialog.Controls[0].Controls.OfType<System.Windows.Forms.Label>().Any(label=>label.Text=="文件处理无失败，部分依赖待核对"),"review-only export is not reported as failure");CaptureWindow(dialog,Path.Combine(folder,"export-review-"+palette.Name+".png"));dialog.Close();}

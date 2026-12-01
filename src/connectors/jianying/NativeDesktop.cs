@@ -75,7 +75,7 @@ namespace Xiaolu.Jianying {
             IntPtr foreground=GetForegroundWindow();
             if(foreground!=window&&GetAncestor(foreground,2)!=window){
                 string app="其他窗口";try{using(var proc=Process.GetProcessById(ProcessId(foreground)))app=proc.ProcessName;}catch{}
-                throw new ForegroundChangedException("前台已切换到“"+app+"”，自动化已暂停；请回到剪映后重新扫描重试。",ProcessId(foreground));
+                throw new ForegroundChangedException("前台已切换到“"+app+"”，自动化已暂停。",ProcessId(foreground));
             }
         }
         static void Send(params Input[] inputs){if(SendInput((uint)inputs.Length,inputs,Marshal.SizeOf(typeof(Input)))!=inputs.Length)throw new InvalidOperationException("Windows 未接受输入，请确认剪映与工具箱使用相同权限运行。");}

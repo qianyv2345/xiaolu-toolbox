@@ -57,7 +57,11 @@ internal static class JianyingSubtitleSpec {
         jobs=SubtitlePlan.Scan(single,"",Folder("中止"),SubtitleMode.Speech);var source=new CancellationTokenSource();fake=new FakeWorkspace{Source=source,CancelAfterExport=true};var cancelled=fake;
         Throws(()=>new SubtitleBatch(cancelled).Run(jobs,SubtitleMode.Speech,j=>{},source.Token).GetAwaiter().GetResult(),"cancel export wait");Check(fake.Clear==0&&!File.Exists(jobs[0].OutputPath),"cancel never publishes or clears");
         jobs=SubtitlePlan.Scan(single,"",Folder("清理失败"),SubtitleMode.Speech);fake=new FakeWorkspace{FailCleanup=true};var cleanup=fake;
-        Throws(()=>new SubtitleBatch(cleanup).Run(jobs,SubtitleMode.Speech,j=>{},CancellationToken.None).GetAwaiter().GetResult(),"cleanup fails");Check(File.Exists(jobs[0].OutputPath)&&jobs[0].State.StartsWith("已保存，清理未完成"),"published file retained on cleanup failure");
+        Throws(()=>new SubtitleBatch(cleanup).Run(jobs,SubtitleMode.Speech,j=>{},CancellationToken.None).GetAwaiter().GetResult(),"cleanup fails");Check(jobs[0].Published&&File.Exists(jobs[0].OutputPath)&&jobs[0].State.StartsWith("已保存，清理未完成"),"published file retained on cleanup failure");
+        Put(Path.Combine(single,"168.mp4"),"sample");jobs=SubtitlePlan.Scan(single,"",Folder("重试未保存项"),SubtitleMode.Speech);
+        Throws(()=>new SubtitleBatch(cleanup).Run(jobs,SubtitleMode.Speech,jobsChanged=>{},CancellationToken.None).GetAwaiter().GetResult(),"batch pauses after first output");
+        fake=new FakeWorkspace();new SubtitleBatch(fake).Run(jobs.Where(job=>!job.Published).ToList(),SubtitleMode.Speech,jobsChanged=>{},CancellationToken.None).GetAwaiter().GetResult();
+        Check(fake.Imports==1&&fake.Exports==1&&jobs.All(job=>job.Published&&File.Exists(job.OutputPath)),"manual batch retry leaves published output untouched and processes the remainder");
         jobs=SubtitlePlan.Scan(single,"",Folder("素材变更"),SubtitleMode.Speech);Put(Path.Combine(single,"167.mp4"),"changed media");Throws(()=>SubtitlePlan.CheckSource(jobs[0]),"source changes rejected");
     }
     static int Main(string[] args){

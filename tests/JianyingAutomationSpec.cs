@@ -2,6 +2,8 @@ using System;
 using System.Drawing;
 using System.IO;
 using System.Linq;
+using System.Threading;
+using System.Threading.Tasks;
 using Xiaolu.Jianying;
 
 internal static class JianyingAutomationSpec {
@@ -9,6 +11,29 @@ internal static class JianyingAutomationSpec {
     static void Check(bool condition,string name){if(!condition)throw new Exception(name);checks++;}
     static void Throws(Action action,string name){bool caught=false;try{action();}catch{caught=true;}Check(caught,name);}
     static OcrWord Word(string text,int x,int y,double score=0.99){return new OcrWord{text=text,x=x,y=y,width=60,height=12,score=score};}
+    static void CheckObservationRetry(){
+        int reads=0,manual=0;
+        var result=JianyingWorkspace.RetryObservation(fresh=>{
+            Check(fresh==(reads>0),"retries bypass cached OCR");
+            if(++reads<3)throw new OcrSampleException("filename not read");
+            return Task.FromResult("49");
+        },message=>{},token=>{manual++;return Task.FromResult(0);},CancellationToken.None,0).GetAwaiter().GetResult();
+        Check(result=="49"&&reads==3&&manual==0,"transient OCR miss recovers without intervention");
+        reads=0;
+        result=JianyingWorkspace.RetryObservation(fresh=>{
+            if(++reads<=4)throw new OcrSampleException("filename not read");
+            return Task.FromResult("49");
+        },message=>{},token=>{Check(reads==4,"manual gate follows three automated retries");manual++;return Task.FromResult(0);},CancellationToken.None,0).GetAwaiter().GetResult();
+        Check(result=="49"&&reads==5&&manual==1,"manual retry resumes the same observation");
+        reads=0;
+        Throws(()=>JianyingWorkspace.RetryObservation<string>(fresh=>{reads++;throw new InvalidOperationException("wrong draft");},message=>{},null,CancellationToken.None,0).GetAwaiter().GetResult(),"unsafe state propagates immediately");
+        Check(reads==1,"unsafe state never retries");
+        using(var cancel=new CancellationTokenSource()){
+            reads=0;
+            Throws(()=>JianyingWorkspace.RetryObservation<string>(fresh=>{reads++;throw new OcrSampleException("no reading");},message=>{},token=>{cancel.Cancel();return Task.FromResult(0);},cancel.Token,0).GetAwaiter().GetResult(),"stopping while paused cancels retry");
+            Check(reads==4,"cancelled pause never resamples");
+        }
+    }
     static int Main(string[] args){
         if(args.Length>=3&&args[0].StartsWith("--library-")){
             using(var source=new Bitmap(args[1])){
@@ -20,6 +45,7 @@ internal static class JianyingAutomationSpec {
                 Console.WriteLine("PASS saved third-card screenshot: "+matches[0].text+" at "+matches[0].Center);return 0;
             }
         }
+        CheckObservationRetry();
         Check(JianyingWorkspace.SameDirectory(@"D:\字幕\xiaolu-export-abbf0f96b7",@"d:\字幕\xiaolu-export-abbf0f96b7\"),"full address accepts case and trailing slash");
         Check(!JianyingWorkspace.SameDirectory(@"D:\字幕\xiaolu-export-abbfof96b7",@"D:\字幕\xiaolu-export-abbf0f96b7"),"0 and o must remain distinct");
         Check(!JianyingWorkspace.SameDirectory(@"E:\字幕\same",@"D:\字幕\same"),"same folder name on wrong drive rejected");
@@ -69,6 +95,13 @@ internal static class JianyingAutomationSpec {
         Throws(()=>ManuscriptInput.Verify(" 甲 ","甲"),"whitespace preserved");
         var timeline=new OcrFrame{Bounds=new Rectangle(0,0,1936,1040),Words=new[]{Word("53.mp400:01:13:03",98,797)}};
         Check(JianyingWorkspace.HasMediaOnTimeline(timeline,"53.mp4"),"timeline filename joined to duration accepted");
+        timeline.Words=new[]{Word("50.m\u03c14 00:00:56:19",90,786,0.96)};
+        Check(JianyingWorkspace.HasMediaOnTimeline(timeline,"50.mp4"),"recorded 50.mp4 OCR reads lowercase rho in extension");
+        Check(!JianyingWorkspace.HasMediaOnTimeline(timeline,"5.mp4")&&!JianyingWorkspace.HasMediaOnTimeline(timeline,"150.mp4"),"extension correction preserves exact episode number");
+        timeline.Words=new[]{Word("150.m\u03c14",90,786),Word("50.m\u03c140",90,825),Word("50.m\u03c14extra",90,860)};
+        Check(!JianyingWorkspace.HasMediaOnTimeline(timeline,"50.mp4"),"extension correction rejects wrong prefixes and suffixes");
+        timeline.Words=new[]{Word("sho\u03c1.mp4",90,786)};
+        Check(!JianyingWorkspace.HasMediaOnTimeline(timeline,"shop.mp4"),"never normalizes filename stem");
         timeline.Words=new[]{Word("153.mp4",98,797)};Check(!JianyingWorkspace.HasMediaOnTimeline(timeline,"53.mp4"),"different episode suffix rejected");
         timeline.Words=new[]{Word("53.mp4",98,120)};Check(!JianyingWorkspace.HasMediaOnTimeline(timeline,"53.mp4"),"media library label is not timeline proof");
         timeline.Words=new[]{Word("53.mp4",98,797,0.2)};Check(!JianyingWorkspace.HasMediaOnTimeline(timeline,"53.mp4"),"low confidence filename rejected");

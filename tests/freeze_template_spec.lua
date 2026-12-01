@@ -15,6 +15,8 @@ local M = {
         return res
     end
 }
+local core=dofile('src/connectors/resolve/core.lua')
+setmetatable(M,{__index=core})
 local tpl_factory = dofile('src/connectors/resolve/freeze_template.lua')
 local freeze_factory = dofile('src/connectors/resolve/freeze_frame.lua')
 
@@ -54,6 +56,7 @@ local function make_env(opts)
         function tl:GetName() return self.name end
         function tl:GetSetting(k) if k == 'timelineFrameRate' then return tostring(self.fps) end end
         function tl:GetStartFrame() return self.origin end
+        function tl:GetStartTimecode() return core.frame_timecode(self.origin+(opts.displayOffset or 0),self.fps) end
         function tl:GetEndFrame()
             local m = self.origin
             for _, c in ipairs(self.clips) do if c.finish > m then m = c.finish end end
@@ -117,11 +120,11 @@ local function make_env(opts)
         end
         function tl:SetCurrentTimecode(tc)
             local h, m, s, f = tc:match('(%d+):(%d+):(%d+):(%d+)')
-            self.position = ((tonumber(h) * 60 + tonumber(m)) * 60 + tonumber(s)) * self.fps + tonumber(f)
+            self.position = ((tonumber(h) * 60 + tonumber(m)) * 60 + tonumber(s)) * self.fps + tonumber(f) - (opts.displayOffset or 0)
             return true
         end
         function tl:GetCurrentTimecode()
-            local v = self.position
+            local v = self.position+(opts.displayOffset or 0)
             return string.format('%02d:%02d:%02d:%02d', math.floor(v / self.fps / 3600), math.floor(v / self.fps / 60) % 60, math.floor(v / self.fps) % 60, v % self.fps)
         end
         function tl:GetCurrentVideoItem()
@@ -292,6 +295,7 @@ local function make_env(opts)
         exists = M.exists,
         read_timeline_context = M.read_timeline_context
     }
+    setmetatable(M_local,{__index=core})
     local tplHelper = tpl_factory(M_local)
     local resolveObj = { GetCurrentPage = function() return p.page end, EXPORT_OTIO = 1 }
     if opts.nativeAaf then resolveObj.EXPORT_AAF = 2; resolveObj.EXPORT_AAF_NEW = 3 end
@@ -682,7 +686,7 @@ end
 
 -- 8. Sequential first_free audio mode: scans from A1 down, picks first usable track (tail free or blank), falls back cleanly when all occupied
 do
-    local e = make_env({ fps = 24, nativeAaf = true })
+    local e = make_env({ fps = 24, nativeAaf = true, displayOffset = 86400 })
     local src = e.ep:add_clip('video', 1, 0, 100, 'm-ep', 0, 'ep36.mp4')
     -- A1 has early dialogue [0..50] (free at tail 92..176); A2 has overlap [80..100]
     e.ep:add_clip('audio', 1, 0, 50, 'm-dlg1', 0, 'a1_early.mp4')
@@ -695,7 +699,7 @@ do
     e.ep:add_clip('audio', 1, 90, 10, 'm-dlg1b', 0, 'a1_tail.mp4')
     e.ep:SetTrackLock('audio', 2, true)
     e.ep:SetTrackEnable('audio', 3, false)
-    local pA4 = e.api.preview({ id = 'ff-a4', projectId = 'proj-1', args = { path = 'C:/tmp/t.otio', template = { enabled = true, timelineId = 'tpl-id', audioMode = 'first_free', audioTrackName = 'END_SFX', audioAllowCreate = true } } })
+    local pA4 = e.api.preview({ id = 'ff-a4', projectId = 'proj-1', args = { path = 'C:/tmp/t.otio', template = { enabled = true, timelineId = 'tpl-id', audioMode = 'first_free', audioTrackName = 'END_SFX', audioAllowCreate = true, audioShiftFrames=2 } } })
     check(pA4.targetAudioTrack == 4 and not pA4.willCreateAudioTrack, 'first_free skips A1(occupied), A2(locked), A3(disabled) and picks blank A4')
 
     -- Execute full flow onto A4 via native_aaf (verifies A1..A3 preserved untouched, A4 filled without creating A5)
@@ -711,6 +715,7 @@ do
     step('template_after_paste_audio')
     local fin = step('finish')
     check(fin.verified and #e.ep:GetItemListInTrack('audio', 1) == 2 and #e.ep:GetItemListInTrack('audio', 4) == 1, 'first_free preserves A1..A3 and places audio on A4')
+    check(e.ep:GetItemListInTrack('audio',4)[1]:GetStart()==94 and pA4.insertStartTimecode=='01:00:04:04','AAF uses relative offset, positive trim adjustment and distinct nonzero display origin')
 
     -- Next trigger with A1..A4 all occupied: disallow create rejects; allow create appends A5
     local eAll = make_env({ fps = 24, nativeAaf = true })
@@ -724,4 +729,20 @@ do
     check(pFallback.targetAudioTrack == 5 and pFallback.willCreateAudioTrack, 'first_free only creates A5 at bottom when A1..A4 all occupied')
 end
 
+do
+    local e=make_env({fps=24,nativeAaf=true})
+    e.ep:add_clip('video',1,0,100,'m-ep',0,'story.mp4');e.ep.position=40
+    local cfg={enabled=true,timelineId='tpl-id',audioMode='first_free',audioShiftFrames=-3,audioRoles={['1']='对白',['2']='对白'}}
+    local function preview()
+        return e.api.preview({id='shift',projectId='proj-1',args={path='C:/tmp/t.otio',template=cfg}})
+    end
+    local plan=preview()
+    check(plan.targetAudioTrack==3 and plan.audioOffsetFrames==-11,'skip multiple dialogue overrides and apply signed shift')
+    cfg.audioMode='index';cfg.audioTrackIndex=2
+    reject(preview,'对白','explicit index cannot replace dialogue')
+    cfg.audioRoles=nil;e.ep:SetTrackName('audio',2,'对白 A')
+    reject(preview,'对白','auto-recognized dialogue protected on explicit index')
+    cfg.audioMode='first_free';e.ep.GetIsTrackLocked=function() return nil end
+    reject(preview,'锁定状态','unknown lock cannot authorize template write')
+end
 print('PASS ' .. checks .. ' freeze template and audio track checks')

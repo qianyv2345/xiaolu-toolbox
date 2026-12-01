@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.IO;
 using System.Text;
 using System.Linq;
@@ -26,6 +26,7 @@ namespace Xiaolu.Desktop {
     }
     internal sealed partial class Settings {
         internal bool AlwaysOnTop;
+        internal Dictionary<string,object> WindowManagement = new Dictionary<string,object>();
         internal int ImportShortcut=(int)(Keys.Control|Keys.Alt|Keys.D);
         internal int FreezeShortcut;
         internal string FreezeConfigDirectory="";
@@ -42,6 +43,7 @@ namespace Xiaolu.Desktop {
             var settings=new Settings();try{
                 if(File.Exists(FilePath)){
                     var data=ParseSettings(File.ReadAllText(FilePath,Encoding.UTF8));settings.AlwaysOnTop=Data.Bool(data,"alwaysOnTop");if(Data.Get(data,"importShortcut")!=null)settings.ImportShortcut=Data.Number(data,"importShortcut");settings.FreezeShortcut=Data.Number(data,"freezeShortcut");settings.FreezeConfigDirectory=Data.Text(data,"freezeConfigDirectory");settings.Theme=Palette.Find(Data.Text(data,"theme")).Name;settings.LastDirectory=Data.Text(data,"lastDirectory");settings.RuntimePath=Data.Text(data,"runtime");settings.Projects=Data.Obj(Data.Get(data,"projects"));
+                    settings.WindowManagement=Data.Obj(Data.Get(data,"windowManagement"));
                     if(Data.Get(data,"xingJiangProjectsRoot")!=null)settings.XingJiangProjectsRoot=Data.Text(data,"xingJiangProjectsRoot");
                     if(Data.Get(data,"xingJiangTemplateDir")!=null)settings.XingJiangTemplateDir=Data.Text(data,"xingJiangTemplateDir");
                     if(Data.Get(data,"xingJiangExePath")!=null)settings.XingJiangExePath=Data.Text(data,"xingJiangExePath");
@@ -66,14 +68,14 @@ namespace Xiaolu.Desktop {
             settings.baseline=Data.Obj(Data.Parse(Data.Serialize(settings.Values())));
             return settings;
         }
-        Dictionary<string,object> Values(){return Data.Obj(Data.Map("theme",Theme,"alwaysOnTop",AlwaysOnTop,"importShortcut",ImportShortcut,"freezeShortcut",FreezeShortcut,"freezeConfigDirectory",FreezeConfigDirectory,"lastDirectory",LastDirectory,"runtime",RuntimePath,"projects",Projects,"xingJiangProjectsRoot",XingJiangProjectsRoot,"xingJiangTemplateDir",XingJiangTemplateDir,"xingJiangExePath",XingJiangExePath,"xingJiangTargetBin",XingJiangTargetBin,"xingJiangAutoPushRender",XingJiangAutoPushRender,"xingJiangAutoImportOutputs",XingJiangAutoImportOutputs,"xingJiangAutoStartBatch",XingJiangAutoStartBatch,"freezeTemplateEnabledDefault",FreezeTemplateEnabledDefault,"freezeVideoTrackDefault",FreezeVideoTrackDefault,"freezeAudioTrackModeDefault",FreezeAudioTrackModeDefault,"freezeAudioTrackIndexDefault",FreezeAudioTrackIndexDefault,"freezeAudioTrackNameDefault",FreezeAudioTrackNameDefault,"freezeAudioAllowCreateDefault",FreezeAudioAllowCreateDefault,"freezeDurationModeDefault",FreezeDurationModeDefault));}
+        Dictionary<string,object> Values(){return Data.Obj(Data.Map("windowManagement",WindowManagement,"theme",Theme,"alwaysOnTop",AlwaysOnTop,"importShortcut",ImportShortcut,"freezeShortcut",FreezeShortcut,"freezeConfigDirectory",FreezeConfigDirectory,"lastDirectory",LastDirectory,"runtime",RuntimePath,"projects",Projects,"xingJiangProjectsRoot",XingJiangProjectsRoot,"xingJiangTemplateDir",XingJiangTemplateDir,"xingJiangExePath",XingJiangExePath,"xingJiangTargetBin",XingJiangTargetBin,"xingJiangAutoPushRender",XingJiangAutoPushRender,"xingJiangAutoImportOutputs",XingJiangAutoImportOutputs,"xingJiangAutoStartBatch",XingJiangAutoStartBatch,"freezeTemplateEnabledDefault",FreezeTemplateEnabledDefault,"freezeVideoTrackDefault",FreezeVideoTrackDefault,"freezeAudioTrackModeDefault",FreezeAudioTrackModeDefault,"freezeAudioTrackIndexDefault",FreezeAudioTrackIndexDefault,"freezeAudioTrackNameDefault",FreezeAudioTrackNameDefault,"freezeAudioAllowCreateDefault",FreezeAudioAllowCreateDefault,"freezeDurationModeDefault",FreezeDurationModeDefault));}
         internal object Project(string id){object value;return Projects.TryGetValue(id,out value)?value:Data.Map();}
     }
     internal sealed class BackendCommandException:InvalidOperationException {
         internal BackendCommandException(string message):base(message){}
     }
     internal sealed class ResolveBackend:IDisposable {
-        internal static readonly string Root=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"XiaoluToolbox","6.0");
+        internal static readonly string Root=EditingQa.Requested?EditingQa.Storage:Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"XiaoluToolbox","6.0");
         internal static readonly string Payload=Path.Combine(Root,"payload",typeof(ResolveBackend).Assembly.ManifestModule.ModuleVersionId.ToString("N")),Logs=Path.Combine(Root,"logs");
         internal string LogFile;string logStem;Process worker;StreamWriter input;readonly SemaphoreSlim gate=new SemaphoreSlim(1,1);readonly object logLock=new object();
         readonly Dictionary<string,TaskCompletionSource<object>> pending=new Dictionary<string,TaskCompletionSource<object>>();
@@ -82,7 +84,7 @@ namespace Xiaolu.Desktop {
         internal ResolveBackend(Settings preferences){settings=preferences;recovery=new SyncRecovery(Send,()=>generation,WriteLog);}
         internal static void Extract(){
             Directory.CreateDirectory(Payload);Directory.CreateDirectory(Logs);
-            foreach(string name in new[]{"bootstrap.lua","bridge.lua","core.lua","json.lua","video_overlay.lua","freeze_frame.lua","freeze_template.lua","audio_stems.lua","timeline_qc.lua","BatchMediaCopy.ps1","toolbox-icon.ico"}){
+            foreach(string name in new[]{"bootstrap.lua","bridge.lua","core.lua","json.lua","video_overlay.lua","freeze_frame.lua","freeze_template.lua","audio_stems.lua","timeline_qc.lua","subtitle_jobs.lua","cut_handles.lua","bin_sort.lua","BatchMediaCopy.ps1","toolbox-icon.ico"}){
                 using(var input=Assembly.GetExecutingAssembly().GetManifestResourceStream("Payload."+name)){
                     if(input==null)throw new IOException("缺少程序组件："+name);
                     byte[] bytes;using(var ms=new MemoryStream()){input.CopyTo(ms);bytes=ms.ToArray();}
@@ -157,6 +159,8 @@ namespace Xiaolu.Desktop {
             }catch(Exception error){WriteLog(error.Message);}
         }
         internal async Task<object> Call(string action,string projectId,object args=null){
+            if(EditingQa.Requested&&(!EditingQa.Allows(action)||(action!="freeze_context"&&action!="exit"&&projectId!=EditingQa.Project)))
+                throw new InvalidOperationException("隔离试用仅接受已绑定 QA 工程的本次验收操作");
             await gate.WaitAsync();
             try{
                 if(action=="sync_stop")recovery.Cancel(projectId);
