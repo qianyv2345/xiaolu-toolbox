@@ -11,28 +11,72 @@ internal static class JianyingAutomationSpec {
     static void Check(bool condition,string name){if(!condition)throw new Exception(name);checks++;}
     static void Throws(Action action,string name){bool caught=false;try{action();}catch{caught=true;}Check(caught,name);}
     static OcrWord Word(string text,int x,int y,double score=0.99){return new OcrWord{text=text,x=x,y=y,width=60,height=12,score=score};}
+    static void CheckAutoStart(){
+        int launches=0,reads=0;
+        var editor=new DesktopWindow();
+        Action start=()=>launches++;
+        Action<string> report=message=>{};
+        var token=CancellationToken.None;
+        var result=JianyingLauncher.OpenWindow(true,report,token,()=>editor,()=>false,start,1000,1).GetAwaiter().GetResult();
+        Check(result==editor&&launches==0,"reuse existing editor");
+        result=JianyingLauncher.OpenWindow(true,report,token,()=>++reads==3?editor:null,()=>false,start,1000,1).GetAwaiter().GetResult();
+        Check(result==editor&&launches==1,"cold start launches once and waits through empty polls");
+        reads=0;
+        result=JianyingLauncher.OpenWindow(true,report,token,()=>++reads==2?editor:null,()=>true,start,1000,1).GetAwaiter().GetResult();
+        Check(result==editor&&launches==1,"already starting process supplies its own window");
+        Throws(()=>JianyingLauncher.OpenWindow(false,report,token,()=>null,()=>false,start,1000,1).GetAwaiter().GetResult(),"opt out requires manual launch");
+        Throws(()=>JianyingLauncher.OpenWindow(true,report,token,()=>{throw new InvalidOperationException("multiple windows");},()=>false,start,1000,1).GetAwaiter().GetResult(),"ambiguous windows stop setup");
+        try{
+            JianyingLauncher.OpenWindow(true,report,token,()=>null,()=>true,start,5,1).GetAwaiter().GetResult();
+            throw new Exception("expected timeout");
+        }catch(TimeoutException){}
+        using(var cancel=new CancellationTokenSource()){
+            try{
+                JianyingLauncher.OpenWindow(true,message=>cancel.Cancel(),cancel.Token,()=>null,()=>true,start,1000,1).GetAwaiter().GetResult();
+                throw new Exception("expected cancellation");
+            }catch(OperationCanceledException){}
+        }
+        Check(launches==1,"opt out, ambiguity, timeout and stop do not relaunch");
+        int processChecks=0;
+        result=JianyingLauncher.OpenWindow(true,report,token,()=>launches==2?editor:null,()=>++processChecks==1,start,1000,1).GetAwaiter().GetResult();
+        Check(result==editor&&launches==2,"an exiting process without a window allows one fresh launch");
+    }
     static void CheckObservationRetry(){
         int reads=0,manual=0;
-        var result=JianyingWorkspace.RetryObservation(fresh=>{
+        var result=JianyingWorkspace.RetryObservation((fresh,model)=>{
             Check(fresh==(reads>0),"retries bypass cached OCR");
+            Check(model==(reads<2?6:5),"two v6 misses use v5 for one reading");
             if(++reads<3)throw new OcrSampleException("filename not read");
             return Task.FromResult("49");
         },message=>{},token=>{manual++;return Task.FromResult(0);},CancellationToken.None,0).GetAwaiter().GetResult();
         Check(result=="49"&&reads==3&&manual==0,"transient OCR miss recovers without intervention");
         reads=0;
-        result=JianyingWorkspace.RetryObservation(fresh=>{
+        result=JianyingWorkspace.RetryObservation((fresh,model)=>{
+            Check(model==(reads==2?5:6),"v5 does not carry into the next sample or manual review");
             if(++reads<=4)throw new OcrSampleException("filename not read");
             return Task.FromResult("49");
         },message=>{},token=>{Check(reads==4,"manual gate follows three automated retries");manual++;return Task.FromResult(0);},CancellationToken.None,0).GetAwaiter().GetResult();
         Check(result=="49"&&reads==5&&manual==1,"manual retry resumes the same observation");
         reads=0;
-        Throws(()=>JianyingWorkspace.RetryObservation<string>(fresh=>{reads++;throw new InvalidOperationException("wrong draft");},message=>{},null,CancellationToken.None,0).GetAwaiter().GetResult(),"unsafe state propagates immediately");
+        Throws(()=>JianyingWorkspace.RetryObservation<string>((fresh,model)=>{reads++;throw new InvalidOperationException("wrong draft");},message=>{},null,CancellationToken.None,0).GetAwaiter().GetResult(),"unsafe state propagates immediately");
         Check(reads==1,"unsafe state never retries");
         using(var cancel=new CancellationTokenSource()){
             reads=0;
-            Throws(()=>JianyingWorkspace.RetryObservation<string>(fresh=>{reads++;throw new OcrSampleException("no reading");},message=>{},token=>{cancel.Cancel();return Task.FromResult(0);},cancel.Token,0).GetAwaiter().GetResult(),"stopping while paused cancels retry");
+            Throws(()=>JianyingWorkspace.RetryObservation<string>((fresh,model)=>{reads++;throw new OcrSampleException("no reading");},message=>{},token=>{cancel.Cancel();return Task.FromResult(0);},cancel.Token,0).GetAwaiter().GetResult(),"stopping while paused cancels retry");
             Check(reads==4,"cancelled pause never resamples");
         }
+    }
+    static void CheckStartupFocus(){
+        var old=new DesktopWindow{Handle=(IntPtr)11};var editor=new DesktopWindow{Handle=(IntPtr)22};
+        int polls=0,reads=0,activations=0;
+        Func<DesktopWindow> find=()=>++polls<=2?old:editor;
+        var frame=JianyingLauncher.WaitForMainFrame(find,()=>polls<4?(IntPtr)33:editor.Handle,h=>true,h=>activations++,
+            (w,m)=>{reads++;Check(w==editor&&m==(reads==3?5:6),"startup reads only the stable main window with bounded fallback");
+                return Task.FromResult(new OcrFrame{Window=w.Handle,Words=reads<3?new OcrWord[0]:new[]{Word("开始创作",20,20)}});},
+            f=>f.Has("开始创作"),CancellationToken.None,1500,1).GetAwaiter().GetResult();
+        Check(reads==3&&frame.Window==editor.Handle&&activations==2,"same-app splash and replacement handle settle before input");
+        Throws(()=>JianyingLauncher.WaitForMainFrame(()=>editor,()=>(IntPtr)44,h=>false,h=>{throw new Exception("activated third party");},
+            (w,m)=>Task.FromResult(frame),f=>true,CancellationToken.None,100,1).GetAwaiter().GetResult(),"external app switch stops startup");
     }
     static int Main(string[] args){
         if(args.Length>=3&&args[0].StartsWith("--library-")){
@@ -45,7 +89,20 @@ internal static class JianyingAutomationSpec {
                 Console.WriteLine("PASS saved third-card screenshot: "+matches[0].text+" at "+matches[0].Center);return 0;
             }
         }
+        CheckAutoStart();
+        CheckStartupFocus();
         CheckObservationRetry();
+        if(args.Length==3&&args[0]=="--subtitle-export-snapshot"){
+            using(var source=new Bitmap(args[1])){
+                var reply=new System.Web.Script.Serialization.JavaScriptSerializer().Deserialize<OcrReply>(File.ReadAllText(args[2]));
+                var sample=new OcrFrame{Bounds=new Rectangle(Point.Empty,source.Size),SnapshotFile=args[1],Words=reply.items};
+                var word=JianyingWorkspace.ExportLabels(sample,"字幕导出").Single();
+                Check(JianyingWorkspace.Checkbox(sample,word),"caption checkbox confirmed at the recognized heading");
+                Check(JianyingWorkspace.HasSrtFormat(sample,JianyingWorkspace.SubtitleFormatLabel(sample)),"SRT confirmed on the caption format row");
+                Check(!JianyingWorkspace.Checkbox(sample,JianyingWorkspace.ExportLabels(sample,"音频导出").Single()),"audio export remains off");
+                Console.WriteLine("PASS export screenshot: "+word.text+", checked, SRT");return 0;
+            }
+        }
         Check(JianyingWorkspace.SameDirectory(@"D:\字幕\xiaolu-export-abbf0f96b7",@"d:\字幕\xiaolu-export-abbf0f96b7\"),"full address accepts case and trailing slash");
         Check(!JianyingWorkspace.SameDirectory(@"D:\字幕\xiaolu-export-abbfof96b7",@"D:\字幕\xiaolu-export-abbf0f96b7"),"0 and o must remain distinct");
         Check(!JianyingWorkspace.SameDirectory(@"E:\字幕\same",@"D:\字幕\same"),"same folder name on wrong drive rejected");

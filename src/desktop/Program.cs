@@ -8,8 +8,8 @@ using System.Runtime.InteropServices;
 
 [assembly:AssemblyTitle("小鹿的妙妙工具箱")]
 [assembly:AssemblyProduct("小鹿的妙妙工具箱")]
-[assembly:AssemblyVersion("6.8.1.0")]
-[assembly:AssemblyInformationalVersion("6.8.1")]
+[assembly:AssemblyVersion("6.9.4.0")]
+[assembly:AssemblyInformationalVersion("6.9.4")]
 namespace Xiaolu.Desktop {
     internal static class Program {
         [DllImport("user32.dll")]static extern bool SetProcessDPIAware();

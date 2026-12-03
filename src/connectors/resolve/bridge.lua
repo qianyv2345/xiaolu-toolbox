@@ -5,6 +5,8 @@ BATCH_SRT_TEST=true
 local M=assert(loadstring(XIAOLU_READ(dir..'\\core.lua'),'@'..dir..'\\core.lua'))()
 local decode=assert(loadstring(XIAOLU_READ(dir..'\\json.lua'),'@json.lua'))()
 local sessions,activeId,resolve={},false,nil
+local encodedRoot=os.getenv('XIAOLU_OVERWRITES_UTF8') or ''
+local replacementRoot=encodedRoot~='' and encodedRoot:gsub('%x%x',function(v) return string.char(tonumber(v,16)) end) or nil
 local exportJob=nil
 local function clean(e) return tostring(e):gsub('^.-:%d+: ','') end
 local function export_active()
@@ -251,20 +253,36 @@ local function render_watch_step(p,id,rendering)
     if not okJobs or type(jobList)~='table' then return {} end
     local watch=renderWatches[id]
     if not watch then
-        watch={initialized=false,jobs={},pending={}}
+        watch={initialized=false,jobs={},pending={},replacements={}}
         renderWatches[id]=watch
     end
-    local present={}
+    local present,staged,notices,completedFiles={},{},{},{}
     for _,job in pairs(jobList) do
         if type(job)=='table' then
             local jid=render_job_id(job)
             local preset=render_job_preset(job)
+            local parent=M.render_stage_parent(job.TargetDir)
+            local replacement
+            if parent and jid~='' and replacementRoot then
+                staged[jid]=true
+                replacement=watch.replacements[jid] or {nextCheck=0}
+                watch.replacements[jid]=replacement
+                if not rendering and replacement.state~='done' and replacement.state~='untracked' and os.time()>=replacement.nextCheck then
+                    local ok,state,message=pcall(M.finish_render_replacement,p,id,job,replacementRoot,decode,function() guard(id) end,jobList)
+                    if not ok then message=clean(state);state='review' end
+                    if message and message~=replacement.message then
+                        if state=='done' and not message:find('附加输出',1,true) then completedFiles[#completedFiles+1]=message
+                        else notices[#notices+1]=message end
+                    end
+                    replacement.state=state;replacement.message=message;replacement.nextCheck=os.time()+4
+                end
+            end
             if jid~='' and XINGJIANG_PRESETS[preset] and job.IsExportVideo~=false then
                 present[jid]=true
                 local rec=watch.jobs[jid]
                 if not watch.initialized then
                     local okSt,st=pcall(function() return p:GetRenderJobStatus(jid) end)
-                    watch.jobs[jid]={done=okSt and is_render_job_complete(st) or false,preset=preset}
+                    watch.jobs[jid]={done=okSt and is_render_job_complete(st) and (not parent or replacement and replacement.state=='done') or false,preset=preset}
                 else
                     if not rec then
                         rec={done=false,preset=preset}
@@ -275,13 +293,13 @@ local function render_watch_step(p,id,rendering)
                     if not rec.done or rendering then
                         local okSt,st=pcall(function() return p:GetRenderJobStatus(jid) end)
                         if okSt and type(st)=='table' then
-                            local complete=is_render_job_complete(st)
+                        local complete=is_render_job_complete(st) and (not parent or replacement and replacement.state=='done')
                             if complete and not rec.done then
                                 rec.done=true
                                 watch.pending[#watch.pending+1]={
                                     jobId=jid,
                                     preset=preset,
-                                    targetDir=tostring(job.TargetDir or ''),
+                                    targetDir=parent or tostring(job.TargetDir or ''),
                                     outputFilename=tostring(job.OutputFilename or ''),
                                     timelineName=tostring(job.TimelineName or ''),
                                 }
@@ -297,13 +315,18 @@ local function render_watch_step(p,id,rendering)
     for jid in pairs(watch.jobs) do
         if not present[jid] then watch.jobs[jid]=nil end
     end
+    for jid in pairs(watch.replacements) do if not staged[jid] then watch.replacements[jid]=nil end end
+    if #completedFiles>0 then
+        notices[#notices+1]=#completedFiles==1 and completedFiles[1] or ('已覆盖成片 '..#completedFiles..' 个。')
+    end
+    local message=table.concat(notices,'　')
     watch.initialized=true
     if not rendering and #watch.pending>0 then
         local completed=watch.pending
         watch.pending={}
-        return completed
+        return completed,message
     end
-    return {}
+    return {},message
 end
 local function tick()
     local _,exportWarning=export_active()
@@ -325,8 +348,9 @@ local function tick()
         end
     end
     local rendering=(p and p:IsRenderingInProgress()==true) or false
-    local xingJiangJobs=render_watch_step(p,id,rendering)
+    local xingJiangJobs,replacementMessage=render_watch_step(p,id,rendering)
     local status={connected=resolve~=nil,projectId=id or '',projectName=p and p:GetName() or '',rendering=rendering,xingJiangRenderJobs=xingJiangJobs,sync=sync_status(s),paused=0,exportJob=exportJob or '',exportProgress=exportWarning or ''}
+    if replacementMessage and replacementMessage~='' then status.renderOverwriteProgress=replacementMessage;audit_emit('render_replacement',{message=replacementMessage}) end
     for _,session in pairs(sessions) do if session.desired and session.projectId~=id then status.paused=status.paused+1 end end
     if exportJob then local ok,text=pcall(M.read_progress,exportJob);if ok then status.exportProgress=text end end
     return status
@@ -409,6 +433,113 @@ local function get_freeze_template()
     if not freezeTemplate then freezeTemplate=assert(loadstring(XIAOLU_READ(dir..'\\freeze_template.lua'),'@freeze_template.lua'))()(M) end
     return freezeTemplate
 end
+local function render_batch(req,p,entries,a,observed,acceptedOverwrites)
+    local total=#entries*#a.configs;local n=0
+    local results,warnings,stopped,gate=M.queue_configs(p,entries,a.configs,function(entry,result)
+        result.id=entry.timelineId;if observed then observed[#observed+1]=result end;n=n+1;progress(req,n,total,result.message,entry)
+    end,function() guard(req.projectId) end,function() return type(a.cancelFile)=='string' and a.cancelFile~='' and M.exists(a.cancelFile) end,resolve,a.tempDir,acceptedOverwrites,replacementRoot,req.projectId)
+    if gate then gate.message=clean(gate.message);return gate end
+    local failed=0;for _,result in ipairs(results) do if result.status~='ok' then failed=failed+1 end end
+    local added=0;for _,result in ipairs(results) do if result.jobId then added=added+1 end end
+    local started,startError=false,nil
+    if a.autoStart==true then
+        if stopped then startError='已停止添加，未自动开始渲染'
+        elseif #warnings>0 then startError='原时间线未恢复，本批任务已保留，未自动开始渲染'
+        elseif failed==0 then
+            local ok,err=pcall(function() guard(req.projectId);M.start_render_batch(p,results,total,function() guard(req.projectId) end) end)
+            started=ok;if not ok then startError=clean(err) end
+        else startError='新增任务存在失败或待确认项，未自动开始渲染' end
+    end
+    local message='已处理 '..total..' 个任务，失败或待确认 '..failed..' 个'
+    if stopped then message='已停止添加，已处理 '..#results..' / '..total..' 个任务；已加入队列的任务保留' end
+    if #warnings>0 then message=message..'；'..table.concat(warnings,'；') end
+    if started then message=message..'；已开始渲染本次新增的 '..added..' 个任务'
+    elseif startError then message=message..'；'..startError end
+    if failed>0 then
+        for _,r in ipairs(results) do
+            if r.status~='ok' then message=message..'\n'..tostring(r.name or '')..'　'..clean(r.message);break end
+        end
+    end
+    return {message=message,results=results,failed=failed,added=added,stopped=stopped,renderStarted=started,renderStartError=startError,restoreWarning=table.concat(warnings,'；')}
+end
+local function export_batch(req,entries,options,job)
+    local plans={}
+    local ok,err=pcall(function()
+        for i,entry in ipairs(entries) do
+            guard(req.projectId)
+            plans[#plans+1]=M.prepare(entry.timeline,options,resolve,job,i,entry)
+            progress(req,i,#entries,'已处理：'..entry.name,entry)
+        end
+    end)
+    if #plans>0 then
+        M.start_worker(plans,options,job)
+        exportJob=job
+    end
+    return #plans>0,not ok and clean(err) or nil
+end
+local function deliver(req,p,entries,a)
+    local options=a.options
+    local exports=options.drt or options.srt or options.media or false
+    assert(exports or #a.configs>0,'请至少选择一项交付内容')
+    if exports then
+        assert(not export_active(),'上一批导出仍在处理素材，请稍后再试')
+        M.validate(options)
+    end
+    if #a.configs>0 then M.render_validate(p,entries,a.configs) end
+    -- The desktop creates a private report directory per submission. Recovery only reads it.
+    local job=a.job
+    assert(M.exists(job..'\\交付计划.json'),'交付计划不存在')
+    assert(M.write_new(job..'\\提交标记.txt',req.projectId),'此交付已提交，请继续原任务')
+    local result={results={},failed=0,exportRequested=exports,job=job}
+    if exports then
+        options.delivery=true
+        local ok,started,err=pcall(export_batch,req,entries,options,job)
+        result.exportStarted=ok and started or false
+        result.exportError=ok and (err or '') or clean(started)
+    end
+    if #a.configs>0 then
+        local observed={}
+        for _,config in ipairs(a.configs) do config.delivery=true end
+        local ok,batch=pcall(render_batch,req,p,entries,a,observed)
+        if ok then for key,value in pairs(batch) do result[key]=value end
+        else result.results=observed;result.renderStartError=clean(batch);result.failed=1 end
+    end
+    if result.exportError and result.exportError~='' then result.failed=result.failed+1 end
+    result.message=result.message or '交付已提交，请查看各项结果'
+    assert(M.write_new(job..'\\提交结果.json',M.json(result)),'已有本次交付的提交结果')
+    return result
+end
+local function delivery_status(p,a)
+    local rows={}
+    if #a.jobs>0 then
+        local list=assert(p:GetRenderJobList(),'无法读取渲染队列')
+        local byId={}
+        for _,job in pairs(list) do
+            if type(job)=='table' then byId[render_job_id(job)]=job end
+        end
+        for _,expected in ipairs(a.jobs) do
+            local job=byId[expected.jobId]
+            local row={jobId=expected.jobId,state='error',message='队列中找不到本次任务'}
+            if job then
+                local name=tostring(job.OutputFilename or '')
+                local path=tostring(job.TargetDir or ''):gsub('[\\/]+$','')..'\\'..name
+                if name=='' or M.sync_key(path)~=M.sync_key(expected.outputPath) then
+                    row.message='队列中的输出路径已经改变'
+                else
+                    local st=p:GetRenderJobStatus(expected.jobId) or {}
+                    local label=tostring(st.JobStatus or '')
+                    local state=label:lower()
+                    row.message=label;row.percent=tonumber(st.CompletionPercentage) or 0
+                    if (state=='complete' or state=='completed' or state=='完成' or state=='已完成') and row.percent==100 then row.state='done'
+                    elseif state=='failed' or state=='cancelled' or state=='canceled' or state=='失败' or state=='已取消' or state=='取消' then row.state='error'
+                    else row.state='waiting' end
+                end
+            end
+            rows[#rows+1]=row
+        end
+    end
+    return {jobs=rows,rendering=p:IsRenderingInProgress(),worker=a.checkWorker and M.export_worker_state(a.job) or ''}
+end
 local function execute(req)
     local a=req.args or {};local action=req.action
     if action=='freeze_context' then
@@ -422,6 +553,15 @@ local function execute(req)
     if action=='video_overlay_cancel' then return overlay.cancel(req) end
     if action=='sync_stop' then local s=sessions[req.projectId];if s then s.desired=false;pause(s,'已停止') end;return tick() end
     local p=guard(req.projectId)
+    if action=='episode_duration' then
+        local read=assert(loadstring(XIAOLU_READ(dir..'\\episode_duration.lua'),'@episode_duration.lua'))()
+        return read(M,p,a,function() return guard(req.projectId) end)
+    end
+    if action=='episode_scene_cuts' then
+        local detect=assert(loadstring(XIAOLU_READ(dir..'\\episode_scene_cuts.lua'),'@episode_scene_cuts.lua'))()
+        return detect(M,p,a,function() return guard(req.projectId) end)
+    end
+    if action=='delivery_status' then return delivery_status(p,a) end
     if action=='editing_qa_bins' then
         assert(p:GetName():upper():find('QA',1,true) and p:IsRenderingInProgress()==false,'请打开独立 QA 工程并等待渲染结束')
         local listing={folders={},timelines={}};read_catalog(p,listing)
@@ -650,14 +790,14 @@ local function execute(req)
         sessions[req.projectId]=s;if not s.desired then s.once=true end
         return {sync=sync_status(s),message='同步已启动，共 '..#sources..' 个源文件夹'}
     end
-    if action=='render' and type(a.qualityRules)=='table' then
+    if (action=='render' or (action=='deliver' and #a.configs>0)) and type(a.qualityRules)=='table' then
         local qc=quality_rules()
-        local report=qc.scan(p,{ids=a.ids,rules=a.qualityRules,audioRoles=a.audioRoles},function() guard(req.projectId) end,
+        local report=qc.scan(p,{ids=a.ids,rules=a.qualityRules,audioRoles=a.audioRoles,renderPreflight=true},function() guard(req.projectId) end,
             function(i,total,name) progress(req,i,total,'渲染前质检 '..name) end)
         local gate=qc.render_gate(report,a.acceptedWarnings)
         if gate then return gate end
     end
-    local needsFolders=action=='copy' or action=='episode_split' or action=='audio_stems' or action=='render' or action=='export'
+    local needsFolders=action=='copy' or action=='episode_split' or action=='audio_stems' or action=='render' or action=='export' or action=='deliver'
     local entries=chosen(p,a.ids,needsFolders)
     if action=='episode_split' then
         local plan=M.episode_split_plan(p,entries,a.rows)
@@ -717,35 +857,17 @@ local function execute(req)
             emit({type='progress',id=req.id,data={index=index,total=#entries*3,message=message,waitingForPageRetry=waiting}})
         end)
     elseif action=='render' then
-        local total=#entries*#a.configs;local n=0
-        local results,warnings,stopped=M.queue_configs(p,entries,a.configs,function(entry,result)
-            result.id=entry.timelineId;n=n+1;progress(req,n,total,result.message,entry)
-        end,function() guard(req.projectId) end,function() return type(a.cancelFile)=='string' and a.cancelFile~='' and M.exists(a.cancelFile) end,resolve,a.tempDir)
-        local failed=0;for _,result in ipairs(results) do if result.status~='ok' then failed=failed+1 end end
-        local added=0;for _,result in ipairs(results) do if result.jobId then added=added+1 end end
-        local started,startError=false,nil
-        if a.autoStart==true then
-            if stopped then startError='已停止添加，未自动开始渲染'
-            elseif #warnings>0 then startError='原时间线未恢复，本批任务已保留，未自动开始渲染'
-            elseif failed==0 then
-                local ok,err=pcall(function() guard(req.projectId);M.start_render_batch(p,results,total,function() guard(req.projectId) end) end)
-                started=ok;if not ok then startError=clean(err) end
-            else startError='新增任务存在失败或待确认项，未自动开始渲染' end
-        end
-        local message='已处理 '..total..' 个任务，失败或待确认 '..failed..' 个'
-        if stopped then message='已停止添加，已处理 '..#results..' / '..total..' 个任务；已加入队列的任务保留' end
-        if #warnings>0 then message=message..'；'..table.concat(warnings,'；') end
-        if started then message=message..'；已开始渲染本次新增的 '..added..' 个任务'
-        elseif startError then message=message..'；'..startError end
-        return {message=message,results=results,failed=failed,added=added,stopped=stopped,renderStarted=started,renderStartError=startError,restoreWarning=table.concat(warnings,'；')}
+        return render_batch(req,p,entries,a,nil,a.acceptedOverwrites or {})
+    elseif action=='deliver' then
+        return deliver(req,p,entries,a)
     elseif action=='export' then
         assert(not export_active(),'上一批素材导出尚未结束，请等待复制进程完成')
         local options=a.options;M.validate(options)
-        local job=M.job(options.drt and options.drtDir or (options.srt and options.srtDir or options.mediaDir));local plans={}
-        local complete,err=pcall(function() for i,entry in ipairs(entries) do guard(req.projectId);plans[#plans+1]=M.prepare(entry.timeline,options,resolve,job,i,entry);progress(req,i,#entries,'已处理：'..entry.name,entry) end end)
-        if complete and #plans>0 then M.start_worker(plans,options,job);exportJob=job
-        elseif not complete and #plans==0 and M.delete_temp_dir then M.delete_temp_dir(job) end
-        assert(complete,err);return {message='导出已启动，报告：'..job,job=job}
+        assert(type(a.reportRoot)=='string' and a.reportRoot~='','缺少工具箱本地报告目录')
+        local job=M.job(a.reportRoot)
+        local started,err=export_batch(req,entries,options,job)
+        if not started then M.delete_temp_dir(job) end
+        assert(not err,err);return {message='导出已启动，报告：'..job,job=job}
     end
     error('未知操作')
 end
@@ -762,6 +884,7 @@ for line in io.lines() do
             local result=(ok and reqAction~="tick" and reqAction~="snapshot") and data or nil
             if result and reqAction=="timeline_qc" then result={message=data.message,checked=data.checked,unknown=data.unknown} end
             if result and reqAction=="media_bin_view" then result={message=data.message,folderId=data.folderId} end
+            if result and reqAction=="episode_duration" then result={timelineId=data.timelineId,sources=#data.sources,clips=data.clipCount} end
             if result and reqAction=="sort_scan" then result={bin=data.bin,count=#data.rows} end
             audit_emit("request_end",{ok=ok,error=ok and "" or clean(data),result=result})
         end

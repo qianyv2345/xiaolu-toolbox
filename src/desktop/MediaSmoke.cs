@@ -12,7 +12,8 @@ namespace Xiaolu.Desktop {
         }
         internal void RunMediaSmoke(string folder){
             PrepareMediaFixture();
-            Check(Descendants(resolvePages["时间线"]).OfType<SoftButton>().Any(b=>b.Text=="AI 标记"),"AI marker is directly accessible from the timeline toolbar");
+            var tools=Descendants(resolvePages["时间线"]).OfType<SoftButton>().Single(b=>b.Text=="更多工具");
+            Check(Descendants(resolvePages["时间线"]).OfType<SoftButton>().Any(b=>b.Text=="素材上轨")&&tools.ContextMenuStrip.Items.ContainsKey("OpenEpisodeDuration"),"overlay is on the toolbar and episode duration is in More Tools");
             var rateFixture=Data.Map("rateMismatch",Data.Map("name","53","path",@"D:\测试\cq-1.mov","sourceFps",30,"timelineFps",24),"completed",2);
             string rateText=OverlayRateMessage(rateFixture);Check(rateText.Contains("30 fps")&&rateText.Contains("24 fps")&&rateText.Contains("本批次剩余")&&rateText.Contains("已完成 2 条"),"rate confirmation names source, target and batch scope");
             Check(OverlayMatching.Candidates("61",new[]{@"D:\超清\061.mp4",@"D:\超清\61.png"}).Length==1,"episode matching and video-only filter");
@@ -26,7 +27,7 @@ namespace Xiaolu.Desktop {
             using(var dialog=CreateVideoOverlayDialog()){
                 var videoMode=(ComboBox)dialog.Controls.Find("OverlayVideoMode",true)[0];var imageMode=(ComboBox)dialog.Controls.Find("OverlayImageMode",true)[0];var target=(NumericUpDown)dialog.Controls.Find("OverlayVideoTrack",true)[0];
                 var options=(SoftButton)dialog.Controls.Find("OverlayTrackSettings",true)[0];
-                var preview=Descendants(dialog).OfType<SoftButton>().Single(b=>b.Text=="检查并预览");
+                var preview=(SoftButton)dialog.Controls.Find("OverlayPreview",true)[0];
                 dialog.Size=dialog.MinimumSize;dialog.Show(this);Application.DoEvents();
                 Check(!videoMode.Visible&&!imageMode.Visible&&!preview.Enabled,"track controls start collapsed and preview waits for matches");
                 options.PerformClick();Check(videoMode.Visible&&!imageMode.Visible&&!target.Visible,"expanded track controls show only enabled media and relevant fields");
@@ -66,14 +67,20 @@ namespace Xiaolu.Desktop {
                     notification.Show();Application.DoEvents();Check(notification.Controls.OfType<RoundedTextArea>().Any(area=>area.Editor.ReadOnly),"very long notification has scrollable read-only details");Check(Screen.FromControl(notification).WorkingArea.Contains(notification.Bounds),"notification remains inside working area");notification.Close();}
                 using(var dialog=CreateImportTargetsDialog()){dialog.Show(this);CaptureWindow(dialog,Path.Combine(folder,"targets-"+palette.Name+".png"));dialog.Close();}
                 using(var dialog=CreateVideoOverlayDialog()){dialog.Show(this);CaptureWindow(dialog,Path.Combine(folder,"overlay-"+palette.Name+".png"));((SoftCheckBox)dialog.Controls.Find("OverlayImage",true)[0]).Checked=true;CaptureWindow(dialog,Path.Combine(folder,"mixed-overlay-"+palette.Name+".png"));dialog.Close();}
-                using(var dialog=CreateFusionOverlayDialog(Chosen(),CurrentId)){
+                using(var dialog=CreateVideoOverlayDialog()){
                     dialog.Size=dialog.MinimumSize;dialog.Show(this);dialog.Activate();Application.DoEvents();
-                    var grid=Descendants(dialog).OfType<DataGridView>().Single();
-                    var preview=Descendants(dialog).OfType<SoftButton>().Single(b=>b.Text=="检查并预览");
+                    var directory=(TextBox)dialog.Controls.Find("OverlayDirectory",true)[0];
+                    directory.Text=inputs;
+                    var markerTab=Descendants(dialog).OfType<SoftButton>().Single(b=>b.Text=="AI 标记");
+                    markerTab.PerformClick();Application.DoEvents();
+                    var grid=Descendants(dialog).OfType<DataGridView>().Single(g=>g.Visible);
+                    var preview=Descendants(dialog).OfType<SoftButton>().Single(b=>b.Text=="检查并预览"&&b.Visible);
                     var apply=Descendants(dialog).OfType<SoftButton>().Single(b=>b.Text=="铺满 AI 标记");
                     Check(grid.Rows.Count==2&&grid.Height>100&&!preview.Enabled&&!apply.Enabled,"Fusion overlay fits minimum size and waits for template selection");
                     CheckDialogCorners(dialog);
                     CaptureWindow(dialog,Path.Combine(folder,"fusion-overlay-"+palette.Name+".png"));
+                    Descendants(dialog).OfType<SoftButton>().Single(b=>b.Text=="视频／图片").PerformClick();
+                    Check(directory.Visible&&directory.Text==inputs&&!grid.Visible,"switching modes keeps the selected media directory");
                     dialog.Close();
                 }
                 using(var dialog=CreateOverlayRateConfirmation(rateFixture)){dialog.Show(this);CaptureWindow(dialog,Path.Combine(folder,"rate-confirmation-"+palette.Name+".png"));Check(dialog.CancelButton!=null,"rate dialog has explicit cancellation");dialog.Close();}

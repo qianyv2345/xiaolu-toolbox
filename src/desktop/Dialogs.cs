@@ -117,8 +117,8 @@ namespace Xiaolu.Desktop {
             grid.CurrentCellDirtyStateChanged+=(s,e)=>{if(grid.IsCurrentCellDirty)grid.CommitEdit(DataGridViewDataErrorContexts.Commit);};grid.CellValueChanged+=(s,e)=>save();grid.ColumnHeaderMouseClick+=(s,e)=>{if(e.ColumnIndex==0){bool all=grid.Rows.Cast<DataGridViewRow>().All(r=>Convert.ToBoolean(r.Cells[0].Value??false));foreach(DataGridViewRow row in grid.Rows)row.Cells[0].Value=!all;save();}};
             Func<DataGridViewRow,string,Task<bool>> pickForRow=async(row,title)=>{
                 string old=Convert.ToString(row.Cells[2].Value).Trim();
-                string path=directoryPicker==null?PathPicker.ChooseFolder(dialog,title,old,Preferences.LastDirectory):
-                    directoryPicker(dialog,title,PathPicker.StartFolder(old,Preferences.LastDirectory));
+                string path=directoryPicker==null?await PathPicker.ChooseFolderAsync(dialog,title,old,Preferences.LastDirectory):
+                    directoryPicker(dialog,title,await PathPicker.StartFolderAsync(old,Preferences.LastDirectory));
                 if(path==null)return false;
                 path=Path.GetFullPath(path);
                 message.Text="正在检查渲染目录…";
@@ -187,13 +187,26 @@ namespace Xiaolu.Desktop {
                     cancelFile=Path.Combine(Path.GetTempPath(),"xiaolu-render-"+Guid.NewGuid().ToString("N")+".stop");close.Enabled=true;close.Text="停止添加";
                     var args=Data.Obj(Data.Map("ids",selected.Select(t=>t.Id).ToArray(),"configs",configs,"autoStart",autoStart,"cancelFile",cancelFile,"tempDir",Path.GetDirectoryName(cancelFile)));
                     if(preflight.Checked){args["qualityRules"]=QualityRules(projectId);args["audioRoles"]=Data.Get(Preferences.Project(projectId),"audioRoles");}
-                    var result=submit==null?await RunCommand("render",args,false):await submit(args);
-                    if(Data.Text(result,"gateStatus")=="warnings"&&!File.Exists(cancelFile)&&ReviewRenderFindings(dialog,result,true)){
-                        CheckContext(projectId);args["acceptedWarnings"]=Data.Text(result,"warningKey");
+                    object result;
+                    while(true){
+                        CheckContext(projectId);
                         result=submit==null?await RunCommand("render",args,false):await submit(args);
-                    }
-                    if(Data.Text(result,"gateStatus")!=""){
-                        if(Data.Text(result,"gateStatus")=="blocked")ReviewRenderFindings(dialog,result,false);
+                        if(dialog.IsDisposed)return;
+                        string gate=Data.Text(result,"gateStatus");
+                        if(gate=="")break;
+                        if(File.Exists(cancelFile)){message.Text="已停止，尚未添加渲染任务。";return;}
+                        if(gate=="warnings"&&ReviewRenderFindings(dialog,result,true)){
+                            args["acceptedWarnings"]=Data.Text(result,"warningKey");continue;
+                        }
+                        if(gate=="existingFiles"){
+                            var files=Data.Items(Data.Get(result,"conflicts"));
+                            if(files.Length==0)throw new InvalidOperationException("未取得同名文件列表，请重新检查。");
+                            using(var review=CreateRenderOverwriteDialog(dialog,files,autoStart)){
+                                if(review.ShowDialog(dialog)!=DialogResult.OK){message.Text="已取消覆盖，尚未添加渲染任务。";return;}
+                            }
+                            args["acceptedOverwrites"]=files;continue;
+                        }
+                        if(gate=="blocked")ReviewRenderFindings(dialog,result,false);
                         message.Text="此次没有加入渲染任务。"+Data.Text(result,"message");return;
                     }
                     if(result!=null){queuedAny=Data.Number(result,"added")>0;if(queuedAny&&submit==null)NotifyRenderQueued(projectId,configs);message.Text=Data.Text(result,"message");if(!Data.Bool(result,"stopped")&&Data.Number(result,"failed")==0&&String.IsNullOrEmpty(Data.Text(result,"restoreWarning"))&&(!autoStart||Data.Bool(result,"renderStarted"))){working=false;dialog.Close();}else if(queuedAny){queue.Text="已有任务加入队列";message.Text+="\r\n请到达芬奇渲染队列检查；本窗口已禁止重复添加。";}}
@@ -208,13 +221,13 @@ namespace Xiaolu.Desktop {
             layout.Controls.Add(UI.FlexRow(new Control[]{UI.Label("已勾选 "+selected.Count+" 条时间线",240),autoMatch},100,0),0,0);
             var checks=new List<CheckBox>();var paths=new List<TextBox>();var pickButtons=new List<Button>();var saved=Preferences.Project(projectId);
             string[] keys={"drt","srt","media"},titles={"时间线 DRT","字幕 SRT","素材文件"};
-            Func<string,string,bool,string> pickDirectory=(title,preferred,useParent)=>directoryPicker==null?
-                PathPicker.ChooseFolder(dialog,title,preferred,Preferences.LastDirectory,useParent):
-                directoryPicker(dialog,title,PathPicker.StartFolder(preferred,Preferences.LastDirectory,useParent));
+            Func<string,string,bool,Task<string>> pickDirectory=async(title,preferred,useParent)=>directoryPicker==null?
+                await PathPicker.ChooseFolderAsync(dialog,title,preferred,Preferences.LastDirectory,useParent):
+                directoryPicker(dialog,title,await PathPicker.StartFolderAsync(preferred,Preferences.LastDirectory,useParent));
             for(int i=0;i<3;i++){
                 var check=new SoftCheckBox{Name="ExportCheck_"+keys[i],Text=titles[i],Checked=true,Width=130,Height=36};var path=UI.Text(300);path.Name="ExportDir_"+keys[i];path.Text=Data.Text(saved,keys[i]+"Dir");checks.Add(check);paths.Add(path);
                 TextBox field=path;string title=titles[i];
-                var pickButton=UI.Button("选择目录",(s,e)=>{try{string chosen=pickDirectory("选择"+title+"输出目录",field.Text,false);if(chosen!=null){field.Text=chosen;Preferences.LastDirectory=chosen;Preferences.Save();}}catch(Exception error){SetStatus("无法打开文件夹选择器："+error.Message);}},120);
+                var pickButton=UI.Button("选择目录",async(s,e)=>{try{string chosen=await pickDirectory("选择"+title+"输出目录",field.Text,false);if(chosen!=null){field.Text=chosen;Preferences.LastDirectory=chosen;Preferences.Save();}}catch(Exception error){SetStatus("无法打开文件夹选择器："+error.Message);}},120);
                 pickButton.Name="ExportPick_"+keys[i];
                 pickButtons.Add(pickButton);
                 layout.Controls.Add(UI.FlexRow(new Control[]{check,path,pickButton},0,100,0),0,i+1);
@@ -234,7 +247,7 @@ namespace Xiaolu.Desktop {
                 if(working)return;
                 try{
                     string preferred=paths.Select(p=>p.Text).FirstOrDefault(t=>!String.IsNullOrWhiteSpace(t));
-                    string root=pickDirectory("选择父文件夹（自动匹配时间线 / 字幕 / 素材目录）",preferred,true);
+                    string root=await pickDirectory("选择父文件夹（自动匹配时间线 / 字幕 / 素材目录）",preferred,true);
                     if(root==null)return;
                     root=Path.GetFullPath(root);
                     setWorking(true);

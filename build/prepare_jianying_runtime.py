@@ -15,7 +15,24 @@ PYTHON_VERSION = '3.12.10'
 REQUIREMENTS = ['rapidocr==3.10.0', 'onnxruntime==1.31.0']
 
 
-def prepare(destination, direct=False):
+def bundle_v6_models(source, destination):
+    hashes = {'det.onnx': 'd73e0058b7a8086bbd57f3d10b8bcd4ff95363f67e06e2762b5e814fe9c9410e',
+              'rec.onnx': '5435fd747c9e0efe15a96d0b378d5bd157e9492ed8fd80edf08f30d02fa24634',
+              'v6-keys.txt': '769e7fa79bb297b5f18d8dbd149e364a45bc61f2b3f574e5ea836f0b261c23a6'}
+    for name, digest in hashes.items():
+        path = source / name
+        if not path.is_file() or hashlib.sha256(path.read_bytes()).hexdigest() != digest:
+            raise ValueError(f'缺少完整的 PP-OCRv6 模型或校验失败：{path}。可用 --timeline-v6 指定已校验的模型目录。')
+    destination.mkdir(parents=True, exist_ok=True)
+    if source.resolve() != destination.resolve():
+        for name in hashes:
+            shutil.copy2(source / name, destination / name)
+    entries = [dict(file=name, sha256=digest) for name, digest in hashes.items()]
+    (destination / 'manifest.json').write_text(json.dumps(dict(model='PP-OCRv6 small', models=entries[:2],
+                                                               dictionary=entries[2])), encoding='utf-8')
+
+
+def prepare(destination, direct=False, v6=None):
     destination = destination.resolve()
     python = destination / 'python'
     python.mkdir(parents=True, exist_ok=True)
@@ -48,6 +65,8 @@ def prepare(destination, direct=False):
         if hashlib.sha256((models / entry['file']).read_bytes()).hexdigest() != entry['sha256']:
             raise ValueError('Model checksum mismatch: ' + entry['file'])
     shutil.copytree(models, destination / 'models', dirs_exist_ok=True)
+    target = destination / 'models/timeline-v6'
+    bundle_v6_models(v6 or (target if (target / 'det.onnx').is_file() else ROOT / 'outputs/ocr-models/PP-OCRv6-small'), target)
     shutil.copy2(ROOT / 'src/connectors/jianying/ocr_worker.py', destination / 'ocr_worker.py')
     result = subprocess.run([str(python / 'python.exe'), str(destination / 'ocr_worker.py'), '--check'],
                             check=True, capture_output=True, text=True, encoding='utf-8', errors='replace')
@@ -62,5 +81,6 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser()
     parser.add_argument('--destination', type=Path, default=ROOT / 'outputs/jianying-runtime')
     parser.add_argument('--direct-downloads', action='store_true', help='Bypass proxy only for this preparation process')
+    parser.add_argument('--timeline-v6', type=Path, help='Directory containing the verified v6 ONNX models and dictionary')
     args = parser.parse_args()
-    prepare(args.destination, args.direct_downloads)
+    prepare(args.destination, args.direct_downloads, args.timeline_v6)

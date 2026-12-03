@@ -13,6 +13,7 @@ namespace Xiaolu.Jianying {
         delegate bool EnumWindow(IntPtr h,IntPtr p);
         [DllImport("user32.dll")]static extern bool EnumWindows(EnumWindow action,IntPtr parameter);
         [DllImport("user32.dll")]static extern bool IsWindowVisible(IntPtr h);
+        [DllImport("user32.dll")]static extern bool IsWindowEnabled(IntPtr h);
         [DllImport("user32.dll")]static extern bool GetWindowRect(IntPtr h,out Rect r);
         [DllImport("user32.dll",CharSet=CharSet.Unicode)]static extern int GetWindowText(IntPtr h,StringBuilder s,int count);
         [DllImport("user32.dll",CharSet=CharSet.Unicode)]static extern int GetClassName(IntPtr h,StringBuilder s,int count);
@@ -61,14 +62,28 @@ namespace Xiaolu.Jianying {
             },IntPtr.Zero);return result;
         }
         internal static DesktopWindow FindEditor(){
+            var editor=FindEditorIfOpen();
+            if(editor==null)throw new InvalidOperationException("请打开一个剪映专业版窗口后重试。");
+            return editor;
+        }
+        internal static DesktopWindow FindEditorIfOpen(){return FindEditorIfOpen(false);}
+        internal static DesktopWindow FindEditorIfOpen(bool waitForTransition){
             var candidates=new List<DesktopWindow>();
             foreach(var window in Windows()){
                 if(window.Title!="剪映专业版"||(!IsIconic(window.Handle)&&(window.Bounds.Width<800||window.Bounds.Height<500)))continue;
                 try{using(var proc=Process.GetProcessById(window.ProcessId))if(proc.ProcessName=="JianyingPro")candidates.Add(window);}catch{}
             }
-            if(candidates.Count!=1)throw new InvalidOperationException("请打开一个剪映窗口，并关闭额外的剪映窗口。当前找到 "+candidates.Count+" 个。");return candidates[0];
+            if(candidates.Count>1){if(waitForTransition)return null;throw new InvalidOperationException("当前找到 "+candidates.Count+" 个剪映窗口，请只保留一个后重试。");}
+            return candidates.Count==0?null:candidates[0];
         }
         internal static void Activate(IntPtr window){if(IsIconic(window))ShowWindow(window,9);SetForegroundWindow(window);}
+        internal static bool CanActivateForRetry(IntPtr window){return IsWindowVisible(window)&&IsWindowEnabled(window);}
+        internal static bool IsStartupForeground(IntPtr window){
+            if(window==IntPtr.Zero)return true;
+            try{using(var proc=Process.GetProcessById(ProcessId(window)))using(var current=Process.GetCurrentProcess())
+                return proc.Id==current.Id||String.Equals(proc.ProcessName,"JianyingPro",StringComparison.OrdinalIgnoreCase);}
+            catch(ArgumentException){return true;}catch(InvalidOperationException){return true;}
+        }
         internal static void CheckEscape(){if((GetAsyncKeyState(27)&0x8000)!=0)throw new OperationCanceledException("已按 Esc 停止。");}
         internal static void RequireForeground(IntPtr window){
             CheckEscape();
@@ -120,6 +135,8 @@ namespace Xiaolu.Jianying {
         }
         internal static void Wheel(OcrFrame frame,Point local,int delta){
             RequireForeground(frame.Window);Point screen=new Point(frame.Bounds.Left+local.X,frame.Bounds.Top+local.Y);
+            if(Bounds(frame.Window)!=frame.Bounds||GetAncestor(WindowFromPoint(screen),2)!=frame.Window)throw new InvalidOperationException("滚动区域已移动或被遮挡。");
+            SetCursorPos(screen.X,screen.Y);Thread.Sleep(60);RequireForeground(frame.Window);
             if(GetAncestor(WindowFromPoint(screen),2)!=frame.Window)throw new InvalidOperationException("滚动区域被遮挡。");
             SetCursorPos(screen.X,screen.Y);Send(new Input{Type=0,Data=new InputUnion{Mouse=new MouseInput{Flags=0x800,MouseData=unchecked((uint)delta)}}});
         }

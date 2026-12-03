@@ -7,6 +7,19 @@ using System;using System.IO;using System.Text;using System.Linq;using System.Co
             ShowImageMargin=false;ShowCheckMargin=false;BackColor=Color.White;
             Padding=new Padding(8,8,8,8);MinimumSize=new Size(MenuWidth,0);Renderer=new RoundedTrayRenderer();
         }
+        internal void FitToToolbarButton(Control button){
+            float scale=button.DeviceDpi/96f;
+            int inset=(int)Math.Round(7*scale), width=(int)Math.Round(208*scale);
+            int height=Math.Max((int)Math.Round(36*scale),button.Font.Height+inset*2);
+            SuspendLayout();
+            try{
+                Font=button.Font;
+                Padding=new Padding(inset);
+                MinimumSize=new Size(width,0);
+                foreach(ToolStripItem item in Items)
+                    item.Size=new Size(width-Padding.Horizontal,item is ToolStripSeparator?inset+2:height);
+            }finally{ResumeLayout(true);}
+        }
         internal void ApplyTheme(Palette value){
             palette=value??Palette.Find("浅樱粉");
             BackColor=palette.Surface;
@@ -14,7 +27,7 @@ using System;using System.IO;using System.Text;using System.Linq;using System.Co
             foreach(ToolStripItem item in Items){
                 item.ForeColor=Convert.ToString(item.Tag)=="exit"?Color.FromArgb(222,66,87):palette.Text;
                 var parent=item as ToolStripMenuItem;
-                if(parent!=null&&parent.DropDown is RoundedTrayMenu)((RoundedTrayMenu)parent.DropDown).ApplyTheme(palette);
+                if(parent!=null&&parent.HasDropDownItems&&parent.DropDown is RoundedTrayMenu)((RoundedTrayMenu)parent.DropDown).ApplyTheme(palette);
             }
         }
         internal static System.Drawing.Drawing2D.GraphicsPath Shape(Rectangle rect,int radius){

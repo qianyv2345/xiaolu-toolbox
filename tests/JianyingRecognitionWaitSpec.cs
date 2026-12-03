@@ -23,11 +23,15 @@ internal static class JianyingRecognitionWaitSpec {
         Check(!RecognitionWait.Ready(bare,editor),"lone inspector tab cannot confirm completion");
         var weak=Frame("字幕");weak.Words[1].score=.6;
         Check(!RecognitionWait.Ready(weak,editor),"weak detail is unknown");
-        int reads=0,resumes=0;await RecognitionWait.Run(t=>Task.FromResult(++reads<=4?bare:Frame("字幕")),editor,()=>true,Done,s=>{},false,"测试",CancellationToken.None,1,2000,
+        int reads=0,resumes=0;await RecognitionWait.Run((t,model,fresh)=>Task.FromResult(++reads<=4?bare:Frame("字幕")),editor,()=>true,Done,s=>{},false,"测试",CancellationToken.None,1,2000,
             t=>{resumes++;return Done(t);});
         Check(reads==6&&resumes==1,"four unknown samples park, manual resume requires two new confirmed frames");
+        var requests=new List<string>();
+        var states=new Queue<OcrFrame>(new[]{Frame("识别中"),Frame("识别中"),bare,bare,Frame("字幕"),Frame("字幕")});
+        await RecognitionWait.Run((t,model,fresh)=>{requests.Add(model+(fresh?"*":""));return Task.FromResult(states.Dequeue());},editor,()=>true,Done,s=>{},false,"测试",CancellationToken.None,1,2000);
+        Check(String.Join(",",requests)=="6*,6,6,6*,5*,6*","pending uses cache, two unknowns trigger v5 and completion reconfirms with fresh v6");
         using(var stop=new CancellationTokenSource()){
-            int seen=0;await Throws<OperationCanceledException>(()=>RecognitionWait.Run(t=>{seen++;return Task.FromResult(bare);},editor,()=>true,Done,s=>{},false,"测试",stop.Token,1,2000,
+            int seen=0;await Throws<OperationCanceledException>(()=>RecognitionWait.Run((t,model,fresh)=>{seen++;return Task.FromResult(bare);},editor,()=>true,Done,s=>{},false,"测试",stop.Token,1,2000,
                 t=>{stop.Cancel();return Task.FromCanceled(t);}),"pause can cancel");
             Check(seen==4,"cancelled pause does not observe or submit again");
         }
@@ -38,24 +42,24 @@ internal static class JianyingRecognitionWaitSpec {
             await Throws<InvalidOperationException>(()=>Task.FromResult(RecognitionWait.Ready(Frame(error),editor)),"error dialog stops: "+error);
         int observations=0,verified=0;
         var frames=new Queue<OcrFrame>(new[]{Frame("字幕"),Frame("识别中"),Frame("字幕"),null,Frame("字幕"),Frame("字幕")});
-        await RecognitionWait.Run(t=>{observations++;return Task.FromResult(frames.Dequeue());},editor,()=>true,t=>{verified++;return Done(t);},m=>{},false,"智能识别",CancellationToken.None,1,1000);
+        await RecognitionWait.Run((t,model,fresh)=>{observations++;return Task.FromResult(frames.Dequeue());},editor,()=>true,t=>{verified++;return Done(t);},m=>{},false,"智能识别",CancellationToken.None,1,1000);
         Check(observations==6&&verified==1,"pending and dialog disappearance reset consecutive confirmations");
         observations=verified=0;int focusChecks=0;bool waiting=false;
         frames=new Queue<OcrFrame>(new[]{Frame("字幕",true),Frame("字幕",true),Frame("识别中"),Frame("字幕"),Frame("字幕")});
-        await RecognitionWait.Run(t=>{observations++;return Task.FromResult(frames.Dequeue());},editor,()=>{focusChecks++;Check(verified==0,"no verification or subsequent mutation while away");return focusChecks>=3;},t=>{verified++;return Done(t);},m=>{if(m.Contains("等待你回到剪映"))waiting=true;},true,"文稿匹配",CancellationToken.None,1,1000);
+        await RecognitionWait.Run((t,model,fresh)=>{observations++;return Task.FromResult(frames.Dequeue());},editor,()=>{focusChecks++;Check(verified==0,"no verification or subsequent mutation while away");return focusChecks>=3;},t=>{verified++;return Done(t);},m=>{if(m.Contains("等待你回到剪映"))waiting=true;},true,"文稿匹配",CancellationToken.None,1,1000);
         Check(waiting&&observations==5&&verified==1,"background completion waits and rechecks actual pending screen after return");
         observations=verified=0;
         frames=new Queue<OcrFrame>(new[]{Frame("字幕",true),Frame("字幕",true),Frame("字幕",true),Frame("字幕"),Frame("字幕")});
-        await RecognitionWait.Run(t=>{observations++;return Task.FromResult(frames.Dequeue());},editor,()=>true,t=>{verified++;return Done(t);},m=>{},true,"智能识别",CancellationToken.None,1,1000);
+        await RecognitionWait.Run((t,model,fresh)=>{observations++;return Task.FromResult(frames.Dequeue());},editor,()=>true,t=>{verified++;return Done(t);},m=>{},true,"智能识别",CancellationToken.None,1,1000);
         Check(observations==5&&verified==1,"focus changing after background capture still requires two visible screen frames");
         using(var cancelled=new CancellationTokenSource()){
             observations=verified=0;
-            await Throws<OperationCanceledException>(()=>RecognitionWait.Run(t=>{observations++;return Task.FromResult(Frame("字幕",true));},editor,()=>false,t=>{verified++;return Done(t);},m=>{if(m.Contains("等待你回到剪映"))cancelled.Cancel();},true,"智能识别",cancelled.Token,1,1000),"cancel while waiting for user return");
+            await Throws<OperationCanceledException>(()=>RecognitionWait.Run((t,model,fresh)=>{observations++;return Task.FromResult(Frame("字幕",true));},editor,()=>false,t=>{verified++;return Done(t);},m=>{if(m.Contains("等待你回到剪映"))cancelled.Cancel();},true,"智能识别",cancelled.Token,1,1000),"cancel while waiting for user return");
             Check(verified==0&&observations==2,"cancel does not verify or continue export");
         }
-        await Throws<InvalidOperationException>(()=>RecognitionWait.Run(t=>Task.FromResult(Frame("字幕")),editor,()=>true,t=>{throw new InvalidOperationException("draft changed");},m=>{},true,"智能识别",CancellationToken.None,1,1000),"changed draft rejects completion");
-        await Throws<TimeoutException>(()=>RecognitionWait.Run(t=>Task.FromResult(Frame("识别中")),editor,()=>true,Done,m=>{},true,"智能识别",CancellationToken.None,1,10),"pending recognition times out");
-        await Throws<InvalidOperationException>(()=>RecognitionWait.Run(t=>{throw new InvalidOperationException("capture blank");},editor,()=>true,Done,m=>{},true,"智能识别",CancellationToken.None,1,1000),"capture failure never falls back to input");
+        await Throws<InvalidOperationException>(()=>RecognitionWait.Run((t,model,fresh)=>Task.FromResult(Frame("字幕")),editor,()=>true,t=>{throw new InvalidOperationException("draft changed");},m=>{},true,"智能识别",CancellationToken.None,1,1000),"changed draft rejects completion");
+        await Throws<TimeoutException>(()=>RecognitionWait.Run((t,model,fresh)=>Task.FromResult(Frame("识别中")),editor,()=>true,Done,m=>{},true,"智能识别",CancellationToken.None,1,10),"pending recognition times out");
+        await Throws<InvalidOperationException>(()=>RecognitionWait.Run((t,model,fresh)=>{throw new InvalidOperationException("capture blank");},editor,()=>true,Done,m=>{},true,"智能识别",CancellationToken.None,1,1000),"capture failure never falls back to input");
         var main=new DesktopWindow{Handle=editor,ProcessId=9};var dialog=new DesktopWindow{Handle=new IntPtr(52),ProcessId=9};var other=new DesktopWindow{Handle=new IntPtr(61),ProcessId=10};
         Check(JianyingWorkspace.RecognitionWindow(main,new[]{main,other})==main,"other application windows ignored");
         Check(JianyingWorkspace.RecognitionWindow(main,new[]{main,dialog,other})==dialog,"unique owned progress dialog observed");

@@ -31,6 +31,7 @@ namespace Xiaolu.Desktop {
         internal int FreezeShortcut;
         internal string FreezeConfigDirectory="";
         internal string Theme="浅樱粉",LastDirectory="",RuntimePath="";
+        internal string JianyingSource="",JianyingManuscripts="",JianyingOutput="";
         internal string XingJiangProjectsRoot=@"D:\2233bf",XingJiangTemplateDir=@"D:\2233bf\1模版",XingJiangExePath="",XingJiangTargetBin="__AUTO__";
         internal bool XingJiangAutoPushRender=true,XingJiangAutoImportOutputs=true,XingJiangAutoStartBatch=false;
         internal bool FreezeTemplateEnabledDefault=false,FreezeAudioAllowCreateDefault=true;
@@ -43,6 +44,7 @@ namespace Xiaolu.Desktop {
             var settings=new Settings();try{
                 if(File.Exists(FilePath)){
                     var data=ParseSettings(File.ReadAllText(FilePath,Encoding.UTF8));settings.AlwaysOnTop=Data.Bool(data,"alwaysOnTop");if(Data.Get(data,"importShortcut")!=null)settings.ImportShortcut=Data.Number(data,"importShortcut");settings.FreezeShortcut=Data.Number(data,"freezeShortcut");settings.FreezeConfigDirectory=Data.Text(data,"freezeConfigDirectory");settings.Theme=Palette.Find(Data.Text(data,"theme")).Name;settings.LastDirectory=Data.Text(data,"lastDirectory");settings.RuntimePath=Data.Text(data,"runtime");settings.Projects=Data.Obj(Data.Get(data,"projects"));
+                    settings.JianyingSource=Data.Text(data,"jianyingSource");settings.JianyingManuscripts=Data.Text(data,"jianyingManuscripts");settings.JianyingOutput=Data.Text(data,"jianyingOutput");
                     settings.WindowManagement=Data.Obj(Data.Get(data,"windowManagement"));
                     if(Data.Get(data,"xingJiangProjectsRoot")!=null)settings.XingJiangProjectsRoot=Data.Text(data,"xingJiangProjectsRoot");
                     if(Data.Get(data,"xingJiangTemplateDir")!=null)settings.XingJiangTemplateDir=Data.Text(data,"xingJiangTemplateDir");
@@ -68,7 +70,7 @@ namespace Xiaolu.Desktop {
             settings.baseline=Data.Obj(Data.Parse(Data.Serialize(settings.Values())));
             return settings;
         }
-        Dictionary<string,object> Values(){return Data.Obj(Data.Map("windowManagement",WindowManagement,"theme",Theme,"alwaysOnTop",AlwaysOnTop,"importShortcut",ImportShortcut,"freezeShortcut",FreezeShortcut,"freezeConfigDirectory",FreezeConfigDirectory,"lastDirectory",LastDirectory,"runtime",RuntimePath,"projects",Projects,"xingJiangProjectsRoot",XingJiangProjectsRoot,"xingJiangTemplateDir",XingJiangTemplateDir,"xingJiangExePath",XingJiangExePath,"xingJiangTargetBin",XingJiangTargetBin,"xingJiangAutoPushRender",XingJiangAutoPushRender,"xingJiangAutoImportOutputs",XingJiangAutoImportOutputs,"xingJiangAutoStartBatch",XingJiangAutoStartBatch,"freezeTemplateEnabledDefault",FreezeTemplateEnabledDefault,"freezeVideoTrackDefault",FreezeVideoTrackDefault,"freezeAudioTrackModeDefault",FreezeAudioTrackModeDefault,"freezeAudioTrackIndexDefault",FreezeAudioTrackIndexDefault,"freezeAudioTrackNameDefault",FreezeAudioTrackNameDefault,"freezeAudioAllowCreateDefault",FreezeAudioAllowCreateDefault,"freezeDurationModeDefault",FreezeDurationModeDefault));}
+        Dictionary<string,object> Values(){return Data.Obj(Data.Map("jianyingSource",JianyingSource,"jianyingManuscripts",JianyingManuscripts,"jianyingOutput",JianyingOutput,"windowManagement",WindowManagement,"theme",Theme,"alwaysOnTop",AlwaysOnTop,"importShortcut",ImportShortcut,"freezeShortcut",FreezeShortcut,"freezeConfigDirectory",FreezeConfigDirectory,"lastDirectory",LastDirectory,"runtime",RuntimePath,"projects",Projects,"xingJiangProjectsRoot",XingJiangProjectsRoot,"xingJiangTemplateDir",XingJiangTemplateDir,"xingJiangExePath",XingJiangExePath,"xingJiangTargetBin",XingJiangTargetBin,"xingJiangAutoPushRender",XingJiangAutoPushRender,"xingJiangAutoImportOutputs",XingJiangAutoImportOutputs,"xingJiangAutoStartBatch",XingJiangAutoStartBatch,"freezeTemplateEnabledDefault",FreezeTemplateEnabledDefault,"freezeVideoTrackDefault",FreezeVideoTrackDefault,"freezeAudioTrackModeDefault",FreezeAudioTrackModeDefault,"freezeAudioTrackIndexDefault",FreezeAudioTrackIndexDefault,"freezeAudioTrackNameDefault",FreezeAudioTrackNameDefault,"freezeAudioAllowCreateDefault",FreezeAudioAllowCreateDefault,"freezeDurationModeDefault",FreezeDurationModeDefault));}
         internal object Project(string id){object value;return Projects.TryGetValue(id,out value)?value:Data.Map();}
     }
     internal sealed class BackendCommandException:InvalidOperationException {
@@ -84,7 +86,7 @@ namespace Xiaolu.Desktop {
         internal ResolveBackend(Settings preferences){settings=preferences;recovery=new SyncRecovery(Send,()=>generation,WriteLog);}
         internal static void Extract(){
             Directory.CreateDirectory(Payload);Directory.CreateDirectory(Logs);
-            foreach(string name in new[]{"bootstrap.lua","bridge.lua","core.lua","json.lua","video_overlay.lua","freeze_frame.lua","freeze_template.lua","audio_stems.lua","timeline_qc.lua","subtitle_jobs.lua","cut_handles.lua","bin_sort.lua","BatchMediaCopy.ps1","toolbox-icon.ico"}){
+            foreach(string name in new[]{"bootstrap.lua","bridge.lua","core.lua","json.lua","video_overlay.lua","freeze_frame.lua","freeze_template.lua","audio_stems.lua","timeline_qc.lua","subtitle_jobs.lua","cut_handles.lua","bin_sort.lua","episode_duration.lua","episode_scene_cuts.lua","BatchMediaCopy.ps1","toolbox-icon.ico"}){
                 using(var input=Assembly.GetExecutingAssembly().GetManifestResourceStream("Payload."+name)){
                     if(input==null)throw new IOException("缺少程序组件："+name);
                     byte[] bytes;using(var ms=new MemoryStream()){input.CopyTo(ms);bytes=ms.ToArray();}
@@ -131,6 +133,8 @@ namespace Xiaolu.Desktop {
             var info=new ProcessStartInfo(runtime,"-l lua \""+Path.Combine(Payload,"bootstrap.lua")+"\""){
                 UseShellExecute=false,CreateNoWindow=true,RedirectStandardInput=true,RedirectStandardOutput=true,RedirectStandardError=true,StandardOutputEncoding=Encoding.UTF8,StandardErrorEncoding=Encoding.UTF8,WorkingDirectory=Path.GetDirectoryName(runtime)};
             info.EnvironmentVariables["XIAOLU_PAYLOAD"]=Payload;
+            string overwriteFolder=Directory.CreateDirectory(Path.Combine(Root,"render-overwrites")).FullName;
+            info.EnvironmentVariables["XIAOLU_OVERWRITES_UTF8"]=BitConverter.ToString(Encoding.UTF8.GetBytes(overwriteFolder)).Replace("-","");
             var child=new Process{StartInfo=info,EnableRaisingEvents=true};worker=child;
             child.OutputDataReceived+=(s,e)=>ReadLine(e.Data);child.ErrorDataReceived+=(s,e)=>WriteLog(e.Data);
             child.Exited+=(s,e)=>{
@@ -164,6 +168,10 @@ namespace Xiaolu.Desktop {
             await gate.WaitAsync();
             try{
                 if(action=="sync_stop")recovery.Cancel(projectId);
+                if(action=="export"){
+                    Directory.CreateDirectory(DeliveryReports.Root);
+                    Data.Obj(args)["reportRoot"]=DeliveryReports.Root;
+                }
                 Start();return await recovery.Execute(action,projectId??"",args??Data.Map());
             }finally{gate.Release();}
         }

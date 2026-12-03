@@ -29,23 +29,52 @@ namespace Xiaolu.Desktop {
             internal string Video="",Image="",VideoResult="",ImageResult="",VideoIssue="",ImageIssue="";
             internal bool ManualVideo,ManualImage;
         }
-        async void OpenVideoOverlay(bool fusion=false){
+        async void OpenVideoOverlay(){
             if(busy||polling){SetStatus("正在处理其他任务，请稍候。");return;}
             try{
                 Chosen();busy=true;ApplySnapshot(await Backend.Call("snapshot",""));
-                using(var dialog=fusion?CreateFusionOverlayDialog(Chosen().OrderBy(t=>t.Name,new NaturalComparer()).ToList(),CurrentId):CreateVideoOverlayDialog())
-                    dialog.ShowDialog(this);
-            }catch(Exception error){SetStatus(error.Message);Notify(fusion?"AI 标记":"素材上轨",error.Message);}finally{busy=false;}
+                using(var dialog=CreateVideoOverlayDialog())dialog.ShowDialog(this);
+            }catch(Exception error){SetStatus(error.Message);Notify("素材上轨",error.Message);}finally{busy=false;}
         }
         internal Form CreateVideoOverlayDialog(){
             var selected=Chosen().OrderBy(t=>t.Name,new NaturalComparer()).ToList();
             string project=CurrentId;
             var dialog=UI.Dialog(this,"素材上轨",1120,740);
             dialog.MinimumSize=new Size(900,620);
-            var layout=UI.Stack(dialog,48,48,48,48,48,0,48,55,54);
-            var directory=UI.Text();directory.Name="OverlayDirectory";
+            var shell=UI.Stack(dialog,54,0);
+            var tabs=new SplitToolbarPanel();
+            var mediaTab=UI.Button("视频／图片",null,134);mediaTab.Navigation=true;
+            var markerTab=UI.Button("AI 标记",null,112);markerTab.Navigation=true;
+            tabs.LeftBar.Controls.AddRange(new Control[]{mediaTab,markerTab});
             var video=new SoftCheckBox{Text="视频（仅画面）",Checked=true,AutoSize=false,Size=new Size(150,36),Name="OverlayVideo"};
             var image=new SoftCheckBox{Text="图片（铺满）",AutoSize=false,Size=new Size(145,36),Name="OverlayImage"};
+            tabs.RightBar.Controls.AddRange(new Control[]{video,image});
+            shell.Controls.Add(tabs,0,0);
+            var content=new Panel{Dock=DockStyle.Fill,Margin=Padding.Empty};
+            var mediaPage=new Panel{Dock=DockStyle.Fill,Name="OverlayMediaPage"};
+            var markerPage=new Panel{Dock=DockStyle.Fill,Visible=false,Name="OverlayMarkerPage"};
+            content.Controls.AddRange(new Control[]{mediaPage,markerPage});
+            shell.Controls.Add(content,0,1);
+            var mediaClose=UI.Button("关闭",(s,e)=>dialog.Close(),100);
+            var markerClose=UI.Button("关闭",(s,e)=>dialog.Close(),100);
+            BuildMediaOverlayPage(dialog,mediaPage,selected,project,video,image,markerTab,mediaClose);
+            BuildFusionOverlayPage(dialog,markerPage,selected,project,mediaTab,markerClose);
+            Action<bool> selectMarker=marker=>{
+                mediaTab.Active=!marker;markerTab.Active=marker;
+                mediaPage.Visible=!marker;markerPage.Visible=marker;
+                tabs.RightBar.Visible=!marker;
+                dialog.CancelButton=marker?markerClose:mediaClose;
+                tabs.PerformLayout();
+            };
+            mediaTab.Click+=(s,e)=>selectMarker(false);
+            markerTab.Click+=(s,e)=>selectMarker(true);
+            selectMarker(false);StyleDialog(dialog);return dialog;
+        }
+        void BuildMediaOverlayPage(Form dialog,Panel page,List<Timeline> selected,string project,SoftCheckBox video,
+            SoftCheckBox image,SoftButton markerTab,SoftButton close){
+            var layout=UI.Stack(page,48,48,48,48,0,48,55,54);
+            layout.Padding=Padding.Empty;
+            var directory=UI.Text();directory.Name="OverlayDirectory";
             var matching=UI.Combo(210,"同名／集数匹配","按数字顺序匹配");matching.Name="OverlayMatching";
             var mode=UI.Combo(300,"已有内容上方第一条空轨道","最上方空视频轨（否则新建）","始终新建最上方视频轨","指定视频轨");mode.Name="OverlayVideoMode";
             var imageMode=UI.Combo(300,"已有内容上方第一条空轨道","自动放在视频上方的空轨道","始终新建最上方视频轨","指定视频轨");imageMode.Name="OverlayImageMode";
@@ -63,7 +92,7 @@ namespace Xiaolu.Desktop {
             }
             string token="",sharedImage="",matchedDirectory="";
             bool running=false,readingDirectory=false,expanded=false;
-            var preview=UI.Button("检查并预览",null,140);
+            var preview=UI.Button("检查并预览",null,140);preview.Name="OverlayPreview";
             var apply=UI.Button("执行素材上轨",null,160,true);
             var status=new Label{Dock=DockStyle.Fill,AutoEllipsis=true};
             var details=UI.Button("轨道设置 ▸",null,120);
@@ -129,7 +158,7 @@ namespace Xiaolu.Desktop {
             };
             var browse=UI.Button("选择目录",async(s,e)=>{
                 try{
-                    string path=PathPicker.ChooseFolder(dialog,"选择素材目录",directory.Text,Preferences.LastDirectory);
+                    string path=await PathPicker.ChooseFolderAsync(dialog,"选择素材目录",directory.Text,Preferences.LastDirectory);
                     if(path!=null){directory.Text=path;await match();}
                 }catch(Exception error){if(!dialog.IsDisposed)status.Text=error.Message;}
             },122);
@@ -162,7 +191,6 @@ namespace Xiaolu.Desktop {
             },150);
             var selectedLabel=UI.Label("选中行",165);
             selectedLabel.AutoEllipsis=true;
-            var close=UI.Button("关闭",(s,e)=>dialog.Close(),100);
             update=()=>{
                 bool idle=!running&&!readingDirectory;
                 bool hasType=video.Checked||image.Checked;
@@ -176,11 +204,11 @@ namespace Xiaolu.Desktop {
                 commonImage.Enabled=idle&&image.Checked;
                 preview.Enabled=idle&&hasType&&grid.Rows.Cast<DataGridViewRow>().All(r=>matched((OverlayRow)r.Tag));
                 apply.Enabled=idle&&token!="";
-                close.Enabled=idle;
+                close.Enabled=markerTab.Enabled=idle;
                 details.Text=expanded?"轨道设置 ▾":"轨道设置 ▸";
                 float trackRowHeight=(float)Math.Round(48*dialog.DeviceDpi/96f);
-                layout.RowStyles[3].Height=expanded&&video.Checked?trackRowHeight:0;
-                layout.RowStyles[4].Height=expanded&&image.Checked?trackRowHeight:0;
+                layout.RowStyles[2].Height=expanded&&video.Checked?trackRowHeight:0;
+                layout.RowStyles[3].Height=expanded&&image.Checked?trackRowHeight:0;
                 videoPosition.Visible=expanded&&video.Checked;
                 imagePosition.Visible=expanded&&image.Checked;
                 mode.Enabled=idle&&video.Checked;imageMode.Enabled=idle&&image.Checked;
@@ -280,18 +308,18 @@ namespace Xiaolu.Desktop {
                 }catch(Exception error){status.Text="未确认完成，请检查时间线后重新预览："+error.Message;}
                 finally{running=false;update();}
             };
-            layout.Controls.Add(UI.Row(UI.Label("素材类型",88),video,image),0,0);
-            layout.Controls.Add(UI.FlexRow(new Control[]{UI.Label("素材目录",88),directory,browse},0,100,0),0,1);
-            layout.Controls.Add(UI.Row(UI.Label("匹配方式",88),matching,rematch,details),0,2);
-            layout.Controls.Add(videoPosition,0,3);
-            layout.Controls.Add(imagePosition,0,4);
-            layout.Controls.Add(grid,0,5);
-            layout.Controls.Add(UI.Row(selectedLabel,manualVideo,manualImage,commonImage),0,6);
-            layout.Controls.Add(status,0,7);
-            layout.Controls.Add(UI.Row(preview,apply,close),0,8);
-            dialog.CancelButton=close;dialog.DpiChanged+=(s,e)=>update();
+            layout.Controls.Add(UI.FlexRow(new Control[]{UI.Label("素材目录",88),directory,browse},0,100,0),0,0);
+            layout.Controls.Add(UI.Row(UI.Label("匹配方式",88),matching,rematch,details),0,1);
+            layout.Controls.Add(videoPosition,0,2);
+            layout.Controls.Add(imagePosition,0,3);
+            layout.Controls.Add(grid,0,4);
+            layout.Controls.Add(UI.Row(selectedLabel,manualVideo,manualImage,commonImage),0,5);
+            layout.Controls.Add(status,0,6);
+            layout.Controls.Add(UI.Row(preview,apply,close),0,7);
+            dialog.DpiChanged+=(s,e)=>update();
+            page.VisibleChanged+=(s,e)=>{if(!page.Visible&&token!=""&&!dialog.Disposing)refreshOptions();};
             dialog.FormClosing+=(s,e)=>{if(running||readingDirectory)e.Cancel=true;};
-            refreshOptions();StyleDialog(dialog);return dialog;
+            refreshOptions();
         }
     }
 }

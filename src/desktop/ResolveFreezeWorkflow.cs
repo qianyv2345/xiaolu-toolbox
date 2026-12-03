@@ -222,11 +222,11 @@ namespace Xiaolu.Desktop {
             bool submitting=false;
             try{
                 await RequireDurationDialog(dialog);int generation=resumeGeneration;
-                var frame=await ocr.Observe(dialog.Handle,token);var field=DurationField(frame);
+                var frame=await ocr.Observe(dialog.Handle,token,model:5);var field=DurationField(frame);
                 await RequireDurationDialog(dialog);if(generation!=resumeGeneration)throw new DurationDialogLostException();
                 NativeDesktop.Click(frame,field);NativeDesktop.Key(dialog.Handle,65,17);NativeDesktop.Text(dialog.Handle,durationTimecode);NativeDesktop.Key(dialog.Handle,9);await Task.Delay(160,token);
                 await RequireDurationDialog(dialog);if(generation!=resumeGeneration)throw new DurationDialogLostException();
-                frame=await ocr.Observe(dialog.Handle,token);if(DurationValue(DurationField(frame).text)!=durationTimecode)throw new InvalidOperationException("目标时长未回读一致，尚未提交。");
+                frame=await ocr.Observe(dialog.Handle,token,model:5);if(DurationValue(DurationField(frame).text)!=durationTimecode)throw new InvalidOperationException("目标时长未回读一致，尚未提交。");
                 var apply=DurationApply(frame);await RequireDurationDialog(dialog);await step("before_duration");await RequireDurationDialog(dialog);
                 if(generation!=resumeGeneration)throw new DurationDialogLostException();
                 // Once a click may have been sent, only final read-side checks

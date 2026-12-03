@@ -12,7 +12,7 @@ namespace Xiaolu.Desktop {
     internal sealed partial class MainForm {
         static readonly string[][] QualitySwitches={
             new[]{"names","集数命名与重复"},new[]{"subtitle","字幕轨存在"},new[]{"gaps","全轨画面空隙"},
-            new[]{"overlaps","视频同轨重叠"},new[]{"subtitleTiming","字幕时长与重叠"},new[]{"dialogue","对白轨角色"}
+            new[]{"overlaps","视频同轨重叠（仅手动）"},new[]{"subtitleTiming","字幕时长与重叠"},new[]{"dialogue","对白轨角色"}
         };
         static readonly string[][] QualityFields={
             new[]{"width","画面宽度"},new[]{"height","画面高度"},new[]{"fps","帧率"},
@@ -21,7 +21,7 @@ namespace Xiaolu.Desktop {
         Dictionary<string,object> QualityRules(string projectId){
             var saved=Data.Obj(Data.Get(Preferences.Project(projectId),"qualityRules"));
             var rules=new Dictionary<string,object>(saved);
-            foreach(var field in QualitySwitches)if(!rules.ContainsKey(field[0]))rules[field[0]]=field[0]!="dialogue";
+            foreach(var field in QualitySwitches)if(!rules.ContainsKey(field[0]))rules[field[0]]=field[0]!="dialogue"&&field[0]!="overlaps";
             return rules;
         }
         bool EditQualityRules(Form owner,string projectId,Dictionary<string,object> rules,Func<string,object,Task<object>> call){

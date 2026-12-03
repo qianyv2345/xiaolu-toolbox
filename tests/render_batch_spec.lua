@@ -96,7 +96,7 @@ check(stopped and #results==0 and f.adds==0 and f.current==f.original,'pre-cance
 f=fixture(1);stop=false
 results,warnings,stopped=M.queue_configs(f.project,f.entries,{{preset='A'}},function() stop=true end,f.check,function() return stop end)
 check(stopped and #results==1,'stop after final addition still suppresses automatic rendering')
-local root=M.job(assert(os.getenv('TEMP')),'XiaoluRenderSpec_')
+local root=M.job(os.getenv('SYNC_TEST_ROOT') or assert(os.getenv('TEMP')),'XiaoluRenderSpec_')
 local exported={}
 local xml='<SyRecordInfo><FieldsBlob>0000000100000000</FieldsBlob><RecordFormatType>mp4</RecordFormatType><FormatOption>-1</FormatOption>'
     ..'<RenderAtSourceResolution>false</RenderAtSourceResolution><FormatWidth>854</FormatWidth><FormatHeight>480</FormatHeight></SyRecordInfo>'
@@ -147,19 +147,25 @@ xml=originalXml
 f=fixture(2);xml=xml:gsub('854','invalid')
 ok=pcall(M.queue_configs,f.project,f.entries,{{preset='A'}},nil,f.check,nil,resolve,root)
 check(not ok and f.adds==0 and #f.switches==0 and not M.exists(exported[#exported]),'invalid custom settings abort before queue changes and clean up')
-local function withOutputs()
-    local case=fixture(1)
+local function withOutputs(count)
+    local case=fixture(count or 1)
+    case.project.GetCurrentRenderMode=function() return 1 end
     case.project.GetCurrentRenderFormatAndCodec=function() return {format='mp4'} end
     case.project.GetRenderJobStatus=function(_,id) return {JobStatus=case.oldStatus or 'Ready'} end
     local add=case.project.AddRenderJob
     case.project.AddRenderJob=function()
         local id=add()
         local job=case.jobs[#case.jobs]
-        job.TargetDir=first
+        job.TargetDir=case.settings.TargetDir or first
         job.OutputFilename=case.nativeName or case.settings.CustomName..'.mp4'
+        job.replace=case.settings.ReplaceExistingFilesInPlace
         return id
     end
     case.queue=function() return case.run({{preset='A',target=first}}) end
+    case.review=function(accepted,configs)
+        return M.queue_configs(case.project,case.entries,configs or {{preset='A',target=first}},
+            nil,case.check,nil,nil,nil,accepted or {},root,'fixture')
+    end
     return case
 end
 local path=first..'\\时间线1.mp4'
@@ -181,5 +187,102 @@ M.delete_temp_file(path)
 f.jobs[#f.jobs+1]={JobId='newer',TargetDir=first,OutputFilename='时间线1.mp4'}
 allowed,reason=pcall(M.start_render_batch,f.project,results,1)
 check(not allowed and tostring(reason):find('相同输出',1,true),'new competing job between queue and start blocks dispatch')
+-- Real temporary output files, simulated Resolve queue and encoder.
+assert(M.write_new(path,'old movie'))
+local otherPath=second..'\\时间线1.mp4'
+assert(M.write_new(otherPath,'other version'))
+f=withOutputs(2)
+local paired={{preset='A',target=first},{preset='A',target=second}}
+local reviewed,gate
+results,_,_,gate=f.review({},paired)
+check(#results==0 and f.adds==0 and #gate.conflicts==2 and gate.gateStatus=='existingFiles','all conflicts across directories are presented before the first job')
+check(gate.conflicts[1].path==path and gate.conflicts[2].path==otherPath and M.read_text(path)=='old movie','review lists the actual preset filename without touching it')
+reviewed=gate.conflicts
+results,_,_,gate=f.review({reviewed[1]},paired)
+check(gate.gateStatus=='existingFiles' and f.adds==0,'consent for one absolute path cannot cover the same filename in another directory')
+results,_,_,gate=f.review({{path=path,signature=reviewed[1].signature,preset='B',timelineId='1'}})
+check(gate.gateStatus=='existingFiles' and f.adds==0,'review is also bound to the preset')
+results,_,_,gate=f.review(reviewed,paired)
+check(not gate and #results==4 and results[1].finalPath==path and not results[2].finalPath and results[3].finalPath==otherPath and not results[4].finalPath,'only confirmed paths get private render destinations')
+check(f.jobs[1].OutputFilename=='时间线1.mp4' and f.jobs[1].TargetDir~=first and f.jobs[2].TargetDir==first,'queue keeps final filenames and isolates only replacements')
+check(M.read_text(path)=='old movie' and M.read_text(otherPath)=='other version','queueing preserves both old files')
+local starts=0
+f.project.StartRendering=function(_,ids) starts=starts+1;return #ids==4 end
+check(M.start_render_batch(f.project,results,4) and starts==1,'automatic start accepts only new job IDs')
+local decode=dofile('src/connectors/resolve/json.lua')
+local function finish(case,job,project,module)
+    return (module or M).finish_render_replacement(case.project,project or 'fixture',job,root,decode,case.check)
+end
+local held=f.jobs[1]
+assert(M.write_new(results[1].outputPath,'rendered first'))
+local fresh=withOutputs();fresh.jobs={held}
+local _,_,_,occupiedGate=fresh.review(reviewed)
+check(occupiedGate and occupiedGate.gateStatus=='outputConflict','pending staged job reserves the final path')
+check(finish(f,held)=='waiting' and M.read_text(path)=='old movie','pending jobs cannot publish')
+f.oldStatus='失败';check(finish(f,held)=='paused' and M.read_text(path)=='old movie','encoder failure preserves existing file')
+f.oldStatus='取消';check(finish(f,held)=='paused' and M.exists(results[1].outputPath),'cancellation preserves both files')
+f.oldStatus='完成'
+check(finish(f,held,'other')=='untracked' and M.read_text(path)=='old movie','approvals are project-specific')
+check(finish(f,{JobId='foreign',TargetDir=held.TargetDir,OutputFilename=held.OutputFilename})=='untracked','another job cannot reuse an approval')
+check(not pcall(finish,f,{JobId=held.JobId,TargetDir=held.TargetDir,OutputFilename='changed.mp4'}),'queue filename changes cannot redirect a replacement')
+local reloaded=dofile('src/connectors/resolve/core.lua')
+check(finish(f,held,nil,reloaded)=='done' and M.read_text(path)=='rendered first' and not M.exists(held.TargetDir),'restart publishes a verified replacement and cleans its stage')
+check(finish(f,held)=='untracked','completed job publishes exactly once')
+M.delete_temp_file(otherPath);assert(M.write_new(otherPath,'changed by editor'))
+assert(M.write_new(results[3].outputPath,'new second'))
+local okChange,detail=pcall(finish,f,f.jobs[3])
+check(not okChange and tostring(detail):find('已变化',1,true) and M.read_text(otherPath)=='changed by editor' and M.read_text(results[3].outputPath)=='new second','external edit preserves both versions')
+local _,token=M.render_stage_parent(f.jobs[3].TargetDir)
+M.delete_temp_file(results[3].outputPath);M.delete_temp_file(root..'\\'..token..'.json');assert(M.delete_temp_dir(f.jobs[3].TargetDir))
+check(not pcall(M.start_render_batch,f.project,results,4) and starts==1,'changed output stops automatic rendering')
+f=withOutputs();results,_,_,gate=f.review(reviewed)
+check(gate and gate.gateStatus=='existingFiles' and f.adds==0,'files changed after prompt require another confirmation')
+reviewed=gate.conflicts
+f=withOutputs();f.jobs={{JobId='pending',TargetDir=first,OutputFilename='时间线1.mp4'}}
+results,_,_,gate=f.review(reviewed);check(gate.gateStatus=='outputConflict' and f.adds==0 and #f.jobs==1,'disk approval cannot replace a pending job')
+f.jobs={};results,_,_,gate=f.review(reviewed,{{preset='A',target=first},{preset='B',target=first}})
+check(gate.gateStatus=='outputConflict' and f.adds==0,'two jobs cannot claim one output')
+f.project.GetCurrentRenderMode=function() return 0 end
+results,_,_,gate=f.review(reviewed);check(gate.gateStatus=='outputConflict' and f.adds==0,'single-file approval cannot cover individual clips')
+f=withOutputs();f.nativeName='另一文件.mp4'
+f.project.DeleteRenderJob=function(_,id) assert(id=='job1');f.jobs={};return true end
+results=f.review(reviewed);check(results[1].status=='failed' and not results[1].jobId and #f.jobs==0,'mismatched output withdraws only newly created job')
+f=withOutputs();local baseSet=f.project.SetRenderSettings
+f.project.SetRenderSettings=function(p,settings)
+    if settings.ReplaceExistingFilesInPlace~=nil then return false end
+    return baseSet(p,settings)
+end
+results=f.review(reviewed)
+check(results[1].status=='ok' and f.adds==1 and f.settings.TargetDir==first,'Resolve rejecting native overwrite queues and restores normal directory')
+f.oldStatus='Complete'
+check(not pcall(finish,f,f.jobs[1]) and M.read_text(path)=='rendered first','missing output cannot replace original')
+assert(M.write_new(results[1].outputPath,''))
+check(not pcall(finish,f,f.jobs[1]) and M.read_text(path)=='rendered first','zero-byte output cannot replace original')
+M.delete_temp_file(results[1].outputPath);assert(M.write_new(results[1].outputPath,'complete file'))
+local ffi=require('ffi');local win=ffi.load('kernel32');local function wide(s)
+    local w=ffi.new('wchar_t[?]',#s+1);assert(win.MultiByteToWideChar(65001,8,s,#s,w,#s)>0);return w
+end
+local lock=win.CreateFileW(wide(path),0x80000000,1,nil,3,0x80,nil)
+assert(lock~=ffi.cast('void*',-1))
+local busy,why=pcall(finish,f,f.jobs[1]);win.CloseHandle(lock)
+check(not busy and tostring(why):find('替换成片失败',1,true) and M.read_text(path)=='rendered first','locked destination preserves both files')
+check(finish(f,f.jobs[1])=='done' and M.read_text(path)=='complete file','retries successfully after unlock')
+local episodes={'35','36','37','38','39','40','59','60','61','62','63'}
+f=withOutputs(#episodes);local regularSet=f.project.SetRenderSettings
+f.project.SetRenderSettings=function(p,s) return s.ReplaceExistingFilesInPlace==nil and regularSet(p,s) end
+for i,name in ipairs(episodes) do f.entries[i].name=name;assert(M.write_new(first..'\\'..name..'.mp4','original '..name)) end
+results,_,_,gate=f.review({})
+check(gate.gateStatus=='existingFiles' and #gate.conflicts==11 and f.adds==0,'all eleven existing episodes are reviewed together before adding')
+results=f.review(gate.conflicts)
+f.project.StartRendering=function(_,ids) return #ids==11 end
+check(#results==11 and M.start_render_batch(f.project,results,11),'all eleven confirmed episodes queue and start despite rejection of the old flag')
+f.oldStatus='Complete'
+for i,name in ipairs(episodes) do
+    local out=first..'\\'..name..'.mp4'
+    assert(M.write_new(results[i].outputPath,'completed '..name))
+    check(finish(f,f.jobs[i])=='done' and M.read_text(out)=='completed '..name,'publishes only the approved output for '..name)
+    M.delete_temp_file(out)
+end
+M.delete_temp_file(path);M.delete_temp_file(otherPath)
 assert(M.delete_temp_dir(first) and M.delete_temp_dir(second) and M.delete_temp_dir(root))
 print('PASS '..checks..' render batch checks')

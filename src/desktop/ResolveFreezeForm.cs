@@ -299,7 +299,7 @@ namespace Xiaolu.Desktop {
                 finally{readingKeys=false;if(!form.IsDisposed)enable(true);}
             };
             read.Click+=async(s,e)=>await load();
-            select.Click+=async(s,e)=>{try{string path=PathPicker.ChooseFolder(form,"选择达芬奇 Preferences 配置目录",directory);if(path!=null){directory=path;await load();}}catch(Exception error){if(!form.IsDisposed)details.Editor.Text=error.Message;}};
+            select.Click+=async(s,e)=>{try{string path=await PathPicker.ChooseFolderAsync(form,"选择达芬奇 Preferences 配置目录",directory);if(path!=null){directory=path;await load();}}catch(Exception error){if(!form.IsDisposed)details.Editor.Text=error.Message;}};
 
             Func<System.Threading.Tasks.Task> refreshCatalog=async()=>{
                 var cat=await Backend.Call("freeze_template_catalog",projectId);

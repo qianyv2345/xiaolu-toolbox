@@ -19,30 +19,33 @@ namespace Xiaolu.Jianying {
         void Log(string text){Directory.CreateDirectory(session);File.AppendAllText(Path.Combine(session,"automation.log"),DateTime.Now.ToString("O")+" "+text+Environment.NewLine,new UTF8Encoding(false));report(text);}
         static async Task Pause(int milliseconds,CancellationToken token){await Task.Delay(milliseconds,token);}
         async Task<OcrFrame> Main(CancellationToken token){return await ocr.Observe(editor.Handle,token);}
-        internal static async Task<T> RetryObservation<T>(Func<bool,Task<T>> observe,Action<string> progress,Func<CancellationToken,Task> resume,CancellationToken token,int delayMilliseconds=250){
+        internal static async Task<T> RetryObservation<T>(Func<bool,int,Task<T>> observe,Action<string> progress,Func<CancellationToken,Task> resume,CancellationToken token,int delayMilliseconds=250){
             const int retries=3;
             bool fresh=false;
             for(int attempt=0;;attempt++){
                 token.ThrowIfCancellationRequested();
                 string failure;
                 try{
-                    var result=await observe(fresh);token.ThrowIfCancellationRequested();return result;
+                    var result=await observe(fresh,LocalOcr.ModelForMisses(attempt));token.ThrowIfCancellationRequested();return result;
                 }catch(OcrSampleException error){
                     if(attempt==retries&&resume==null)throw;
                     failure=error.Message;
                 }
                 token.ThrowIfCancellationRequested();fresh=true;
                 if(attempt<retries){
-                    progress(failure+" 正在自动重试 "+(attempt+1)+" / "+retries);
+                    progress("正在用 OCR v"+LocalOcr.ModelForMisses(attempt+1)+" 重新读取（"+(attempt+1)+" / "+retries+"）。"+failure);
                     await Pause(delayMilliseconds<<attempt,token);continue;
                 }
-                progress(failure+" 请点「重试」后回到原剪映窗口。");
+                progress(failure+" 请点「重试当前步骤」继续核对。");
                 await resume(token);attempt=-1;
             }
         }
         async Task AwaitObservationRetry(IntPtr window,CancellationToken token){
             await ResumeObservation(token);
-            Log("等待回到原剪映窗口，再重新核对画面");
+            token.ThrowIfCancellationRequested();
+            if(NativeDesktop.ProcessId(window)!=editor.ProcessId)throw new InvalidOperationException("原剪映窗口已关闭。");
+            if(NativeDesktop.CanActivateForRetry(window))NativeDesktop.Activate(window);
+            Log("等待原剪映窗口就绪，继续当前步骤");
             while(NativeDesktop.GetForegroundWindow()!=window){
                 token.ThrowIfCancellationRequested();NativeDesktop.CheckEscape();
                 if(NativeDesktop.ProcessId(window)!=editor.ProcessId)throw new InvalidOperationException("原剪映窗口已关闭。");
@@ -50,17 +53,17 @@ namespace Xiaolu.Jianying {
             }
             token.ThrowIfCancellationRequested();NativeDesktop.RequireForeground(window);
         }
-        Task<T> VerifyObservation<T>(IntPtr window,Func<bool,Task<T>> observe,CancellationToken token){
+        Task<T> VerifyObservation<T>(IntPtr window,Func<bool,int,Task<T>> observe,CancellationToken token){
             Func<CancellationToken,Task> resume=null;
             if(ResumeObservation!=null)resume=retryToken=>AwaitObservationRetry(window,retryToken);
             return RetryObservation(observe,Log,resume,token);
         }
         Task<OcrFrame> VerifyFrame(IntPtr window,Action<OcrFrame> verify,CancellationToken token){
-            return VerifyObservation(window,async fresh=>{var frame=await ocr.Observe(window,token,fresh:fresh);verify(frame);return frame;},token);
+            return VerifyObservation(window,async (fresh,model)=>{var frame=await ocr.Observe(window,token,fresh:fresh,model:model);verify(frame);return frame;},token);
         }
         async Task<OcrFrame> WaitMain(Func<OcrFrame,bool> ready,string step,CancellationToken token){
-            Log(step);DateTime end=DateTime.UtcNow.AddSeconds(12);
-            do{var frame=await Main(token);if(ready(frame))return frame;await Pause(150,token);}while(DateTime.UtcNow<end);
+            Log(step);DateTime end=DateTime.UtcNow.AddSeconds(12);int misses=0;
+            do{var frame=await ocr.Observe(editor.Handle,token,fresh:misses>0,model:LocalOcr.ModelForMisses(misses++));if(ready(frame))return frame;await Pause(150,token);}while(DateTime.UtcNow<end);
             throw new TimeoutException(step+"超时，当前界面未就绪。");
         }
         async Task ClickText(IntPtr window,string text,Rectangle? region,CancellationToken token,bool contains=false){var frame=await ocr.Observe(window,token);NativeDesktop.Click(frame,frame.Need(text,region,contains));await Pause(220,token);}
@@ -92,16 +95,27 @@ namespace Xiaolu.Jianying {
                 token.ThrowIfCancellationRequested();
                 var windows=NativeDesktop.Windows(editor.ProcessId).Where(matches).ToArray();
                 if(windows.Length>1)throw new InvalidOperationException("找到多个相同对话框，已停止。");
-                if(windows.Length==1){await Pause(120,token);NativeDesktop.RequireForeground(windows[0].Handle);return windows[0];}
+                if(windows.Length==1){
+                    var active=NativeDesktop.GetForegroundWindow();
+                    if(active==windows[0].Handle){NativeDesktop.RequireForeground(active);return windows[0];}
+                    if(!NativeDesktop.IsStartupForeground(active))NativeDesktop.RequireForeground(windows[0].Handle);
+                }
                 await Pause(120,token);
             }
             throw new TimeoutException("等待剪映对话框超时。");
         }
-        internal async Task Prepare(CancellationToken token){
+        Task<OcrFrame> ReadReadyMain(Func<OcrFrame,bool> ready,CancellationToken token){
+            return JianyingLauncher.WaitForMainFrame(()=>NativeDesktop.FindEditorIfOpen(true),NativeDesktop.GetForegroundWindow,
+                NativeDesktop.IsStartupForeground,h=>{if(NativeDesktop.CanActivateForRetry(h))NativeDesktop.Activate(h);},
+                (window,model)=>{editor=window;return ocr.Observe(window.Handle,token,fresh:true,model:model);},ready,token);
+        }
+        internal async Task Prepare(CancellationToken token,bool autoStart=false){
             shortcuts=JianyingShortcuts.Read(JianyingShortcuts.DefaultRoot,profile);shortcuts.CheckUnchanged();
             Log("准备剪映窗口和本地 OCR");
-            editor=NativeDesktop.FindEditor();NativeDesktop.Activate(editor.Handle);await Pause(500,token);NativeDesktop.RequireForeground(editor.Handle);
-            await ocr.Start(token);var frame=await Main(token);
+            editor=await JianyingLauncher.OpenWindow(autoStart,Log,token);
+            await ocr.Start(token);Log("等待剪映首页或编辑器就绪");
+            var frame=await ReadReadyMain(f=>f.Has("开始创作",null,true)||
+                new[]{"素材","文本","音频"}.Count(name=>f.Has(name,f.Area(0,0.035,0.45,0.08)))>=2,token);
             if(backgroundRecognition){
                 Log("检查剪映后台取图兼容性（尚未新建草稿）");
                 var background=await ocr.ObserveBackground(editor.Handle,editor.ProcessId,token);
@@ -112,7 +126,7 @@ namespace Xiaolu.Jianying {
             }
             bool fromHome=frame.Has("开始创作",null,true),confirmedNew=fromHome;
             if(fromHome){
-                NativeDesktop.Click(frame,frame.Need("开始创作",null,true));await Pause(5000,token);editor=NativeDesktop.FindEditor();
+                NativeDesktop.Click(frame,frame.Need("开始创作",null,true));await Pause(500,token);
             }else {
                 // Click a known editor tab before sending a shortcut; never type into the draft-name edit box.
                 var tabWords=new[]{"素材","文本","音频"}.SelectMany(name=>frame.Match(name,frame.Area(0,0.035,0.45,0.08))).ToArray();
@@ -121,22 +135,19 @@ namespace Xiaolu.Jianying {
                 Shortcut(editor.Handle,"newProject");await Pause(1800,token);editor=NativeDesktop.FindEditor();
             }
             IntPtr foreground=NativeDesktop.GetForegroundWindow();
-            if(foreground!=editor.Handle&&NativeDesktop.ProcessId(foreground)==editor.ProcessId){
-                var confirmation=await ocr.Observe(foreground,token);
-                if(!confirmation.Has("新建草稿",null,true)||!confirmation.Has("自动保存",null,true))throw new InvalidOperationException("新建草稿时出现未识别的对话框，已停止。");
+            if(!fromHome&&foreground!=editor.Handle&&NativeDesktop.ProcessId(foreground)==editor.ProcessId){
+                var confirmation=await VerifyFrame(foreground,f=>{
+                    if(!f.Has("新建草稿",null,true)||!f.Has("自动保存",null,true))throw new OcrSampleException("尚未确认当前窗口为剪映新建草稿提示。");
+                    f.Need("确认");
+                },token);
                 NativeDesktop.Click(confirmation,confirmation.Need("确认"));confirmedNew=true;await Pause(1800,token);
             }
             if(!confirmedNew)throw new InvalidOperationException("未确认创建新草稿，未绑定或修改现有草稿。");
             Log("等待新草稿编辑器加载。");
-            DateTime loadEnd=DateTime.UtcNow.AddSeconds(45);
-            do {
-                await Pause(700,token);editor=NativeDesktop.FindEditor();frame=await Main(token);
-                if(EmptyTimeline(frame))break;
-            }while(DateTime.UtcNow<loadEnd);
-            if(!EmptyTimeline(frame))throw new InvalidOperationException("未确认新建的空白草稿，未继续导入或清空。");
+            frame=await ReadReadyMain(EmptyTimeline,token);
             var titles=frame.Words.Where(w=>w.score>=0.6&&frame.Area(0.32,0,0.35,0.045).Contains(w.Center)).ToArray();
-            DateTime titleEnd=DateTime.UtcNow.AddSeconds(15);
-            while(titles.Length==0&&DateTime.UtcNow<titleEnd){await Pause(800,token);frame=await Main(token);titles=frame.Words.Where(w=>w.score>=0.6&&frame.Area(0.32,0,0.35,0.045).Contains(w.Center)).ToArray();}
+            DateTime titleEnd=DateTime.UtcNow.AddSeconds(15);int titleMisses=1;
+            while(titles.Length==0&&DateTime.UtcNow<titleEnd){await Pause(800,token);frame=await ocr.Observe(editor.Handle,token,fresh:true,model:LocalOcr.ModelForMisses(titleMisses++));titles=frame.Words.Where(w=>w.score>=0.6&&frame.Area(0.32,0,0.35,0.045).Contains(w.Center)).ToArray();}
             if(titles.Length!=1)throw new InvalidOperationException("未唯一定位草稿名，请关闭遮挡窗口后重试。");
             draftToken="7310"+DateTime.Now.ToString("MMddHHmmss");
             NativeDesktop.Click(frame,titles[0]);NativeDesktop.Key(editor.Handle,65,17);NativeDesktop.Text(editor.Handle,draftToken);NativeDesktop.Key(editor.Handle,13);await Pause(300,token);
@@ -144,16 +155,17 @@ namespace Xiaolu.Jianying {
         }
         static bool EmptyTimeline(OcrFrame frame){return frame.Has("素材拖",frame.Area(0,0.45,0.76,0.55),true)||frame.Has("开始你的大作",frame.Area(0,0.45,0.76,0.55),true);}
         public async Task CheckOwnedDraft(CancellationToken token){
-            await VerifyObservation(editor.Handle,async fresh=>{
-                var frame=await ocr.Observe(editor.Handle,token,fresh:fresh);
-                if(String.IsNullOrEmpty(draftToken)||!frame.Has(draftToken,frame.Area(0.28,0,0.45,0.05),true))throw new InvalidOperationException("专用草稿名称校验失败，已停止，未操作其他项目。");
+            await VerifyObservation(editor.Handle,async (fresh,model)=>{
+                var frame=await ocr.Observe(editor.Handle,token,fresh:fresh,model:model);
+                if(String.IsNullOrEmpty(draftToken))throw new InvalidOperationException("尚未绑定批处理专用草稿。");
+                if(!frame.Has(draftToken,frame.Area(0.28,0,0.45,0.05),true))throw new OcrSampleException("尚未读到本批专用草稿名，请核对当前草稿。");
                 if(empty){
-                    if(!EmptyTimeline(frame))throw new InvalidOperationException("专用时间线不为空，未继续导入或清空。");
+                    if(!EmptyTimeline(frame))throw new OcrSampleException("尚未确认专用时间线为空。");
                     return frame;
                 }
                 if(HasMediaOnTimeline(frame,currentMedia))return frame;
                 Log("整窗未读到素材名，放大核对时间线："+currentMedia);
-                var detail=await ocr.Observe(editor.Handle,token,TimelineDetailArea(frame),fresh,timelineName:true);
+                var detail=await ocr.Observe(editor.Handle,token,TimelineDetailArea(frame),fresh,model);
                 if(detail.Bounds!=frame.Bounds||!HasMediaOnTimeline(detail,currentMedia))throw new OcrSampleException("未能从时间线读回素材名“"+currentMedia+"”，未清理时间线。");
                 return detail;
             },token);
@@ -171,9 +183,9 @@ namespace Xiaolu.Jianying {
         internal static OcrWord[] MediaLibraryEntries(OcrFrame frame,string name){
             return frame.Words.Where(w=>w.score>=0.5&&LibraryDetailArea(frame).Contains(w.Center)&&FileText(w.text)==FileText(name)).ToArray();
         }
-        async Task<OcrFrame> LibraryFrame(CancellationToken token){
+        async Task<OcrFrame> LibraryFrame(CancellationToken token,int misses=0){
             var bounds=NativeDesktop.Bounds(editor.Handle);
-            return await ocr.Observe(editor.Handle,token,LibraryDetailArea(new OcrFrame{Bounds=bounds}));
+            return await ocr.Observe(editor.Handle,token,LibraryDetailArea(new OcrFrame{Bounds=bounds}),misses>0,LocalOcr.ModelForMisses(misses));
         }
         async Task VerifyInput(IntPtr window,string expected,CancellationToken token){
             string actual="";DateTime end=DateTime.UtcNow.AddSeconds(3);
@@ -226,9 +238,9 @@ namespace Xiaolu.Jianying {
             await VerifyInput(dialog.Handle,name,token);
             NativeDesktop.Key(dialog.Handle,13);await Pause(700,token);
             Log("等待素材出现在素材库");
-            DateTime deadline=DateTime.UtcNow.AddSeconds(30);OcrWord label=null;
+            DateTime deadline=DateTime.UtcNow.AddSeconds(30);OcrWord label=null;int misses=0;
             while(DateTime.UtcNow<deadline){
-                frame=await LibraryFrame(token);var matches=MediaLibraryEntries(frame,name);
+                frame=await LibraryFrame(token,misses++);var matches=MediaLibraryEntries(frame,name);
                 if(matches.Length>1)throw new InvalidOperationException("素材库中当前文件名重复，未添加时间线："+name);
                 if(matches.Length==1){label=matches[0];break;}await Pause(300,token);
             }
@@ -283,8 +295,8 @@ namespace Xiaolu.Jianying {
             frame=await WaitMain(f=>RecognitionEntries(f,mode,new Rectangle(0,(int)(f.Bounds.Height*0.09),(int)(110*NativeDesktop.Scale(editor.Handle)),(int)(f.Bounds.Height*0.5))).Length>0||f.Has("智能文本",f.Area(0,0.09,0.12,0.5)),"等待字幕功能栏",token);
             var left=new Rectangle(0,(int)(frame.Bounds.Height*0.09),(int)(110*NativeDesktop.Scale(editor.Handle)),(int)(frame.Bounds.Height*0.5));
             string entry=mode==SubtitleMode.Manuscript?"文稿匹配":"智能字幕";
-            DateTime textEnd=DateTime.UtcNow.AddSeconds(12);
-            while(RecognitionEntries(frame,mode,left).Length==0&&!frame.Has("智能文本",left)&&DateTime.UtcNow<textEnd){await Pause(700,token);frame=await Main(token);}
+            DateTime textEnd=DateTime.UtcNow.AddSeconds(12);int misses=0;
+            while(RecognitionEntries(frame,mode,left).Length==0&&!frame.Has("智能文本",left)&&DateTime.UtcNow<textEnd){await Pause(700,token);frame=await ocr.Observe(editor.Handle,token,fresh:true,model:LocalOcr.ModelForMisses(++misses));}
             if(RecognitionEntries(frame,mode,left).Length==0){
                 NativeDesktop.Click(frame,frame.Need("智能文本",left));frame=await WaitMain(f=>RecognitionEntries(f,mode,left).Length>0,"展开字幕模式",token);
             }
@@ -306,7 +318,8 @@ namespace Xiaolu.Jianying {
                 await RecognitionWait.Run(ObserveRecognition,editor.Handle,RecognitionEditorIsForeground,async t=>{
                     RecognitionCanLeaveForeground=false;Log("字幕画面已确认，开始复核专用草稿；请保持剪映前台");await CheckOwnedDraft(t);
                 },Log,
-                    backgroundRecognition,mode==SubtitleMode.Manuscript?"文稿匹配":"智能识别",token,resume:ResumeObservation);
+                    backgroundRecognition,mode==SubtitleMode.Manuscript?"文稿匹配":"智能识别",token,
+                    resume:ResumeObservation==null?null:(Func<CancellationToken,Task>)(t=>AwaitObservationRetry(editor.Handle,t)));
             }finally{RecognitionCanLeaveForeground=false;}
         }
         internal static DesktopWindow RecognitionWindow(DesktopWindow editor,IList<DesktopWindow> windows){
@@ -321,12 +334,12 @@ namespace Xiaolu.Jianying {
             BackgroundCapture.RequireTarget(editor.Handle,editor.ProcessId);
             return NativeDesktop.GetForegroundWindow()==editor.Handle;
         }
-        async Task<OcrFrame> ObserveRecognition(CancellationToken token){
+        async Task<OcrFrame> ObserveRecognition(CancellationToken token,int model,bool fresh){
             NativeDesktop.CheckEscape();
             if(!backgroundRecognition){
                 IntPtr active=NativeDesktop.GetForegroundWindow();
                 if(NativeDesktop.ProcessId(active)!=editor.ProcessId)throw new InvalidOperationException("识别期间窗口焦点切换，已暂停。");
-                try{return await ocr.Observe(active,token);}
+                try{return await ocr.Observe(active,token,fresh:fresh,model:model);}
                 catch(ForegroundChangedException){
                     if(!CanRetryRecognitionFocus(editor.ProcessId,NativeDesktop.ProcessId(NativeDesktop.GetForegroundWindow())))throw;
                     Log("剪映识别窗口切换，重新读取当前进度");return null;
@@ -336,8 +349,8 @@ namespace Xiaolu.Jianying {
             var target=RecognitionWindow(editor,NativeDesktop.Windows(editor.ProcessId));
             try{
                 // On return, use the visible current frame; background completion alone never authorizes export.
-                if(NativeDesktop.GetForegroundWindow()==target.Handle)return await ocr.Observe(target.Handle,token);
-                return await ocr.ObserveBackground(target.Handle,editor.ProcessId,token);
+                if(NativeDesktop.GetForegroundWindow()==target.Handle)return await ocr.Observe(target.Handle,token,fresh:fresh,model:model);
+                return await ocr.ObserveBackground(target.Handle,editor.ProcessId,token,fresh:fresh,model:model);
             }
             catch(ForegroundChangedException){return null;}
             catch(InvalidOperationException){
@@ -348,9 +361,7 @@ namespace Xiaolu.Jianying {
         }
         async Task<OcrFrame> ExportFrame(IntPtr window,CancellationToken token){return await ocr.Observe(window,token);}
         async Task<OcrFrame> WaitText(IntPtr window,string text,CancellationToken token,bool contains=false){
-            DateTime end=DateTime.UtcNow.AddSeconds(15);OcrFrame frame;
-            do{frame=await ocr.Observe(window,token);if(frame.Has(text,null,contains))return frame;await Pause(150,token);}while(DateTime.UtcNow<end);
-            throw new InvalidOperationException("对话框未就绪："+text);
+            return await VerifyFrame(window,f=>{if(!f.Has(text,null,contains))throw new OcrSampleException("正在等待对话框显示“"+text+"”。");},token);
         }
         static async Task WriteExportTitle(OcrFrame frame,OcrWord title,string value,CancellationToken token){
             NativeDesktop.Click(frame,new Point((int)(frame.Bounds.Width*0.81),title.Center.Y));await Pause(120,token);
@@ -367,18 +378,18 @@ namespace Xiaolu.Jianying {
             string basename=Path.GetFileNameWithoutExtension(temporaryPath);
             await WriteExportTitle(frame,title,basename,token);
             int titleRewrites=0;
-            await VerifyObservation(dialog.Handle,async fresh=>{
-                var observed=await ocr.Observe(dialog.Handle,token,fresh:fresh);
+            await VerifyObservation(dialog.Handle,async (fresh,model)=>{
+                var observed=await ocr.Observe(dialog.Handle,token,fresh:fresh,model:model);
                 var titleLabel=observed.Need("标题",observed.Area(0.5,0.04,0.5,0.25));
                 var nameArea=Rectangle.FromLTRB((int)(observed.Bounds.Width*0.68),titleLabel.y-4,observed.Bounds.Width,titleLabel.y+titleLabel.height+4);
                 if(observed.Match(basename,nameArea).Length==1)return observed;
                 if(titleRewrites<2&&observed.Match(draftToken,nameArea).Length==1){
                     titleRewrites++;Log("导出标题仍是草稿名，重新填写第 "+titleRewrites+" 次");
                     await WriteExportTitle(observed,titleLabel,basename,token);
-                    observed=await ocr.Observe(dialog.Handle,token,fresh:true);
+                    observed=await ocr.Observe(dialog.Handle,token,fresh:true,model:model);
                     if(observed.Match(basename,nameArea).Length==1)return observed;
                 }
-                var detail=await ocr.Observe(dialog.Handle,token,nameArea,fresh);
+                var detail=await ocr.Observe(dialog.Handle,token,nameArea,fresh,model);
                 if(detail.Bounds==observed.Bounds&&detail.Match(basename,nameArea).Length==1)return detail;
                 throw new OcrSampleException("导出文件名还未确认，尚未导出。请核对标题应为“"+basename+"”。");
             },token);
@@ -386,27 +397,31 @@ namespace Xiaolu.Jianying {
             var location=frame.Need("导出至",frame.Area(0.5,0.05,0.5,0.3));NativeDesktop.Click(frame,new Point((int)(frame.Bounds.Width*0.81),location.Center.Y));
             Log("设置字幕输出目录");
             var folder=await WaitWindow(w=>w.ClassName=="#32770"&&w.Title.Contains("导出路径"),10,token);
-            await SetDirectory(folder,Path.GetDirectoryName(temporaryPath),token);var choice=await ocr.Observe(folder.Handle,token);
+            await SetDirectory(folder,Path.GetDirectoryName(temporaryPath),token);
+            var choice=await VerifyFrame(folder.Handle,f=>f.Need("选择文件夹",f.Area(0.5,0.75,0.5,0.25)),token);
             NativeDesktop.Click(choice,choice.Need("选择文件夹",choice.Area(0.5,0.75,0.5,0.25)));await Pause(200,token);
-            frame=await WaitText(dialog.Handle,"视频导出",token,true);Log("设置仅导出 SRT 字幕");frame=await EnsureCheckbox(dialog.Handle,"视频导出",false,token,frame);
+            Log("设置仅导出 SRT 字幕");frame=await EnsureCheckbox(dialog.Handle,"视频导出",false,token,null);
             // Scroll the options pane only; no settings from the previous export are trusted.
             for(int i=0;i<5;i++){
-                if(frame.Has("音频导出",null,true))frame=await EnsureCheckbox(dialog.Handle,"音频导出",false,token,frame);
-                if(frame.Has("GIF导出",null,true))frame=await EnsureCheckbox(dialog.Handle,"GIF导出",false,token,frame);
-                if(frame.Has("字幕导出",null,true))break;
-                NativeDesktop.Wheel(frame,new Point((int)(frame.Bounds.Width*0.9),(int)(frame.Bounds.Height*0.75)),-480);await Pause(150,token);
-                frame=await ExportFrame(dialog.Handle,token);
+                if(ExportLabels(frame,"音频导出").Length>0)frame=await EnsureCheckbox(dialog.Handle,"音频导出",false,token,frame);
+                if(ExportLabels(frame,"GIF导出").Length>0)frame=await EnsureCheckbox(dialog.Handle,"GIF导出",false,token,frame);
+                if(ExportLabels(frame,"字幕导出").Length>0)break;
+                NativeDesktop.Wheel(frame,new Point((int)(frame.Bounds.Width*0.9),(int)(frame.Bounds.Height*0.75)),-360);await Pause(250,token);
+                frame=await ocr.Observe(dialog.Handle,token,fresh:true,model:LocalOcr.ModelForMisses(i+1));
             }
             frame=await EnsureCheckbox(dialog.Handle,"字幕导出",true,token,frame);
-            if(!frame.Has("SRT",frame.Area(0.6,0.3,0.4,0.6),true)){
-                var format=frame.Need("格式",frame.Area(0.5,0.5,0.5,0.4));NativeDesktop.Click(frame,new Point((int)(frame.Bounds.Width*0.81),format.Center.Y));await Pause(100,token);
-                frame=await ExportFrame(dialog.Handle,token);NativeDesktop.Click(frame,frame.Need("SRT",null,true));await Pause(100,token);
+            OcrWord format=null;
+            frame=await VerifyFrame(dialog.Handle,f=>format=SubtitleFormatLabel(f),token);
+            if(!HasSrtFormat(frame,format)){
+                NativeDesktop.Click(frame,new Point((int)(frame.Bounds.Width*0.81),format.Center.Y));await Pause(180,token);
+                OcrWord srt=null;
+                frame=await VerifyFrame(dialog.Handle,f=>srt=f.Need("SRT",f.Area(.65,.20,.33,.70)),token);
+                NativeDesktop.Click(frame,srt);await Pause(180,token);
             }
-            frame=await RetryObservation(async fresh=>{
-                var verified=await ocr.Observe(dialog.Handle,token,fresh:fresh);
-                if(!verified.Has("SRT",verified.Area(0.6,0.3,0.4,0.6),true))throw new OcrSampleException("未确认字幕格式为 SRT，尚未导出。");
-                verified.Need("导出",verified.Area(0.5,0.88,0.5,0.12));return verified;
-            },Log,null,token);
+            frame=await VerifyFrame(dialog.Handle,f=>{
+                if(!HasSrtFormat(f,SubtitleFormatLabel(f)))throw new OcrSampleException("等待确认字幕格式为 SRT。");
+                f.Need("导出",f.Area(0.5,0.88,0.5,0.12));
+            },token);
             Log("导出字幕，等待文件写入并校验");NativeDesktop.Click(frame,frame.Need("导出",frame.Area(0.5,0.88,0.5,0.12)));
             DateTime deadline=DateTime.UtcNow.AddSeconds(60);long last=-1;int stable=0;
             while(DateTime.UtcNow<deadline){
@@ -419,21 +434,62 @@ namespace Xiaolu.Jianying {
             if(open.Length==1){frame=await ExportFrame(open[0].Handle,token);var finish=frame.Match("完成");if(finish.Length==1)NativeDesktop.Click(frame,finish[0]);else if(frame.Has("关闭"))NativeDesktop.Click(frame,frame.Need("关闭"));else throw new InvalidOperationException("字幕已导出，但完成窗口未关闭；请手动关闭后重试。");await Pause(200,token);}
             await CheckOwnedDraft(token);Log("SRT 已导出并校验");
         }
-        async Task<OcrFrame> EnsureCheckbox(IntPtr window,string label,bool required,CancellationToken token,OcrFrame frame){
-            var word=frame.Need(label,null,true);var box=FindCheckbox(frame,word);bool selected=box.Selected;
-            if(selected==required)return frame;
-            NativeDesktop.Click(frame,box.Center);await Pause(150,token);
-            DateTime end=DateTime.UtcNow.AddSeconds(5);
-            do{
-                frame=await ExportFrame(window,token);
-                var labels=frame.Match(label,null,true);
-                if(labels.Length==1){
-                    CheckboxLocation updated=null;try{updated=FindCheckbox(frame,labels[0]);}catch(InvalidOperationException){}
-                    if(updated!=null&&updated.Selected==required)return frame;
+        static Rectangle ExportOptionsArea(OcrFrame f){return f.Area(.53,.20,.46,.71);}
+        static bool SubtitleHeading(string value,bool captionSettings){
+            // Common OCR substitutions for the four glyphs on the export checkbox.
+            value=value.Replace('慕','幕').Replace('暮','幕').Replace('幂','幕').Replace('導','导').Replace('岀','出');
+            return value=="字幕导出"||(captionSettings&&value.Length==4&&value.EndsWith("导出")&&(value[0]=='字'||value[1]=='幕'));
+        }
+        internal static OcrWord[] ExportLabels(OcrFrame frame,string label){
+            var area=ExportOptionsArea(frame);
+            string wanted=OcrFrame.Normal(label);
+            var words=frame.Words.Where(w=>w.score>=.5&&area.Contains(w.Center)).ToArray();
+            var hits=new List<OcrWord>();
+            foreach(var word in words){
+                string value=OcrFrame.Normal(word.text).TrimStart('√','☑','□','口','✅','✓','✔');
+                bool captionSettings=label=="字幕导出"&&words.Any(w=>w.score>=.7&&w.Center.Y>word.Center.Y&&
+                    w.Center.Y-word.Center.Y<frame.Bounds.Height*.14&&(OcrFrame.Normal(w.text)=="srt"||OcrFrame.Normal(w.text).StartsWith("文字编码")));
+                if(value==wanted||(label=="字幕导出"&&SubtitleHeading(value,captionSettings))){hits.Add(word);continue;}
+                if(label!="字幕导出"||!SubtitleHeading(value+"导出",captionSettings))continue;
+                // Some scales produce separate boxes for “字幕” and “导出” on the same line.
+                foreach(var suffix in words){
+                    if(!SubtitleHeading(value+OcrFrame.Normal(suffix.text),captionSettings)||Math.Abs(word.Center.Y-suffix.Center.Y)>Math.Max(3,word.height/3))continue;
+                    int gap=suffix.x-(word.x+word.width);
+                    if(gap>=-3&&gap<=word.height)hits.Add(word);
                 }
-                await Pause(150,token);
-            }while(DateTime.UtcNow<end);
-            throw new InvalidOperationException("无法确认导出选项："+label+"，未继续导出。");
+            }
+            return hits.ToArray();
+        }
+        static OcrWord ExportLabel(OcrFrame f,string label){
+            var words=ExportLabels(f,label);
+            if(words.Length!=1)throw new OcrSampleException("请让右侧的“"+label+"”选项完整显示，当前找到 "+words.Length+" 处。");
+            return words[0];
+        }
+        internal static OcrWord SubtitleFormatLabel(OcrFrame f){
+            var heading=ExportLabel(f,"字幕导出");
+            if(!FindCheckbox(f,heading).Selected)throw new OcrSampleException("尚未确认已勾选字幕导出。");
+            var area=Rectangle.Intersect(ExportOptionsArea(f),new Rectangle((int)(f.Bounds.Width*.53),heading.y+heading.height,
+                (int)(f.Bounds.Width*.16),Math.Max(heading.height*4,(int)(f.Bounds.Height*.10))));
+            return f.Need("格式",area);
+        }
+        internal static bool HasSrtFormat(OcrFrame frame,OcrWord format){
+            var row=new Rectangle((int)(frame.Bounds.Width*.68),format.y-3,(int)(frame.Bounds.Width*.30),format.height+6);
+            return frame.Match("SRT",row).Length==1;
+        }
+        async Task<OcrFrame> EnsureCheckbox(IntPtr window,string label,bool required,CancellationToken token,OcrFrame initial){
+            CheckboxLocation box=null;
+            Func<bool,Task<OcrFrame>> read=verifyState=>VerifyObservation(window,async (fresh,model)=>{
+                var frame=initial!=null&&!fresh?initial:await ocr.Observe(window,token,fresh:fresh,model:model);
+                if(ExportLabels(frame,label).Length==0)
+                    frame=await ocr.Observe(window,token,ExportOptionsArea(frame),fresh,model);
+                box=FindCheckbox(frame,ExportLabel(frame,label));
+                if(verifyState&&box.Selected!=required)throw new OcrSampleException("等待剪映更新“"+label+"”的勾选状态。");
+                return frame;
+            },token);
+            var current=await read(false);
+            if(box.Selected==required)return current;
+            NativeDesktop.Click(current,box.Center);initial=null;await Pause(230,token);
+            return await read(true);
         }
         internal sealed class CheckboxLocation {internal Point Center;internal bool Selected;}
         internal static bool Checkbox(OcrFrame frame,OcrWord label){return FindCheckbox(frame,label).Selected;}
@@ -460,7 +516,7 @@ namespace Xiaolu.Jianying {
                     found.Add(new CheckboxLocation{Center=new Point((minX+maxX)/2,(minY+maxY)/2),Selected=kind==1});
                 }
             }
-            if(found.Count!=1)throw new InvalidOperationException("导出勾选框未唯一确认："+label.text+"（"+found.Count+"处），未继续导出。");
+            if(found.Count!=1)throw new OcrSampleException("导出勾选框未唯一确认："+label.text+"（"+found.Count+"处）。");
             return found[0];
         }
         internal static async Task WaitForEmptyTimeline(Func<Task<OcrFrame>> observe,string ownedDraft,Action<string> progress,CancellationToken token,int timeoutMilliseconds=15000){
@@ -481,7 +537,8 @@ namespace Xiaolu.Jianying {
             await CheckOwnedDraft(token);var frame=await Main(token);
             NativeDesktop.Click(frame,new Point((int)(frame.Bounds.Width*0.3),(int)(frame.Bounds.Height*0.91)));
             Shortcut(editor.Handle,"selectAll");await Pause(150,token);Shortcut(editor.Handle,"del");
-            await WaitForEmptyTimeline(()=>Main(token),draftToken,Log,token);
+            int polls=0;
+            await WaitForEmptyTimeline(()=>ocr.Observe(editor.Handle,token,fresh:true,model:LocalOcr.ModelForMisses(polls++)),draftToken,Log,token);
             empty=true;currentMedia=null;await CheckOwnedDraft(token);Log("专用时间线已清空");
         }
         public void Dispose(){ocr.Dispose();}

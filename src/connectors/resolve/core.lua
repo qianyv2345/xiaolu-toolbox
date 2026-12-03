@@ -392,7 +392,9 @@ function M.drt(timeline,resolve,stage,destination)
     local ok=win.GetFileSizeEx(h,size)~=0 and size[0]>0
     win.CloseHandle(h)
     if not ok then pcall(M.delete_temp_file,stage); error('DRT 导出文件为空') end
-    assert(win.MoveFileW(winpath(stage),winpath(destination))~=0,
+    -- The staging report is local even when the DRT belongs on another volume or NAS.
+    -- COPY_ALLOWED | WRITE_THROUGH, without REPLACE_EXISTING.
+    assert(win.MoveFileExW(winpath(stage),winpath(destination),10)~=0,
         'DRT 已生成，但无法移入目标目录；暂存文件：'..stage)
     return '已导出'
 end
@@ -574,6 +576,7 @@ function M.start_worker(plans,options,job)
     assert(M.write_new(manifest,M.json(data)))
     assert(M.write_new(join(job,'进度.txt'),'时间线和字幕处理完毕，正在启动素材复制及结果汇总…'))
     local args='-NoProfile -ExecutionPolicy Bypass -File "'..helper..'" -Manifest "'..manifest..'"'
+    if options.delivery then args=args..' -NoNotify' end
     local exe=(os.getenv('WINDIR') or 'C:\\Windows')..'\\System32\\WindowsPowerShell\\v1.0\\powershell.exe'
     local verb,file,parameters=wide('open'),wide(exe),wide(args)
     local info=ffi.new('XIAOLU_SHELLEXECUTEINFOW');info.cbSize=ffi.sizeof(info);info.fMask=0x140
@@ -641,12 +644,31 @@ local function check_render_size(job,size)
         '队列分辨率与预设不符（预设 '..size.width..'×'..size.height..'，队列 '
         ..tostring(width or '?')..'×'..tostring(height or '?')..'）')
 end
-local singleFileFormats={mp4=true,mov=true,mxf=true,wav=true}
+local singleFileFormats={mp4=true,mov=true,mxf=true,wav=true,avi=true,mkv=true,webm=true,m4v=true,
+    aif=true,aiff=true,mp3=true,aac=true,m4a=true,flac=true}
 local function render_path(folder,name)
     if type(folder)~='string' or folder=='' or type(name)~='string' or name~=M.basename(name) then return nil end
     local ext=name:lower():match('%.(%w+)$')
     if not singleFileFormats[ext] then return nil end
     return join(folder,name)
+end
+-- Each confirmed replacement renders under its final filename on the same volume.
+-- The token links the queue job to a local receipt even after the toolbox restarts.
+local stagePrefix='.xiaolu-render-'
+local function stage_parent(folder)
+    if type(folder)~='string' then return end
+    local path=folder:gsub('/','\\'):gsub('\\+$','')
+    local parent,token=path:match('^(.*)\\%.xiaolu%-render%-(%x+)$')
+    if parent and #token==32 then return parent,token end
+end
+M.render_stage_parent=stage_parent
+local function new_render_stage(target)
+    pcall(ffi.cdef,'long CoCreateGuid(void*);')
+    local bytes=ffi.new('unsigned char[16]')
+    assert(ffi.load('ole32').CoCreateGuid(bytes)==0,'无法分配本次覆盖任务编号')
+    local parts={};for i=0,15 do parts[#parts+1]=('%02x'):format(bytes[i]) end
+    local token=table.concat(parts)
+    return M.mkdir_new(join(target,stagePrefix..token)),token
 end
 local function render_outputs(jobs)
     local index={}
@@ -656,22 +678,172 @@ local function render_outputs(jobs)
             if path then
                 local key=M.sync_key(path)
                 index[key]=index[key] or {};index[key][#index[key]+1]=job.JobId or job.JobID or job.jobId or ''
+                local parent=stage_parent(job.TargetDir)
+                if parent then
+                    key=M.sync_key(join(parent,job.OutputFilename))
+                    index[key]=index[key] or {};index[key][#index[key]+1]=job.JobId or job.JobID or job.jobId or ''
+                end
             end
         end
     end
     return index
 end
-local function check_render_path(project,index,path,ownId)
+local function check_render_queue_path(project,index,path,ownId)
     if not path then return end
-    assert(not M.exists(path),'渲染输出已存在，请更换目录或核对已有文件：'..path)
     for _,id in ipairs(index[M.sync_key(path)] or {}) do
         if id~=ownId then
             local ok,st=pcall(function() return project:GetRenderJobStatus(id) end)
             local status=ok and type(st)=='table' and tostring(st.JobStatus):lower() or ''
-            local finished=({complete=true,completed=true,failed=true,cancelled=true,canceled=true,['完成']=true,['失败']=true,['已取消']=true})[status]
+            local finished=({complete=true,completed=true,failed=true,cancelled=true,canceled=true,['完成']=true,['已完成']=true,['失败']=true,['已取消']=true,['取消']=true})[status]
             assert(finished,'队列已有相同输出的任务，请先核对队列：'..path)
         end
     end
+end
+local function render_file_signature(path)
+    local item=ffi.new('BTE_SYNC_FINDDATA[1]')
+    local handle=win.FindFirstFileW(winpath(path),item)
+    if handle==invalid then
+        local code=tonumber(win.GetLastError())
+        if code==2 or code==3 then return nil end
+        error('无法核对渲染文件，Windows '..code..'：'..path)
+    end
+    win.FindClose(handle)
+    local f=item[0]
+    assert(bit.band(f.attributes,16)==0,'同名目标是文件夹：'..path)
+    return table.concat({tonumber(f.sizeHigh),tonumber(f.sizeLow),tonumber(f.written.high),
+        tonumber(f.written.low),tonumber(f.created.high),tonumber(f.created.low)},':')
+end
+local function check_render_path(project,index,path,ownId,signature)
+    if not path then return end
+    check_render_queue_path(project,index,path,ownId)
+    if signature then
+        assert(render_file_signature(path)==signature,'已确认覆盖的文件发生变化，请重新核对：'..path)
+    else
+        assert(not M.exists(path),'渲染输出已存在，请重新确认：'..path)
+    end
+end
+function M.finish_render_replacement(project,projectId,job,root,decode,guard,jobs)
+    local parent,token=stage_parent(job.TargetDir)
+    if not token or not root then return 'untracked' end
+    local ticket=join(root,token..'.json')
+    if not M.exists(ticket) then return 'untracked' end
+    local receipt=decode(M.read_text(ticket))
+    local id=job.JobId or job.JobID or job.jobId
+    if receipt.projectId~=projectId or receipt.jobId~=id then return 'untracked' end
+    local source=render_path(job.TargetDir,job.OutputFilename)
+    local destination=render_path(parent,job.OutputFilename)
+    assert(source and destination and M.sync_key(source)==M.sync_key(receipt.source)
+        and M.sync_key(destination)==M.sync_key(receipt.path),'覆盖任务的队列路径已改变，请核对：'..receipt.source)
+    local status=project:GetRenderJobStatus(id) or {}
+    local state=tostring(status.JobStatus or ''):lower()
+    if ({failed=true,cancelled=true,canceled=true,['失败']=true,['取消']=true,['已取消']=true})[state] then
+        return 'paused','渲染未完成，已保留原文件：'..destination
+    end
+    local complete=({complete=true,completed=true,['完成']=true,['已完成']=true})[state]
+    local percent=tonumber(status.CompletionPercentage)
+    if not complete or (percent and percent<100) then return 'waiting' end
+    if guard then guard() end
+    local ready=join(root,token..'.ready')
+    local original=render_file_signature(destination)
+    local staged=render_file_signature(source)
+    if not staged and M.exists(ready) and original==M.read_text(ready) then
+        -- The process stopped after the rename and before the receipt was cleared.
+    else
+        assert(original==receipt.signature,'确认后原文件已变化。新渲染保留在：'..source)
+        assert(staged and not staged:match('^0:0:'),'暂未读到完整的新渲染：'..source)
+        check_render_queue_path(project,render_outputs(jobs or assert(project:GetRenderJobList(),'无法核对渲染队列')),destination,id)
+        local file=win.CreateFileW(winpath(source),0x80000000,5,nil,3,0x80,nil)
+        assert(file~=invalid,'等待新渲染文件写入结束：'..source)
+        local ok,err=pcall(function()
+            staged=render_file_signature(source)
+            assert(staged and not staged:match('^0:0:'),'新渲染文件为空：'..source)
+            if M.exists(ready) and M.read_text(ready)~=staged then M.delete_temp_file(ready) end
+            if not M.exists(ready) then assert(M.write_new(ready,staged),'无法记录本次渲染结果') end
+            if guard then guard() end
+            assert(render_file_signature(destination)==receipt.signature,'确认后原文件已变化。新渲染保留在：'..source)
+            -- Same-volume replace and write-through. Never remove the original first.
+            if win.MoveFileExW(winpath(source),winpath(destination),9)==0 then
+                error('替换成片失败，Windows '..tonumber(win.GetLastError())..'。新渲染保留在：'..source)
+            end
+        end)
+        win.CloseHandle(file)
+        if not ok then error(err,0) end
+    end
+    M.delete_temp_file(ticket)
+    if M.exists(ready) then M.delete_temp_file(ready) end
+    local cleared=M.delete_temp_dir(job.TargetDir)
+    return 'done','已覆盖成片：'..destination..(cleared and '' or '　附加输出保留在：'..job.TargetDir)
+end
+local function current_render_extension(project)
+    local ok,fmt=pcall(function() return project:GetCurrentRenderFormatAndCodec() end)
+    if not ok or type(fmt)~='table' then return nil end
+    local format=tostring(fmt.format):lower()
+    if singleFileFormats[format] then return format end
+    local found,formats=pcall(function() return project:GetRenderFormats() end)
+    if found and type(formats)=='table' then
+        for label,extension in pairs(formats) do
+            local ext=tostring(extension):lower()
+            if tostring(label):lower()==format and singleFileFormats[ext] then return ext end
+        end
+    end
+end
+local function load_render_preset(project,preset,timelineId,check,cancelled)
+    if project:LoadRenderPreset(preset)==true then return end
+    -- Resolve can reject the first load after a timeline switch. No job exists at this step.
+    M.wait_milliseconds(250)
+    if check then check() end
+    assert(not cancelled or not cancelled(),'渲染任务已取消')
+    assert(timelineId and identity(project:GetCurrentTimeline())==timelineId,'目标时间线已变化')
+    assert(not project:IsRenderingInProgress(),'已有渲染正在进行')
+    assert(project:LoadRenderPreset(preset)==true,'无法加载渲染预设：'..preset)
+end
+local function review_render_outputs(project,entries,configs,accepted,check,cancelled)
+    local approvals,approved,conflicts,seen,formats={},{},{},{},{}
+    for _,file in ipairs(accepted) do
+        approvals[M.sync_key(file.path)]=file
+    end
+    local jobs=assert(project:GetRenderJobList(),'无法读取现有渲染队列')
+    local index=render_outputs(jobs)
+    for _,config in ipairs(configs) do
+        if check then check() end
+        if cancelled and cancelled() then return nil,{} end
+        if config.target and config.target~='' then
+            if formats[config.preset]==nil then
+                load_render_preset(project,config.preset,identity(project:GetCurrentTimeline()),check,cancelled)
+                local ok,mode=pcall(function() return project:GetCurrentRenderMode() end)
+                formats[config.preset]={ext=current_render_extension(project),single=ok and tonumber(mode)==1}
+            end
+            local ext=formats[config.preset].ext
+            if ext then
+                for _,entry in ipairs(entries) do
+                    if cancelled and cancelled() then return nil,{} end
+                    local path=render_path(config.target,(entry.outputName or M.basename(entry.name))..'.'..ext)
+                    if path then
+                        local key=M.sync_key(path)
+                        assert(not seen[key],'本批有多个任务写入同一个文件，请调整渲染目录：'..path)
+                        seen[key]=true
+                        check_render_queue_path(project,index,path)
+                        local signature=render_file_signature(path)
+                        if signature then
+                            assert(formats[config.preset].single,'请使用单个片段渲染模式以覆盖指定文件：'..path)
+                            local file={path=path,signature=signature,timelineId=entry.timelineId,name=entry.name,preset=config.preset}
+                            conflicts[#conflicts+1]=file
+                            local ok=approvals[key]
+                            if ok and ok.signature==signature and ok.timelineId==file.timelineId and ok.preset==file.preset then
+                                approved[key]=file
+                            end
+                        end
+                    end
+                end
+            end
+        end
+    end
+    for _,file in ipairs(conflicts) do
+        if not approved[M.sync_key(file.path)] then
+            return {gateStatus='existingFiles',conflicts=conflicts,message='渲染目录有 '..#conflicts..' 个同名文件。'}
+        end
+    end
+    return nil,approved
 end
 local function restore_render_timeline(project,original,check)
     if not original then return end
@@ -713,6 +885,8 @@ function M.queue_render(project,entries,preset,target,onResult,context)
             if context.check then context.check() end
             local result={name=entry.name,sourceFolder=entry.sourceFolder,timelineId=entry.timelineId,
                 timelineIndex=entry.index,preset=preset,status='failed'}
+            local approvedPath,approvedSignature,stage,stageToken
+            local outputName=context.overwrites and (entry.outputName or M.basename(entry.name)) or entry.name
             local added,message=pcall(function()
                 assert(not project:IsRenderingInProgress(),'正在渲染，请等待渲染结束后再添加任务')
                 local targetId=identity(entry.timeline)
@@ -721,28 +895,34 @@ function M.queue_render(project,entries,preset,target,onResult,context)
                     assert(project:SetCurrentTimeline(entry.timeline)==true,'无法切换到该时间线')
                 end
                 if targetId then assert(identity(project:GetCurrentTimeline())==targetId,'目标时间线尚未激活') end
-                if project:LoadRenderPreset(preset)~=true then
-                    -- Resolve 21 can reject the first load after a timeline switch.
-                    -- Only retry the preset load, before any job has been added.
-                    M.wait_milliseconds(250)
-                    if context.check then context.check() end
-                    assert(not context.cancelled or not context.cancelled(),'渲染任务已取消')
-                    assert(targetId and identity(project:GetCurrentTimeline())==targetId,'目标时间线已变化')
-                    assert(not project:IsRenderingInProgress(),'已有渲染正在进行')
-                    assert(project:LoadRenderPreset(preset)==true,'无法加载渲染预设：'..preset)
-                end
+                load_render_preset(project,preset,targetId,context.check,context.cancelled)
                 if target and target~='' then
-                    local ok,fmt=pcall(function() return project:GetCurrentRenderFormatAndCodec() end)
-                    local ext=ok and type(fmt)=='table' and tostring(fmt.format):lower()
-                    if singleFileFormats[ext] then check_render_path(project,outputs.index,render_path(target,entry.name..'.'..ext)) end
+                    local ext=current_render_extension(project)
+                    if context.requireOutput then
+                        assert(tonumber(project:GetCurrentRenderMode())==1,'交付预设需要使用“单个片段”渲染模式：'..preset)
+                    end
+                    if ext then
+                        local path=render_path(target,outputName..'.'..ext)
+                        local file=path and context.overwrites and context.overwrites[M.sync_key(path)]
+                        if file and file.timelineId==entry.timelineId and file.preset==preset then
+                            assert(tonumber(project:GetCurrentRenderMode())==1,'覆盖指定文件需要使用单个片段渲染模式：'..preset)
+                            approvedPath=path;approvedSignature=file.signature
+                        end
+                        check_render_path(project,outputs.index,path,nil,approvedSignature)
+                    end
                 end
-                local settings={CustomName=entry.name,SelectAllFrames=true}
+                local settings={CustomName=outputName,SelectAllFrames=true}
                 if target and target~='' then settings.TargetDir=target end
+                if approvedPath then
+                    assert(context.replacementRoot and context.projectId,'缺少覆盖任务记录目录')
+                    stage,stageToken=new_render_stage(target)
+                    settings.TargetDir=stage
+                end
                 if context.size then
                     settings.FormatWidth=context.size.width;settings.FormatHeight=context.size.height
                     result.expectedSize=context.size
                 end
-                assert(project:SetRenderSettings(settings)==true,'无法设置渲染文件名/范围')
+                assert(project:SetRenderSettings(settings)==true,'达芬奇未接受渲染目录、文件名或范围：'..tostring(settings.TargetDir or preset))
                 local id=project:AddRenderJob()
                 assert(type(id)=='string' and id~='','添加渲染任务失败，请检查预设和输出目录')
                 result.jobId=id
@@ -753,16 +933,50 @@ function M.queue_render(project,entries,preset,target,onResult,context)
                     if type(job)=='table' and (job.JobId==id or job.JobID==id or job.jobId==id) then
                         check_render_size(job,context.size)
                         local path=render_path(job.TargetDir,job.OutputFilename)
+                        if context.requireOutput then
+                            assert(path and M.sync_key(job.TargetDir)==M.sync_key(target),
+                                '无法确认单文件交付输出，请检查预设及队列中的目标文件')
+                        end
+                        if approvedPath then
+                            local expected=join(stage,approvedPath:match('[^\\/]+$'))
+                            assert(path and M.sync_key(path)==M.sync_key(expected),'队列输出与确认的暂存文件不一致：'..approvedPath)
+                            check_render_path(project,outputs.index,approvedPath,id,approvedSignature)
+                            result.finalPath=approvedPath;result.overwriteSignature=approvedSignature
+                        end
+                        result.outputPath=path
                         check_render_path(project,outputs.index,path,id)
+                        if approvedPath then
+                            assert(M.write_new(join(context.replacementRoot,stageToken..'.json'),M.json({
+                                projectId=context.projectId,jobId=id,source=path,path=approvedPath,signature=approvedSignature})),
+                                '无法保存覆盖任务，请重新核对')
+                        end
                         return id
                     end
                 end
                 error('任务已添加，但队列中未能确认；任务 ID：'..id)
             end)
+            if not added and approvedPath and result.jobId then
+                local ok,removed=pcall(function()
+                    if context.check then context.check() end
+                    return not project:IsRenderingInProgress() and project:DeleteRenderJob(result.jobId)
+                end)
+                if ok and removed==true then result.jobId=nil;message=tostring(message)..'；已撤回这条覆盖任务。'
+                else message=tostring(message)..'；请核对队列中的覆盖任务 '..result.jobId end
+            end
+            if not added and stage and not result.jobId then M.delete_temp_dir(stage) end
+            if stage then
+                local ok,restored=pcall(function()
+                    if context.check then context.check() end
+                    return not project:IsRenderingInProgress() and project:SetRenderSettings({TargetDir=target})
+                end)
+                if not ok or restored~=true then result.settingsWarning='达芬奇交付页仍可能显示暂存目录。' end
+            end
             result.status=added and 'ok' or (result.jobId and 'unverified' or 'failed')
             result.message=added and ('已加入渲染列表：'..preset) or tostring(message)
+            if result.settingsWarning then result.message=result.message..'　'..result.settingsWarning end
             results[#results+1]=result
             if onResult then onResult(entry,result) end
+            if results.stopped then break end
         end
     end)
     local restoreError=restore_render_timeline(project,original,context.check)
@@ -800,7 +1014,12 @@ function M.start_render_batch(project,results,expected,guard)
         local id=result.jobId
         assert(result.status=='ok' and type(id)=='string' and id~='' and not seen[id] and available[id],'新增任务未全部确认，本批任务未启动')
         check_render_size(available[id],result.expectedSize)
-        check_render_path(project,outputs,render_path(available[id].TargetDir,available[id].OutputFilename),id)
+        local path=render_path(available[id].TargetDir,available[id].OutputFilename)
+        if result.finalPath then
+            assert(path and M.sync_key(path)==M.sync_key(result.outputPath),'队列中的覆盖路径已变化，本批任务未启动')
+            check_render_path(project,outputs,result.finalPath,id,result.overwriteSignature)
+        end
+        check_render_path(project,outputs,path,id)
         seen[id]=true;ids[#ids+1]=id
     end
     -- Always supply explicit IDs; calling without IDs would render old queued jobs too.
@@ -808,11 +1027,18 @@ function M.start_render_batch(project,results,expected,guard)
     assert(project:StartRendering(ids)==true,'达芬奇未接受开始渲染；任务已保留在队列中，请在达芬奇中检查后启动')
     return true
 end
-function M.queue_configs(project,entries,configs,onResult,check,cancelled,resolve,tempRoot)
+function M.queue_configs(project,entries,configs,onResult,check,cancelled,resolve,tempRoot,acceptedOverwrites,replacementRoot,projectId)
     if check then check() end
     M.render_validate(project,entries,configs)
     local original=project:GetCurrentTimeline()
     local results,warnings,stopped={},{},false
+    local gate,overwrites
+    if acceptedOverwrites then
+        local ok,review,approved=pcall(review_render_outputs,project,entries,configs,acceptedOverwrites,check,cancelled)
+        if not ok then review={gateStatus='outputConflict',message=tostring(review)} end
+        gate,overwrites=review,approved
+        if gate then return results,warnings,false,gate end
+    end
     local ok,err=pcall(function()
         local sizes,outputs={},{}
         for _,config in ipairs(configs) do
@@ -824,7 +1050,7 @@ function M.queue_configs(project,entries,configs,onResult,check,cancelled,resolv
             local batch=M.queue_render(project,entries,config.preset,config.target or '',function(entry,result)
                 result.target=config.target or ''
                 if onResult then onResult(entry,result) end
-            end,{validated=true,deferRestore=true,check=check,cancelled=cancelled,size=sizes[config.preset],outputs=outputs})
+            end,{validated=true,deferRestore=true,check=check,cancelled=cancelled,size=sizes[config.preset],outputs=outputs,requireOutput=config.delivery==true,overwrites=overwrites,replacementRoot=replacementRoot,projectId=projectId})
             for _,result in ipairs(batch) do results[#results+1]=result end
             if batch.stopped then stopped=true;break end
         end

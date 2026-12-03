@@ -37,7 +37,7 @@ namespace Xiaolu.Desktop {
             layout.Height=Math.Max(650,page.ClientSize.Height);page.SizeChanged+=(s,e)=>layout.Height=Math.Max(650,page.ClientSize.Height);
             layout.Controls.Add(new Label{Text="录屏",Dock=DockStyle.Fill,Font=new Font(Font.FontFamily,18,FontStyle.Bold)},0,0);
             captureFolder=UI.Text(300);captureFolder.Text=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyVideos),"小鹿录屏");
-            var browse=UI.Button("选择文件夹",(s,e)=>{try{string path=PathPicker.ChooseFolder(this,"选择录屏保存目录",captureFolder.Text);if(path!=null)captureFolder.Text=path;}catch(Exception error){SetStatus(error.Message);}},130);browse.Icon=Icons.Folder;
+            var browse=UI.Button("选择文件夹",async(s,e)=>{try{string path=await PathPicker.ChooseFolderAsync(this,"选择录屏保存目录",captureFolder.Text);if(path!=null)captureFolder.Text=path;}catch(Exception error){SetStatus(error.Message);}},130);browse.Icon=Icons.Folder;
             var openDir=UI.Button("打开目录",(s,e)=>OpenFolder(captureFolder.Text),110);openDir.Icon=Icons.Folder;openDir.Ghost=true;
             layout.Controls.Add(UI.FlexRow(new Control[]{UI.Label("保存位置",90),captureFolder,browse,openDir},0,100,0,0),0,1);
             captureMode=UI.Combo(150,"整个显示器","指定窗口","屏幕区域");captureTarget=UI.Combo(260);captureRefresh=UI.Button("刷新列表",(s,e)=>RefreshCaptureTargets(),120);captureRefresh.Icon=Icons.Refresh;captureRefresh.Ghost=true;

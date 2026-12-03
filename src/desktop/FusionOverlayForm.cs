@@ -28,10 +28,9 @@ namespace Xiaolu.Desktop {
             return path;
         }
 
-        internal Form CreateFusionOverlayDialog(List<Timeline> selected,string project){
-            var dialog=UI.Dialog(this,"素材上轨 · AI 标记",900,640);
-            dialog.MinimumSize=new Size(780,520);
-            var layout=UI.Stack(dialog,48,48,54,0,72,50);
+        void BuildFusionOverlayPage(Form dialog,Panel page,List<Timeline> selected,string project,SoftButton mediaTab,SoftButton close){
+            var layout=UI.Stack(page,48,48,54,0,72,50);
+            layout.Padding=Padding.Empty;
             var source=UI.Combo(370);
             foreach(var timeline in Timelines.OrderBy(t=>t.Name,new NaturalComparer()))source.Items.Add(timeline);
             var title=UI.Combo(370);
@@ -56,6 +55,7 @@ namespace Xiaolu.Desktop {
             string token="";
             var targetCanvases=new Dictionary<string,Size>();
             Action update=()=>{
+                close.Enabled=mediaTab.Enabled=!running;
                 source.Enabled=!running;
                 reload.Enabled=!running&&source.SelectedItem!=null;
                 title.Enabled=!running&&title.Items.Count>0;
@@ -152,9 +152,12 @@ namespace Xiaolu.Desktop {
             layout.Controls.Add(note,0,2);
             layout.Controls.Add(grid,0,3);
             layout.Controls.Add(status,0,4);
-            layout.Controls.Add(UI.Row(preview,apply,UI.Button("关闭",(s,e)=>dialog.Close(),100)),0,5);
+            layout.Controls.Add(UI.Row(preview,apply,close),0,5);
+            page.VisibleChanged+=(s,e)=>{
+                if(!page.Visible&&token!=""&&!dialog.Disposing){reset();status.Text="请重新预览，核对目标轨道和时长。";}
+            };
             dialog.FormClosing+=(s,e)=>{if(running)e.Cancel=true;};
-            update();StyleDialog(dialog);return dialog;
+            update();
         }
     }
 }

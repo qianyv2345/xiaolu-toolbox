@@ -69,11 +69,20 @@ local found={}
 for _,issue in ipairs(report.findings) do found[issue.kind]=issue;check(issue.autoFix==false and issue.id~='' and issue.advice~='','issue schema') end
 check(found['全轨画面空隙'].frame==86410 and found['全轨画面空隙'].description:find('1 帧',1,true),'half-open single frame gap')
 check(found['视频同轨重叠'].frame==86420 and found['字幕重叠'].frame==86404,'nested overlap does not create a false gap')
+check(found['视频同轨重叠'].elapsedMs==833 and found['视频同轨重叠'].timecode=='01:00:00:20','location uses elapsed time and Resolve timecode from a nonzero start')
+check(found['集数重复'].elapsedMs==nil and found['集数重复'].timecode==nil,'timeline-wide issues have no invented location')
 check(found['集数重复'] and found['画面宽度'] and not found['画面高度'],'project template comparison')
 check(Q.render_gate(report).gateStatus=='blocked','spec errors block render')
+local preflight=Q.scan(p,{ids=ids,rules=rules,renderPreflight=true},function() end)
+local preflightKinds={}
+for _,finding in ipairs(preflight.findings) do preflightKinds[finding.kind]=true end
+check(not preflightKinds['视频同轨重叠'] and preflightKinds['全轨画面空隙'] and preflightKinds['字幕重叠'] and rules.overlaps,'render preflight skips saved manual overlap setting but retains other checks')
+local overlapOnly=Q.scan(p,{ids=ids,rules={overlaps=true},renderPreflight=true},function() end)
+check(overlapOnly.checked==0 and Q.render_gate(overlapOnly)==nil,'manual overlap alone never opens a render review')
 local onlyWarnings=Q.scan(p,{ids=ids,rules={gaps=true}},function() end)
 local decision=Q.render_gate(onlyWarnings)
 check(decision.gateStatus=='warnings' and Q.render_gate(onlyWarnings,decision.warningKey)==nil,'reviewed warnings can proceed')
+check(decision.findings[1].elapsedMs==417 and decision.findings[1].timecode=='01:00:00:10','render review receives location')
 onlyWarnings.findings[1].frame=86422
 check(Q.render_gate(onlyWarnings,decision.warningKey)~=nil,'new or moved warning needs fresh confirmation')
 check(Q.render_gate({findings={}})==nil,'clean report passes')
@@ -86,6 +95,14 @@ local empty=Q.scan(p,{current=true,rules={names=true}},function() end)
 check(#empty.timelines==1 and #empty.findings==0 and empty.checked==1,'current only')
 local profile=Q.profile(p,function() end)
 check(profile.id=='unique:T1' and profile.profile.width==1920 and profile.profile.fps=='24' and profile.profile.audioTracks==2 and profile.profile.startTC=='01:00:00:00','capture read-only delivery profile')
+local originalTimecode,originalSetting=current.GetStartTimecode,current.GetSetting
+current.GetStartTimecode=function() error('unavailable') end
+local noTimecode=Q.scan(p,{current=true,rules={gaps=true}},function() end)
+check(noTimecode.unknown==0 and noTimecode.findings[1].elapsedMs==417 and noTimecode.findings[1].timecode==nil,'unavailable timecode preserves elapsed position and severity')
+current.GetSetting=function() error('unavailable') end
+local noRate=Q.scan(p,{current=true,rules={gaps=true}},function() end)
+check(noRate.unknown==0 and noRate.findings[1].frame==86410 and noRate.findings[1].elapsedMs==nil,'unavailable rate preserves frame and severity')
+current.GetStartTimecode,current.GetSetting=originalTimecode,originalSetting
 local originalVideo=current.GetItemListInTrack
 local spanReads=0
 local function shot(a,b,head,tail)

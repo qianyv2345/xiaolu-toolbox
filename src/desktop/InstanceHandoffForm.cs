@@ -13,7 +13,7 @@ namespace Xiaolu.Desktop {
                 if(response.Task.IsCanceled)return;
                 if(upgradeExitFailed){if(response.TrySetResult(HandoffReply.Failed))upgradeExitFailed=false;return;}
                 if(upgradeExitRequested||exiting){response.TrySetResult(HandoffReply.Accepted);return;}
-                if(busy||polling||jianyingRunning||batchRunning||exitInProgress||Application.OpenForms.Cast<Form>().Any(f=>f!=this&&f.Modal)){
+                if(busy||polling||jianyingRunning||batchRunning||activeDelivery!=""||exitInProgress||Application.OpenForms.Cast<Form>().Any(f=>f!=this&&f.Modal)){
                     response.TrySetResult(HandoffReply.Busy);return;
                 }
 #if RECORDING

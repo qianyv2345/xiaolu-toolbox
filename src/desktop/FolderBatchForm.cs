@@ -28,7 +28,7 @@ namespace Xiaolu.Desktop {
             RoundCardPanel batchCard;
             var cardTable=UI.CardStack(out batchCard,16,10,true,12,46,74,46,26,48);
             batchParent=UI.Text(300);
-            var browse=UI.Button("选择目录",(s,e)=>{try{string path=PathPicker.ChooseFolder(this,"选择新文件夹的存放目录",batchParent.Text);if(path!=null)batchParent.Text=path;}catch(Exception error){SetStatus(error.Message);}},120);
+            var browse=UI.Button("选择目录",async(s,e)=>{try{string path=await PathPicker.ChooseFolderAsync(this,"选择新文件夹的存放目录",batchParent.Text);if(path!=null)batchParent.Text=path;}catch(Exception error){SetStatus(error.Message);}},120);
             browse.Icon=Icons.Folder;
             cardTable.Controls.Add(UI.FlexRow(new Control[]{UI.Label("目标目录",100),batchParent,browse},0,100,0),0,0);
             // A multiline field needs its own tall frame; ordinary input rows are single-line.

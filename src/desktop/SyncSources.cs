@@ -75,10 +75,10 @@ namespace Xiaolu.Desktop {
             },140);apply.Name="ApplySyncDestination";
             var mappingRow=new TableLayoutPanel{Dock=DockStyle.Fill,ColumnCount=3,RowCount=1,Margin=Padding.Empty};mappingRow.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute,110));mappingRow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));mappingRow.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute,150));
             mappingRow.Controls.Add(UI.Label("选中项的目标",105),0,0);mappingRow.Controls.Add(new RoundedInputFrame(destination){Dock=DockStyle.Top},1,0);mappingRow.Controls.Add(apply,2,0);layout.Controls.Add(mappingRow,0,2);
-            var add=UI.Button("添加文件夹",(s,e)=>{
+            var add=UI.Button("添加文件夹",async(s,e)=>{
                 try{
                     string initial=grid.Rows.Count==0?Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments,Environment.SpecialFolderOption.DoNotVerify):Convert.ToString(grid.Rows[0].Cells[0].Value);
-                    string[] paths=PathPicker.ChooseFolders(this,"选择同步源文件夹（Ctrl / Shift 可多选）",initial);if(paths==null)return;
+                    string[] paths=await PathPicker.ChooseFoldersAsync(this,"选择同步源文件夹（Ctrl / Shift 可多选）",initial);if(paths==null)return;
                     var selected=new HashSet<string>(Rows().Select(SyncSources.Key),StringComparer.OrdinalIgnoreCase);foreach(string path in paths)if(selected.Add(SyncSources.Key(path)))AddSource(path);message.Text="已选择 "+grid.Rows.Count+" 个文件夹。";
                 }catch(Exception error){message.Text=error.Message;}
             },140);

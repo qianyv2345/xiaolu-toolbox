@@ -41,6 +41,7 @@ return function(M)
     function Q.scan(p,args,guard,progress)
         guard()
         local options=args.rules or {}
+        local checkOverlaps=options.overlaps and not args.renderPreflight
         local entries={}
         if args.all==true then
             for i=1,integer(p:GetTimelineCount(),'时间线数量') do
@@ -66,9 +67,31 @@ return function(M)
             local t=entry.timeline
             local summary={id=entry.timelineId,name=entry.name,episode=entry.episode,checked=0,unknown=0,findings=0}
             summaries[#summaries+1]=summary
+            local positionRead,origin,fps,clock=false,nil,nil,nil
             local function issue(kind,level,track,frame,description,advice)
-                findings[#findings+1]={id=entry.timelineId,name=entry.name,episode=entry.episode,track=track or '',
+                local finding={id=entry.timelineId,name=entry.name,episode=entry.episode,track=track or '',
                     frame=frame,kind=kind,level=level,description=description,advice=advice,autoFix=false}
+                if frame~=nil then
+                    if not positionRead then
+                        positionRead=true
+                        local ok,start=pcall(function() return integer(t:GetStartFrame(),'时间线起点') end)
+                        if ok then origin=start end
+                        local rateOk,rate=pcall(function() return M.fps(t:GetSetting('timelineFrameRate')) end)
+                        if rateOk then
+                            fps=rate
+                            local clockOk,value=pcall(M.timeline_clock,t,fps)
+                            if clockOk then clock=value end
+                        end
+                    end
+                    if origin and fps and frame>=origin then
+                        finding.elapsedMs=math.floor((frame-origin)*1000/fps+0.5)
+                    end
+                    if clock then
+                        local ok,value=pcall(clock.at,frame)
+                        if ok then finding.timecode=value end
+                    end
+                end
+                findings[#findings+1]=finding
                 summary.findings=summary.findings+1
             end
             local function unconfirmed(kind,track,frame,description,advice)
@@ -161,7 +184,7 @@ return function(M)
                 each_track('video','音视频源文件',sources)
                 each_track('audio','音视频源文件',sources)
             end)
-            rule(options.gaps or options.overlaps,'视频区间',function()
+            rule(options.gaps or checkOverlaps,'视频区间',function()
                 local origin=integer(t:GetStartFrame(),'时间线起点')
                 local finish=integer(t:GetEndFrame(),'时间线终点')
                 assert(finish>=origin,'时间线起止无效')
@@ -171,8 +194,8 @@ return function(M)
                     local cursor=origin
                     for _,span in ipairs(rows) do
                         assert(span.finish>span.start and span.start>=origin and span.finish<=finish,'片段超出时间线范围')
-                        if options.overlaps and span.start<cursor then
-                            issue('视频同轨重叠','警告',tag,span.start,tag..' 同轨重叠 '..(math.min(cursor,span.finish)-span.start)..' 帧。','核对该处转场或叠放。')
+                        if checkOverlaps and span.start<cursor then
+                            issue('视频同轨重叠','警告',tag,span.start,tag..' 片段区间相交 '..(math.min(cursor,span.finish)-span.start)..' 帧。','正常转场也可能出现此记录；仅供手动排查。')
                         end
                         if options.gaps then coverage[#coverage+1]=span end
                         cursor=math.max(cursor,span.finish)

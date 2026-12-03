@@ -48,14 +48,14 @@ namespace Xiaolu.Desktop {
             RoundCardPanel xjPathCard;
             var pathTable=UI.CardStack(out xjPathCard,14,10,true,12,48,48);
             xjProjectsRootBox=UI.Text(280);xjProjectsRootBox.Name="XingJiangProjectsRoot";xjProjectsRootBox.Text=Preferences.XingJiangProjectsRoot;
-            var pickRoot=UI.Button("选择目录",(s,e)=>{Pick(xjProjectsRootBox,"选择短剧项目总目录");SaveXingJiangPreferences();SyncXingJiangContext();},104);
+            var pickRoot=UI.Button("选择目录",async(s,e)=>{await Pick(xjProjectsRootBox,"选择短剧项目总目录");SaveXingJiangPreferences();SyncXingJiangContext();},104);
             var initDir=UI.Button("按模版建目录",(s,e)=>InitializeCurrentProjectFolder(),132);
             var openProjDir=UI.Button("打开项目目录",(s,e)=>OpenCurrentProjectFolder(false),122);
             pathTable.Controls.Add(UI.FlexRow(new Control[]{UI.Label("项目总目录",86),xjProjectsRootBox,pickRoot,initDir,openProjDir},0,100,0,0,0),0,0);
 
             xjTargetBinCombo=UI.Combo(220);xjTargetBinCombo.Name="XingJiangTargetBin";
             xjTemplateBox=UI.Text(220);xjTemplateBox.Name="XingJiangTemplateDir";xjTemplateBox.Text=Preferences.XingJiangTemplateDir;
-            var pickTpl=UI.Button("选择模版",(s,e)=>{Pick(xjTemplateBox,"选择项目模版文件夹（例如 D:\\2233bf\\1模版）");SaveXingJiangPreferences();SyncXingJiangContext();},104);
+            var pickTpl=UI.Button("选择模版",async(s,e)=>{await Pick(xjTemplateBox,"选择项目模版文件夹（例如 D:\\2233bf\\1模版）");SaveXingJiangPreferences();SyncXingJiangContext();},104);
             pathTable.Controls.Add(UI.FlexRow(new Control[]{UI.Label("回导素材箱",86),xjTargetBinCombo,UI.Label("模版路径",72),xjTemplateBox,pickTpl},0,48,0,52,0),0,1);
             layout.Controls.Add(xjPathCard,0,1);
 

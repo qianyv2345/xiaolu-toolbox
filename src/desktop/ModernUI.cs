@@ -24,6 +24,8 @@ namespace Xiaolu.Desktop {
         internal const string Mic = "\uE720";
         internal const string Screen = "\uE7F4";
         internal const string ChevronRight = "\uE76C";
+        internal const string ChevronDown = "\uE70D";
+        internal const string ChevronUp = "\uE70E";
     }
 
     internal static class ModernUI {

@@ -5,6 +5,7 @@ using System.IO;
 using System.Windows.Forms;
 using System.Collections.Generic;
 using System.Runtime.InteropServices;
+using System.Threading.Tasks;
 
 namespace Xiaolu.Desktop {
     internal sealed class ChromePanel:Panel {
@@ -38,7 +39,7 @@ namespace Xiaolu.Desktop {
             var chrome=root as ChromePanel;if(chrome!=null){chrome.Tag=this;chrome.Invalidate();}
             var check=root as SoftCheckBox;if(check!=null){check.Palette=this;check.Invalidate();}
             var progress=root as SoftProgressBar;if(progress!=null){progress.Palette=this;progress.Invalidate();}
-            var button=root as SoftButton;if(button!=null){button.Palette=this;button.Invalidate();}
+            var button=root as SoftButton;if(button!=null){button.Palette=this;button.Invalidate();var menu=button.ContextMenuStrip as RoundedTrayMenu;if(menu!=null)menu.ApplyTheme(this);}
             var card=root as RoundCardPanel;if(card!=null){card.Palette=this;card.Invalidate();}
             var badge=root as StatusBadge;if(badge!=null){badge.Palette=this;badge.Invalidate();}
             var split=root as SplitToolbarPanel;if(split!=null){split.Palette=this;split.Invalidate();}
@@ -207,11 +208,13 @@ namespace Xiaolu.Desktop {
                 Size textSize=String.IsNullOrEmpty(Text)?Size.Empty:TextRenderer.MeasureText(e.Graphics,Text,Font,Size.Empty,TextFormatFlags.SingleLine|TextFormatFlags.NoPrefix);
                 int groupWidth=icWidth+gap+textSize.Width;
                 int icLeft=Math.Max(minPad,(Width-groupWidth)/2);
-                Rectangle icRect=new Rectangle(icLeft,0,icWidth,Height);
+                bool trailing=ContextMenuStrip is RoundedTrayMenu;
+                int labelWidth=Math.Min(textSize.Width,Math.Max(1,Width-minPad*2-icWidth-gap));
+                Rectangle icRect=new Rectangle(trailing?icLeft+labelWidth+gap:icLeft,0,icWidth,Height);
                 TextRenderer.DrawText(e.Graphics,Icon,icFont,icRect,iconInk,TextFormatFlags.NoPadding|TextFormatFlags.VerticalCenter|TextFormatFlags.HorizontalCenter|TextFormatFlags.SingleLine);
                 if(!String.IsNullOrEmpty(Text)){
-                    int textLeft=icLeft+icWidth+gap;
-                    int textWidth=Math.Max(1,Width-textLeft-minPad);
+                    int textLeft=trailing?icLeft:icLeft+icWidth+gap;
+                    int textWidth=trailing?labelWidth:Math.Max(1,Width-textLeft-minPad);
                     TextRenderer.DrawText(e.Graphics,Text,Font,new Rectangle(textLeft,0,textWidth,Height),fg,textFlags|TextFormatFlags.Left);
                 }
             }else{
@@ -318,6 +321,26 @@ namespace Xiaolu.Desktop {
             card.Controls.Add(layout);return layout;
         }
         internal static SoftButton Button(string text,EventHandler action=null,int width=120,bool primary=false){var button=new SoftButton{Text=text,Width=width,Primary=primary,Margin=new Padding(0,0,8,0)};if(action!=null)button.Click+=action;return button;}
+        internal static SoftButton MenuButton(string text,int width,RoundedTrayMenu menu){
+            var button=Button(text,null,width);
+            button.Icon=Icons.ChevronDown;
+            button.AccessibleRole=AccessibleRole.ButtonDropDown;
+            button.ContextMenuStrip=menu;
+            menu.Opening+=(s,e)=>menu.FitToToolbarButton(button);
+            button.Click+=(s,e)=>{
+                if(menu.Visible)menu.Close();
+                else menu.Show(button,new Point(0,button.Height),ToolStripDropDownDirection.BelowRight);
+            };
+            button.PreviewKeyDown+=(s,e)=>{if(e.KeyCode==Keys.Down)e.IsInputKey=true;};
+            button.KeyDown+=(s,e)=>{
+                if(e.KeyCode!=Keys.Down)return;
+                e.SuppressKeyPress=true;
+                button.PerformClick();
+                if(menu.Visible&&menu.Items.Count>0)menu.Items[0].Select();
+            };
+            button.Disposed+=(s,e)=>menu.Dispose();
+            return button;
+        }
         internal static Label Label(string text,int width=100){return new Label{Text=text,AutoSize=false,Width=width,Height=32,TextAlign=ContentAlignment.MiddleLeft,Margin=new Padding(0,2,8,0),UseMnemonic=false};}
         internal static Control Wrap(Control control){return control is TextBox||control is ComboBox||control is NumericUpDown?(Control)new RoundedInputFrame(control):control;}
         internal static FlowLayoutPanel Row(params Control[] controls){var row=new FlowLayoutPanel{Dock=DockStyle.Fill,WrapContents=false,Padding=new Padding(0,4,0,4),Margin=Padding.Empty};foreach(var control in controls)row.Controls.Add(Wrap(control));return row;}
@@ -409,10 +432,39 @@ namespace Xiaolu.Desktop {
         [ComImport,Guid("B63EA76D-1F85-456F-A19C-48159EFA858B"),InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]interface IShellItemArray{
             void BindToHandler(IntPtr context,ref Guid handler,ref Guid iid,out IntPtr value);void GetPropertyStore(int flags,ref Guid iid,out IntPtr value);void GetPropertyDescriptionList(IntPtr key,ref Guid iid,out IntPtr value);void GetAttributes(uint flags,uint mask,out uint attributes);void GetCount(out uint count);void GetItemAt(uint index,out IShellItem item);void EnumItems(out IntPtr enumerator);
         }
-        internal static string StartFolder(string preferred,string fallback="",bool useParent=false){
-            string start=LocalFolder(preferred,useParent);
-            if(start=="")start=LocalFolder(fallback,false);
+        static readonly Dictionary<string,Task<string>> shareChecks=new Dictionary<string,Task<string>>(StringComparer.OrdinalIgnoreCase);
+        static string SharedPath(string path,bool parent){
+            if(String.IsNullOrWhiteSpace(path))return "";
+            try{
+                string full=Path.GetFullPath(path.Trim()),root=Path.GetPathRoot(full);
+                if(full.StartsWith(@"\\?\")||full.StartsWith(@"\\.\"))return "";
+                if(!full.StartsWith(@"\\")&&(root.Length!=3||new DriveInfo(root).DriveType!=DriveType.Network))return "";
+                if(full.StartsWith(@"\\")&&root.Trim('\\').Split('\\').Length<2)return "";
+                string trimmed=full.TrimEnd('\\','/');
+                return parent&&trimmed.Length>root.TrimEnd('\\').Length?Path.GetDirectoryName(trimmed):full;
+            }catch(ArgumentException){return "";}catch(IOException){return "";}catch(NotSupportedException){return "";}catch(UnauthorizedAccessException){return "";}
+        }
+        static async Task<string> FolderCandidate(string path,bool parent){
+            string shared=SharedPath(path,parent);
+            if(shared=="")return LocalFolder(path,parent);
+            Task<string> probe;
+            lock(shareChecks){
+                if(!shareChecks.TryGetValue(shared,out probe)){
+                    if(shareChecks.Count>=4)return "";
+                    probe=Task.Run(()=>Directory.Exists(shared)?shared:"");
+                    shareChecks.Add(shared,probe);
+                    probe.ConfigureAwait(false).GetAwaiter().OnCompleted(()=>{lock(shareChecks)shareChecks.Remove(shared);});
+                }
+            }
+            return await Task.WhenAny(probe,Task.Delay(1200)).ConfigureAwait(false)==probe?await probe.ConfigureAwait(false):"";
+        }
+        internal static async Task<string> StartFolderAsync(string preferred,string fallback="",bool useParent=false){
+            string start=await FolderCandidate(preferred,useParent).ConfigureAwait(false);
+            if(start==""&&!String.Equals(preferred,fallback,StringComparison.OrdinalIgnoreCase))start=await FolderCandidate(fallback,false).ConfigureAwait(false);
             return start!=""?start:Path.GetPathRoot(Environment.SystemDirectory);
+        }
+        internal static string StartFolder(string preferred,string fallback="",bool useParent=false){
+            return StartFolderAsync(preferred,fallback,useParent).GetAwaiter().GetResult();
         }
         static string LocalFolder(string path,bool useParent){
             if(String.IsNullOrWhiteSpace(path))return "";
@@ -439,12 +491,27 @@ namespace Xiaolu.Desktop {
             catch(IOException){return "";}
             catch(UnauthorizedAccessException){return "";}
         }
-        internal static string ChooseFolder(IWin32Window owner,string title,string preferred,string fallback="",bool useParent=false){
-            var paths=Choose(owner,title,StartFolder(preferred,fallback,useParent),false,null,"");
+        internal static async Task<string> ChooseFolderAsync(Form owner,string title,string preferred,string fallback="",bool useParent=false){
+            var paths=await ChooseFoldersAsync(owner,title,preferred,fallback,useParent,false);
             return paths==null||paths.Length==0?null:paths[0];
         }
-        internal static string[] ChooseFolders(IWin32Window owner,string title,string preferred){
-            return Choose(owner,title,StartFolder(preferred),true,null,"");
+        internal static async Task<string[]> ChooseFoldersAsync(Form owner,string title,string preferred,string fallback="",bool useParent=false,bool multiple=true){
+            Settings settings=null;
+            for(Form parent=owner;parent!=null;parent=parent.Owner){
+                var main=parent as MainForm;if(main!=null){settings=main.Preferences;break;}
+            }
+            if(String.IsNullOrWhiteSpace(fallback)&&settings!=null)fallback=settings.LastDirectory;
+            var pending=StartFolderAsync(preferred,fallback,useParent);
+            bool lockOwner=!pending.IsCompleted&&owner.Enabled,wasVisible=owner.Visible;
+            if(lockOwner)owner.Enabled=false;
+            string initial;
+            try{initial=await pending;}finally{if(lockOwner&&!owner.IsDisposed)owner.Enabled=true;}
+            if(owner.IsDisposed||(wasVisible&&!owner.Visible))return null;
+            var paths=Choose(owner,title,initial,multiple,null,"");
+            if(paths!=null&&paths.Length>0&&settings!=null&&settings.LastDirectory!=paths[0]){
+                settings.LastDirectory=paths[0];settings.Save();
+            }
+            return paths;
         }
         internal static string ChooseFile(IWin32Window owner,string title,string filter,string start="",string fileName=""){
             string[] parts=filter.Split('|');
@@ -454,6 +521,11 @@ namespace Xiaolu.Desktop {
             return paths==null||paths.Length==0?null:paths[0];
         }
         static string ItemPath(IShellItem item){IntPtr path;item.GetDisplayName(0x80058000,out path);try{return Marshal.PtrToStringUni(path);}finally{Marshal.FreeCoTaskMem(path);}}
+        static void SetInitialFolder(IFileOpenDialog picker,string path){
+            IShellItem item;Guid iid=typeof(IShellItem).GUID;
+            SHCreateItemFromParsingName(path,IntPtr.Zero,ref iid,out item);
+            try{picker.SetFolder(item);}finally{Marshal.ReleaseComObject(item);}
+        }
         static string[] Choose(IWin32Window owner,string title,string initial,bool multiple,FileFilter[] filters,string fileName){
             object dialog=null;try{
                 dialog=new FileOpenDialog();var picker=(IFileOpenDialog)dialog;
@@ -466,10 +538,11 @@ namespace Xiaolu.Desktop {
                     picker.SetFileTypes((uint)filters.Length,filters);
                     if(fileName!="")picker.SetFileName(fileName);
                 }
-                // SetFolder overrides Windows' remembered location, which may also be on an offline share.
-                IShellItem start;Guid iid=typeof(IShellItem).GUID;
-                SHCreateItemFromParsingName(initial,IntPtr.Zero,ref iid,out start);
-                try{picker.SetFolder(start);}finally{Marshal.ReleaseComObject(start);}
+                try{SetInitialFolder(picker,initial);}
+                catch(Exception e){
+                    if(!(e is COMException||e is IOException||e is UnauthorizedAccessException))throw;
+                    SetInitialFolder(picker,Path.GetPathRoot(Environment.SystemDirectory));
+                }
                 if(picker.Show(owner.Handle)!=0)return null;
                 var paths=new List<string>();
                 if(multiple){IShellItemArray results;picker.GetResults(out results);try{uint count;results.GetCount(out count);for(uint index=0;index<count;index++){IShellItem item;results.GetItemAt(index,out item);try{paths.Add(ItemPath(item));}finally{Marshal.ReleaseComObject(item);}}}finally{Marshal.ReleaseComObject(results);}}

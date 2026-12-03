@@ -160,7 +160,7 @@ end
 
 local realWorker=M.start_worker
 M.start_worker=function(plans,options,job) check(#plans==2 and plans[1].outputName=='293','export plans');assert(M.write_new(job..'\\finished.txt','done')) end
-request('export',{ids=ids,options={drt=false,srt=true,media=false,srtDir=root,track=1,keepBlank=false}},function(r) check(r.ok and M.exists(root..'\\293.srt'),'real SRT export') end)
+request('export',{ids=ids,reportRoot=root,options={drt=false,srt=true,media=false,srtDir=root,track=1,keepBlank=false}},function(r) check(r.ok and M.exists(root..'\\293.srt'),'real SRT export') end)
 request('sync_start',{source=source,targetId='unique:'..a.root.id,interval=2},function(r)
     check(r.ok,'sync starts')
 end)

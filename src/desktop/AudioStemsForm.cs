@@ -24,7 +24,7 @@ namespace Xiaolu.Desktop {
             pathRow.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute,132));
             path.Dock=DockStyle.Fill;var frame=new RoundedInputFrame(path){Dock=DockStyle.Fill,Margin=new Padding(0,3,10,3)};
             pathRow.Controls.Add(UI.Label("输出目录",80),0,0);pathRow.Controls.Add(frame,1,0);pathRow.Controls.Add(choose,2,0);pathRow.Controls.Add(organize,3,0);layout.Controls.Add(pathRow,0,2);
-            choose.Click+=(s,e)=>{try{string value=PathPicker.ChooseFolder(dialog,"选择分轨 WAV 输出目录",path.Text,Preferences.LastDirectory);if(value!=null)path.Text=value;}catch(Exception error){SetStatus(error.Message);}};
+            choose.Click+=async(s,e)=>{try{string value=await PathPicker.ChooseFolderAsync(dialog,"选择分轨 WAV 输出目录",path.Text,Preferences.LastDirectory);if(value!=null)path.Text=value;}catch(Exception error){SetStatus(error.Message);}};
             var hint=new Label{Dock=DockStyle.Fill,UseMnemonic=false,Text="按对白、音乐、音效分文件夹；渲染后点“整理文件名”，改为原集名.wav。\n副本继续使用唯一名称；只整理已完成任务，文件占用或目标已存在时跳过。\n请先整理文件名，再移除队列任务；确认完成后按批次记录清理副本。",Padding=new Padding(0,5,0,0)};
             layout.Controls.Add(hint,0,3);
             var status=new RoundedTextArea{Dock=DockStyle.Fill};status.Name="AudioStemsStatus";status.Editor.ReadOnly=true;

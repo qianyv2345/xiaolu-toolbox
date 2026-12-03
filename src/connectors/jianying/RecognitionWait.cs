@@ -23,25 +23,26 @@ namespace Xiaolu.Jianying {
         }
         internal static bool Ready(OcrFrame frame,IntPtr editor){return Classify(frame,editor)==State.Ready;}
 
-        internal static async Task Run(Func<CancellationToken,Task<OcrFrame>> observe,IntPtr editor,
+        internal static async Task Run(Func<CancellationToken,int,bool,Task<OcrFrame>> observe,IntPtr editor,
             Func<bool> foreground,Func<CancellationToken,Task> verifyOwned,Action<string> report,
             bool background,string mode,CancellationToken token,int pollMilliseconds=1000,int timeoutMilliseconds=600000,
             Func<CancellationToken,Task> resume=null){
-            var elapsed=Stopwatch.StartNew();long nextReport=0;int stable=0,foregroundStable=0,unknown=0;
+            var elapsed=Stopwatch.StartNew();long nextReport=0;int stable=0,foregroundStable=0,unknown=0;bool refresh=true;
             while(elapsed.ElapsedMilliseconds<timeoutMilliseconds){
                 await Task.Delay(pollMilliseconds*(1<<Math.Min(unknown,2)),token);token.ThrowIfCancellationRequested();
                 OcrFrame frame=null;
-                try{frame=await observe(token);}catch(OcrSampleException){ }
+                try{frame=await observe(token,LocalOcr.ModelForMisses(unknown),refresh||unknown>0||stable>0);}catch(OcrSampleException){ }
+                refresh=false;
                 token.ThrowIfCancellationRequested();
                 var state=Classify(frame,editor);
                 if(state==State.Unknown){
                     stable=foregroundStable=0;unknown++;
                     if(unknown<4){report("画面尚未确认，正在重新采样 "+unknown+" / 3");continue;}
                     if(resume==null)throw new InvalidOperationException("连续四次未能确认剪映画面，已暂停核对");
-                    report("画面未确认。检查剪映后点击工具箱的「重试」，再回到原编辑器。");
+                    report("画面未确认。请检查剪映，然后点「重试当前步骤」。");
                     elapsed.Stop();await resume(token);token.ThrowIfCancellationRequested();
                     while(!foreground()){await Task.Delay(Math.Max(20,Math.Min(250,pollMilliseconds)),token);}
-                    unknown=0;elapsed.Start();continue;
+                    unknown=0;refresh=true;elapsed.Start();continue;
                 }
                 unknown=0;
                 if(elapsed.ElapsedMilliseconds>=nextReport){
@@ -57,7 +58,7 @@ namespace Xiaolu.Jianying {
                     elapsed.Stop();
                     // Completion is not permission to take focus from the user's other app.
                     while(!foreground()){token.ThrowIfCancellationRequested();await Task.Delay(Math.Max(20,Math.Min(250,pollMilliseconds)),token);}
-                    elapsed.Start();stable=foregroundStable=0;
+                    elapsed.Start();stable=foregroundStable=0;refresh=true;
                     report("已回到剪映，正在只读核对当前字幕画面");
                     continue; // Require two fresh observations after returning, not cached completion.
                 }

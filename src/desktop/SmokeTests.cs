@@ -120,6 +120,13 @@ namespace Xiaolu.Desktop {
             using(var dialog=CreateRenderDialog()){dialog.Show(this);CheckDialogCorners(dialog);CaptureWindow(dialog,Path.Combine(folder,"07-render.png"));dialog.Close();}
             CheckRenderConfirmation(folder);
             using(var dialog=CreateExportDialog()){dialog.Show(this);CheckDialogCorners(dialog);CaptureWindow(dialog,Path.Combine(folder,"08-export.png"));dialog.Close();}
+            using(var dialog=CreateDeliveryDialog()){
+                dialog.Show(this);
+                var grid=(DataGridView)dialog.Controls.Find("DeliveryGrid",true).Single();
+                var dual=(CheckBox)dialog.Controls.Find("DeliveryDual",true).Single();dual.Checked=true;
+                Check(grid.Rows.Count==7&&grid.Columns["second"].Visible,"delivery includes both destination columns and all export types");
+                dialog.Size=dialog.MinimumSize;CaptureWindow(dialog,Path.Combine(folder,"08-delivery.png"));dialog.Close();
+            }
             Navigate("达芬奇");SelectResolveView("文件夹同步");Check(resolvePages["文件夹同步"].Parent==resolveContent,"sync nested in Resolve module");Check(syncSource.Parent is RoundedInputFrame&&syncTarget.Parent is RoundedInputFrame,"rounded sync inputs");CaptureWindow(this,Path.Combine(folder,"09-sync.png"));
 #if RECORDING
             Navigate("录屏");CaptureWindow(this,Path.Combine(folder,"11-recording.png"));
@@ -231,12 +238,19 @@ namespace Xiaolu.Desktop {
             Check(jianyingJobs.Rows.Count==2,"Jianying media preview");Check(Convert.ToString(jianyingJobs.Rows[0].Cells[2].Value)=="第167集.md","Jianying episode alias pairing");
             Check(Convert.ToString(jianyingJobs.Rows[1].Cells[4].Value)=="缺少对应文稿","Jianying missing manuscript visible");Check(!Convert.ToBoolean(jianyingJobs.Rows[1].Cells[0].Value),"missing manuscript unchecked");Check(!Directory.Exists(output),"Jianying scan never creates exports");
             Check(!jianyingBackgroundRecognition.Checked,"Jianying background recognition is opt-in");
-            Check(jianyingRetry.Text=="重试"&&!jianyingRetry.Enabled,"Jianying retry is separate and idle-disabled");
+            Check(jianyingAutoStart.Checked,"Jianying automatic launch is enabled by default");
+            jianyingAutoStart.Checked=false;
+            Check(jianyingJobs.Rows.Count==2&&jianyingWorkspace==null,"changing launch preference preserves scan");
+            jianyingAutoStart.Checked=true;
+            Check(!jianyingRetry.Visible&&!jianyingRetry.Enabled,"Jianying retry appears beside the error when needed");
+            var savedFolders=Settings.Load();
+            Check(savedFolders.JianyingSource==media&&savedFolders.JianyingManuscripts==texts&&savedFolders.JianyingOutput==output,"all three subtitle folders persist independently");
             jianyingBackgroundRecognition.Checked=true;
             Check(jianyingJobs.Rows.Count==2&&!Directory.Exists(output)&&jianyingWorkspace==null,"Jianying background option does not operate drafts or create outputs");
             foreach(var palette in Palette.All){
                 CurrentPalette=palette;ApplyTheme();Check(jianyingJobs.DefaultCellStyle.BackColor==palette.Surface,"Jianying theme grid");CheckComboPopup(jianyingMode);
                 Check(jianyingBackgroundRecognition.Palette==palette,"Jianying background checkbox uses theme");
+                Check(jianyingAutoStart.Palette==palette,"Jianying launch option uses current theme");
                 Check(jianyingBackgroundRecognition.Width>=jianyingBackgroundRecognition.GetPreferredSize(Size.Empty).Width,"Jianying background checkbox label fits");
                 var hintSize=TextRenderer.MeasureText(jianyingBackgroundHint.Text,jianyingBackgroundHint.Font,new Size(jianyingBackgroundHint.Width,Int32.MaxValue),TextFormatFlags.WordBreak);
                 Check(hintSize.Height<=jianyingBackgroundHint.Height,"Jianying background limitations fit");
@@ -246,15 +260,19 @@ namespace Xiaolu.Desktop {
             try{
                 Size=MinimumSize;Application.DoEvents();
                 var hintSize=TextRenderer.MeasureText(jianyingBackgroundHint.Text,jianyingBackgroundHint.Font,new Size(jianyingBackgroundHint.Width,Int32.MaxValue),TextFormatFlags.WordBreak);
+                Check(jianyingAutoStart.Left>=jianyingBackgroundRecognition.Right&&jianyingAutoStart.Right<=jianyingAutoStart.Parent.ClientSize.Width&&jianyingAutoStart.Width>=jianyingAutoStart.GetPreferredSize(Size.Empty).Width,"Jianying launch option fits minimum window");
                 Check(hintSize.Height<=jianyingBackgroundHint.Height,"Jianying background limitations fit minimum window width");
                 Check(jianyingJobs.Height>=jianyingJobs.ColumnHeadersHeight+jianyingJobs.RowTemplate.Height,"Jianying minimum window retains a task row");
-                Check(jianyingRetry.Bottom<=jianyingRetry.Parent.ClientSize.Height&&jianyingRetry.Right<=jianyingRetry.Parent.ClientSize.Width,"Jianying retry fits the minimum window toolbar");
+                ShowJianyingRetry("重试当前步骤");Application.DoEvents();
+                Check(jianyingRetry.Visible&&jianyingRetry.Enabled&&jianyingRetry.Primary&&jianyingRetry.Parent==jianyingMessage.Parent&&jianyingRetry.Parent.ClientRectangle.Contains(jianyingRetry.Bounds),"Jianying retry fits beside the minimum window status");
+                ShowJianyingRetry(null);
                 pages["剪映"].ScrollControlIntoView(jianyingMessage);Application.DoEvents();
                 Check(pages["剪映"].RectangleToClient(jianyingMessage.RectangleToScreen(jianyingMessage.ClientRectangle)).Bottom<=pages["剪映"].ClientSize.Height,"Jianying minimum window can reach progress text");
                 CaptureWindow(this,Path.Combine(folder,"jianying-minimum.png"));
             }finally{Size=normalJianyingSize;pages["剪映"].AutoScrollPosition=Point.Empty;Application.DoEvents();}
             try{
                 jianyingRunning=true;SetJianyingInputsEnabled(false);Check(!jianyingBackgroundRecognition.Enabled,"Jianying background choice locked during batch");
+                Check(!jianyingAutoStart.Enabled,"Jianying launch choice locked during batch");
                 jianyingTotal=3;jianyingCompleted=1;jianyingCurrentIndex=2;jianyingCurrentFile="168.mp4";jianyingStarted=DateTime.Now.AddSeconds(-25);jianyingProgress.Visible=true;
                 ReportJianying("复制回读，核对文稿完整内容");jianyingStepStarted=DateTime.Now.AddSeconds(-7);RefreshJianyingProgress();
                 Check(jianyingProgress.Value==33&&jianyingMessage.Text.Contains("1 / 3")&&jianyingMessage.Text.Contains("第 2 个：168.mp4")&&jianyingMessage.Text.Contains("本步骤 7 秒"),"Jianying batch counts filename step elapsed");

@@ -1,5 +1,7 @@
 * text=auto
 *.cs text eol=crlf
+# This file embeds a multiline XLSX style sheet in a C# string.
+src/desktop/EpisodeDurationWorkbook.cs text eol=lf
 *.ps1 text eol=crlf
 *.cmd text eol=crlf
 *.lua text eol=lf

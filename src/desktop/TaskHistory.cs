@@ -7,7 +7,7 @@ namespace Xiaolu.Desktop {
     // Record outcomes from the existing serialized command path. Native writes are never replayed from history.
     internal sealed class TaskHistory {
         static readonly Dictionary<string,string> titles=new Dictionary<string,string>{
-            {"timeline_qc","时间线质检"},{"render","批量渲染入队"},{"export","批量导出"},{"audio_stems","分轨渲染入队"},
+            {"timeline_qc","时间线质检"},{"render","批量渲染入队"},{"export","批量导出"},{"deliver","一键交付提交"},{"audio_stems","分轨渲染入队"},
             {"rename","批量改名"},{"copy","时间线复制"},{"episode_split","按拆集表处理"},
             {"track_set","轨道开关"},{"track_set_mixed","轨道分组开关"},{"track_add","插入轨道"},{"import_to_bin","导回素材箱"}
         };

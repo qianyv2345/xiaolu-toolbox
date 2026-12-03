@@ -36,6 +36,17 @@ namespace Xiaolu.Desktop {
             Check(Data.Get(saved.Project("different-project"),"renderConfigs")==null,"render configuration belongs to its project");
             foreach(var palette in Palette.All){
                 CurrentPalette=palette;
+                var findings=new[]{
+                    Data.Map("level","警告","name","46","track","V1","frame",87233,"elapsedMs",34708,"timecode","01:00:34:17","description","V1 同轨重叠 12 帧。","advice","核对该处转场或叠放。"),
+                    Data.Map("level","警告","name","46","track","V1","frame",87245,"elapsedMs",35208),
+                    Data.Map("level","错误","name","46","description","交付规格不符。")};
+                using(var review=CreateRenderFindingsDialog(this,Data.Map("message","渲染前质检发现警告，请核对后决定是否添加。","findings",findings),true)){
+                    review.Show(this);CheckDialogCorners(review);
+                    var detail=(RoundedTextArea)review.Controls.Find("RenderFindingsDetail",true)[0];
+                    Check(detail.Editor.ReadOnly&&detail.Editor.SelectionLength==0,"render findings remain readable without selecting all text");
+                    Check(detail.Editor.Text.Contains("时间线 46 · V1 · 距开头 0分34.708秒 · 达芬奇时间码 01:00:34:17")&&detail.Editor.Text.Contains("0分35.208秒 · 绝对帧 87245")&&detail.Editor.Text.Contains("整条时间线"),"render findings show elapsed time, timecode and location fallbacks");
+                    CaptureWindow(review,Path.Combine(folder,"render-findings-"+palette.Name+".png"));
+                }
                 using(var confirm=CreateRenderConfirmation(this,"测试项目",new[]{"第1集","第2集"},new[]{Data.Map("preset","成片渲染","target",folder),Data.Map("preset","无字幕","target",Path.Combine(folder,"中文 目录"))},true)){
                     confirm.Show(this);CheckDialogCorners(confirm);
                     var grid=(DataGridView)confirm.Controls.Find("RenderConfirmationGrid",true)[0];
@@ -70,9 +81,54 @@ namespace Xiaolu.Desktop {
                 Check(shown,"adding tasks always opens second confirmation even with remembered directories; message="+((Label)render.Controls.Find("RenderMessage",true)[0]).Text+"; enabled="+render.Enabled+"; visible="+render.Visible);
                 Check(((Label)render.Controls.Find("RenderMessage",true)[0]).Text.Contains("尚未添加"),"cancel returns without submitting render tasks");render.Close();
             }
+            CheckRenderOverwriteReview(folder);
             CheckRenderDeletedDirectoryAndDoubleClick(folder);
             CheckExportAutoMatchAndDeliveryConfirmation(folder);
             CheckRenderStop(folder);
+        }
+        void CheckRenderOverwriteReview(string folder){
+            var files=new[]{
+                Data.Map("name","第01集","timelineId","a","preset",Presets[0],"path",Path.Combine(folder,"第01集.mp4"),"signature","stamp-a"),
+                Data.Map("name","第02集","timelineId","b","preset",Presets[0],"path",Path.Combine(folder,"第02集.mp4"),"signature","stamp-b")
+            };
+            foreach(bool accept in new[]{false,true}){
+                int calls=0;bool reviewed=false,listed=false,defaultBack=false,exact=false;
+                using(var render=CreateRenderDialog(args=>{
+                    calls++;
+                    var approvals=Data.Items(Data.Get(args,"acceptedOverwrites"));
+                    if(calls==1&&approvals.Length==0)
+                        return Task.FromResult<object>(Data.Map("gateStatus","existingFiles","conflicts",files));
+                    exact=approvals.Length==files.Length&&approvals.Select(f=>Data.Text(f,"path")).SequenceEqual(files.Select(f=>Data.Text(f,"path")))&&
+                        approvals.Select(f=>Data.Text(f,"signature")).SequenceEqual(files.Select(f=>Data.Text(f,"signature")));
+                    return Task.FromResult<object>(Data.Map("added",2,"failed",0,"renderStarted",Data.Bool(args,"autoStart")));
+                }))using(var timer=new Timer{Interval=35}){
+                    render.Show(this);
+                    var configs=(DataGridView)render.Controls.Find("RenderConfigGrid",true)[0];
+                    foreach(DataGridViewRow row in configs.Rows)row.Cells[0].Value=row.Index==0;
+                    configs.Rows[0].Cells[2].Value=folder;configs.EndEdit();
+                    var queue=(Button)render.Controls.Find("RenderQueue",true)[0];
+                    timer.Tick+=(s,e)=>{
+                        var confirmation=Application.OpenForms.Cast<Form>().FirstOrDefault(f=>f.Text=="确认添加渲染任务"&&f.Visible);
+                        if(confirmation!=null){
+                            ((CheckBox)confirmation.Controls.Find("RenderAutoStart",true)[0]).Checked=accept;
+                            ((Button)confirmation.Controls.Find("RenderConfirm",true)[0]).PerformClick();return;
+                        }
+                        var review=Application.OpenForms.Cast<Form>().FirstOrDefault(f=>f.Text=="确认覆盖同名渲染文件"&&f.Visible);
+                        if(review==null||reviewed)return;
+                        var grid=(DataGridView)review.Controls.Find("RenderOverwriteGrid",true)[0];
+                        var back=(Button)review.Controls.Find("RenderOverwriteBack",true)[0];
+                        defaultBack=review.AcceptButton==back&&review.CancelButton==back;
+                        listed=grid.Rows.Count==files.Length&&grid.Rows.Cast<DataGridViewRow>().Select(r=>r.Cells[2].ToolTipText).SequenceEqual(files.Select(f=>Data.Text(f,"path")));
+                        reviewed=true;
+                        if(accept)((Button)review.Controls.Find("RenderOverwriteAccept",true)[0]).PerformClick();else back.PerformClick();
+                    };
+                    timer.Start();queue.PerformClick();WaitForPickerSmoke(()=>reviewed&&(accept?render.IsDisposed:queue.Enabled));timer.Stop();
+                    Check(listed&&defaultBack,"overwrite review lists exact paths and defaults to returning");
+                    Check(accept?calls==2&&exact:calls==1&&((Label)render.Controls.Find("RenderMessage",true)[0]).Text.Contains("尚未添加"),
+                        "only explicit confirmation resubmits the reviewed files");
+                    if(!render.IsDisposed)render.Close();
+                }
+            }
         }
         void CheckRenderDeletedDirectoryAndDoubleClick(string folder){
             string parent=Path.Combine(folder,"render-parent");
@@ -285,9 +341,11 @@ namespace Xiaolu.Desktop {
                 try{
                     export.Show(this);
                     ((Button)export.Controls.Find("ExportPick_drt",true)[0]).PerformClick();
-                    Check(pickerStart==localRoot&&Preferences.LastDirectory==unavailableShare,"single export picker bypasses remembered UNC path and preserves it on cancel");
+                    WaitForPickerSmoke(()=>pickerStart!=null);
+                    Check(pickerStart==localRoot&&Preferences.LastDirectory==unavailableShare,"offline shared path falls back without erasing the saved address on cancel");
                     pickerStart=null;
                     ((Button)export.Controls.Find("ExportAutoMatch",true)[0]).PerformClick();
+                    WaitForPickerSmoke(()=>pickerStart!=null);
                     Check(pickerStart==localRoot,"auto-match opens with a local start when the remembered NAS is offline");
                     ((Button)export.Controls.Find("ExportClose",true)[0]).PerformClick();
                     Check(export.IsDisposed,"closing during a pending match dismisses the export dialog");

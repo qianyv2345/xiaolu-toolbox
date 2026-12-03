@@ -13,7 +13,11 @@
 
 ## 当前版本与下载
 
-当前 Windows 桌面版为 **v6.8.1**（`6.8.1.0`）。本版加入适配达芬奇双屏的窗口管理，修复开关遮住状态首字的问题。完整包内含录屏组件和剪映混合 OCR 运行库，剪映批处理支持自动与手动重试。
+当前 Windows 桌面版为 **v6.9.4**（`6.9.4.0`）。完整包包含录屏组件和剪映的 v6、v5 两套离线 OCR 模型。
+
+- 「分集时长」可按轨道或片段颜色统计，导出逐集时长、区间明细和镜头分类 Excel。对单条成片可在副本上探测场景切点，然后读取人工标色。
+- 「一键交付」可以只选一集和一种交付内容，也可以交到两个地址。AI 标记位于「素材上轨」窗口。确认覆盖同名成片后，工具箱在新片渲染成功时替换原片。
+- 剪映优先用 PP-OCRv6，同一目标连续两次读不清时用 v5 复核一次，再回到 v6。进度区可以重试当前步骤。目录选择器支持共享目录和映射盘。
 
 桌面版启动时检查 GitHub 正式发行版，运行期间每 6 小时再查一次。也可以打开「设置 → 检查更新」。公开仓库支持直接查询，发现新版后可以从提示打开发布页下载。
 
@@ -28,7 +32,7 @@
 - **片尾定格自动套用模板与自定义音效轨道**（v6.6）：在「当前帧接片尾」中支持选择项目内模板时间线、识别参考基准点与音效提前帧数（保留调整片段、关键帧、变速与剪辑音量），自动将任意视频轨的定格画面落位到目标视频轨，并支持自动专用音轨 `END_SFX`、指定编号或按名称匹配目标音轨，且支持「全自动片尾」与「已有模板仅补静帧」双模式。
 - 延续 **v6.5.1** 精简五套界面主题（`曜石黑`、`纯净白`、`雾霭蓝`、`浅樱粉`、`浅薄荷`）、v6.5.0 达芬奇顶部工具栏分层与全模块响应式布局、交付前防呆确认弹窗。
 
-[下载 Windows x64 完整包 v6.8.1](https://github.com/qianyv2345/xiaolu-toolbox/releases/download/v6.8.1/xiaolu-toolbox-windows-v6.8.1.zip) · [发行说明与 SHA-256 校验文件](https://github.com/qianyv2345/xiaolu-toolbox/releases/tag/v6.8.1) · [项目状态](docs/PROJECT_STATUS.md)
+[下载 Windows x64 完整包 v6.9.4](https://github.com/qianyv2345/xiaolu-toolbox/releases/download/v6.9.4/xiaolu-toolbox-windows-v6.9.4.zip) · [发行说明与 SHA-256 校验文件](https://github.com/qianyv2345/xiaolu-toolbox/releases/tag/v6.9.4) · [项目状态](docs/PROJECT_STATUS.md)
 
 ### 使用说明
 
@@ -43,6 +47,23 @@
 
 界面修改请先阅读 [UI 开发规范](docs/UI_SPEC.md)。
 
-- **构建完整桌面包**（Windows + Python 3）：`python build/build_desktop.py`（完整构建需先通过 `build/` 脚本准备 OBS 与剪映运行库；快速跳过打 ZIP 可加 `--no-zip`）。
+在 Windows x64 上使用 Python 3 和 .NET Framework 编译器构建。用 v6.9.4 完整包复用经过校验的运行库时，可在仓库根目录的 64 位 Windows PowerShell 中执行以下命令。首次构建会准备 Windows 资源管理器扩展所需的工具链。
+
+```powershell
+$bundle = Read-Host '请输入已解压的 v6.9.4 完整包文件夹路径'
+$exe = (Get-Item -LiteralPath (Join-Path $bundle '小鹿的妙妙工具箱.exe')).FullName
+$cache = New-Item -ItemType Directory -Force -Path 'work/obs-payload'
+$payload = Join-Path $cache.FullName 'obs-payload-slim.zip'
+if (-not (Test-Path -LiteralPath $payload)) {
+    $stream = [Reflection.Assembly]::LoadFile($exe).GetManifestResourceStream('Payload.obs.zip')
+    try {
+        $outFile = [IO.File]::Open($payload, [IO.FileMode]::CreateNew)
+        try { $stream.CopyTo($outFile) } finally { $outFile.Dispose() }
+    } finally { $stream.Dispose() }
+}
+python build/build_desktop.py --jianying-runtime (Join-Path $bundle 'jianying-runtime')
+```
+
+默认生成 Windows 完整包和 ZIP，`--no-zip` 可跳过压缩。
 
 `outputs/current`、`outputs/archive` 及运行库、`work` 目录不随 Git 提交；源码位于 `src` 与 `plugins`。详见[项目状态](docs/PROJECT_STATUS.md)与[分支安排](docs/BRANCHES.md)。

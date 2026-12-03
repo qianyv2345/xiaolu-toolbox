@@ -11,14 +11,14 @@ namespace Xiaolu.Desktop {
         internal string Get(string key){return key=="drt"?Drt:key=="srt"?Srt:key=="media"?Media:"";}
     }
     internal static class ExportDirectoryMatcher {
-        static readonly Regex LeadingIndex=new Regex(@"^\d+[\s._、-]+",RegexOptions.Compiled);
+        static readonly Regex LeadingIndex=new Regex(@"^(?:\d+[\s._、)）-]+|\d{1,2}(?=[\p{L}]))",RegexOptions.Compiled);
         static readonly Regex TokenSplit=new Regex(@"[^a-z0-9\u4e00-\u9fa5]+",RegexOptions.Compiled);
         static readonly string[] CommonExcluded={"旧","备份","废弃","废片","backup","old"};
         static readonly string[] SrtExcluded={"无字幕","不含字幕","去字幕","没字幕","nosub","no_sub","no-sub"};
         static readonly string[] MediaExcluded={"无素材","粗剪"};
         static readonly string[] DrtExact={"时间线","drt","时间线drt","时间线 drt","时间线_drt","时间线-drt","工程时间线","时间线文件"};
         static readonly string[] SrtExact={"字幕","srt","字幕srt","字幕 srt","字幕_srt","字幕-srt","字幕文件","台词字幕","srt字幕"};
-        static readonly string[] MediaExact={"素材","素材文件","工程素材","媒体","media","媒体文件","原素材","打包素材"};
+        static readonly string[] MediaExact={"素材","素材文件","工程素材","媒体","media","媒体文件","原素材","打包素材","素材打包","音乐音效打包","音乐音效包"};
         static readonly string[] PreferredContainers={"交付","最终交付","导出","输出","delivery","export"};
 
         internal static bool IsSubPathOf(string candidate,string root){
@@ -43,10 +43,11 @@ namespace Xiaolu.Desktop {
             }catch{return new string[0];}
         }
 
-        static int ScoreName(string dirName,string key){
+        internal static string WithoutIndex(string name){return LeadingIndex.Replace(name.Trim().ToLowerInvariant(),"").Trim();}
+        internal static int ScoreName(string dirName,string key){
             string raw=(dirName??"").Trim().ToLowerInvariant();
             if(raw=="")return 0;
-            string clean=LeadingIndex.Replace(raw,"").Trim();
+            string clean=WithoutIndex(raw);
             foreach(string bad in CommonExcluded)if(raw.Contains(bad))return 0;
             if(key=="srt"){
                 foreach(string bad in SrtExcluded)if(raw.Contains(bad))return 0;

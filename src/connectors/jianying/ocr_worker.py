@@ -11,8 +11,11 @@ sys.stdin.reconfigure(encoding='utf-8', errors='strict')
 ROOT = Path(__file__).resolve().parent
 
 
-def load_engine(timeline=False):
-    directory = ROOT / 'models' / 'timeline-v6' if timeline else ROOT / 'models'
+def load_engine(version=6):
+    if version not in (5, 6):
+        raise ValueError('Unsupported OCR model')
+    v6 = version == 6
+    directory = ROOT / 'models' / 'timeline-v6' if v6 else ROOT / 'models'
     manifest = json.loads((directory / 'manifest.json').read_text(encoding='utf-8'))
     for entry in [*manifest['models'], manifest['dictionary']]:
         if hashlib.sha256((directory / entry['file']).read_bytes()).hexdigest() != entry['sha256']:
@@ -23,27 +26,26 @@ def load_engine(timeline=False):
                   'Det.limit_side_len': 1280, 'Det.limit_type': 'max',
                   'EngineConfig.onnxruntime.intra_op_num_threads': 2,
                   'EngineConfig.onnxruntime.inter_op_num_threads': 1}
-        if timeline:
+        if v6:
             params['Rec.rec_keys_path'] = str(directory / manifest['dictionary']['file'])
         for stage, filename in [('Det', 'ch_PP-OCRv5_det_mobile.onnx'),
                                 ('Rec', 'ch_PP-OCRv5_rec_mobile.onnx')]:
             params.update({f'{stage}.engine_type': EngineType.ONNXRUNTIME,
-                           f'{stage}.model_type': ModelType.SMALL if timeline else ModelType.MOBILE,
-                           f'{stage}.ocr_version': OCRVersion.PPOCRV6 if timeline else OCRVersion.PPOCRV5,
-                           f'{stage}.model_path': str(directory / (stage.lower()+'.onnx' if timeline else filename))})
+                           f'{stage}.model_type': ModelType.SMALL if v6 else ModelType.MOBILE,
+                           f'{stage}.ocr_version': OCRVersion.PPOCRV6 if v6 else OCRVersion.PPOCRV5,
+                           f'{stage}.model_path': str(directory / (stage.lower()+'.onnx' if v6 else filename))})
         engine = RapidOCR(params=params)
     return engine
 
 
 def main():
-    engine = load_engine()
-    timeline_engine = None
-    timeline_available = (ROOT / 'models/timeline-v6/manifest.json').is_file()
+    engines = {}
     if '--check' in sys.argv:
         import importlib.metadata as metadata
         import numpy as np
         with contextlib.redirect_stdout(sys.stderr):
-            engine(np.full((128, 256, 3), 255, dtype=np.uint8))
+            for version in (6, 5):
+                load_engine(version)(np.full((128, 256, 3), 255, dtype=np.uint8))
         print(json.dumps({'ok': True, 'rapidocr': metadata.version('rapidocr'),
                           'onnxruntime': metadata.version('onnxruntime'), 'network_required': False}))
         return
@@ -58,19 +60,10 @@ def main():
                 raise ValueError('Expected an existing local image file')
             started = time.monotonic()
             with contextlib.redirect_stdout(sys.stderr):
-                selected = engine
-                if request.get('timelineName') and timeline_available:
-                    try:
-                        if timeline_engine is None:
-                            timeline_engine = load_engine(timeline=True)
-                        result = timeline_engine(str(image), use_cls=False)
-                        selected = timeline_engine
-                    except Exception as error:
-                        print('Timeline OCR fallback:', error, file=sys.stderr, flush=True)
-                        timeline_available = False
-                        timeline_engine = None
-                if selected is engine:
-                    result = engine(str(image), use_cls=False)
+                version = request.get('model', 6)
+                if version not in engines:
+                    engines[version] = load_engine(version)
+                result = engines[version](str(image), use_cls=False)
             items = []
             if result.boxes is not None and result.txts is not None:
                 for box, text, score in zip(result.boxes, result.txts, result.scores):
@@ -79,7 +72,7 @@ def main():
                     items.append({'text': text, 'score': float(score),
                                   'x': int(min(xs)), 'y': int(min(ys)),
                                   'width': int(max(xs)-min(xs)), 'height': int(max(ys)-min(ys))})
-            print(json.dumps({'ok': True, 'model': 'v5' if selected is engine else 'v6', 'items': items, 'seconds': time.monotonic()-started},
+            print(json.dumps({'ok': True, 'model': 'v'+str(version), 'items': items, 'seconds': time.monotonic()-started},
                              ensure_ascii=False), flush=True)
         except Exception as error:
             print(json.dumps({'ok': False, 'error': str(error)}, ensure_ascii=False), flush=True)
