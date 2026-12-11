@@ -19,23 +19,44 @@ namespace Xiaolu.Desktop {
         }
     }
     internal sealed class Palette {
-        internal string Name;internal Color Background,Surface,Text,Muted,Line,Accent,Selection;
-        internal Palette(string name,string background,string surface,string text,string muted,string line,string accent,string selection){Name=name;Background=C(background);Surface=C(surface);Text=C(text);Muted=C(muted);Line=C(line);Accent=C(accent);Selection=C(selection);}
+        internal string Name;internal Color Background,Surface,Text,Muted,Line,Accent,Selection,Action;
+        internal readonly WorkspaceColors Mesh;
+        internal Palette(string name,string background,string surface,string text,string muted,string line,string accent,string selection,string action=null,WorkspaceColors mesh=null){
+            Mesh=mesh;
+            Name=name;Background=C(background);Surface=C(surface);Text=C(text);Muted=C(muted);
+            Line=C(line);Accent=C(accent);Selection=C(selection);Action=action==null?Accent:C(action);
+        }
         static Color C(string hex){return ColorTranslator.FromHtml(hex);}
+        internal Color OnAccent(Color color){
+            if(Mesh!=null)return ModernUI.ContrastInk(color);
+            return (0.2126*color.R+0.7152*color.G+0.0722*color.B)>=155.0?Color.FromArgb(24,30,42):Color.White;
+        }
         internal Color ChromeSurface{get{return ModernUI.ColorLerp(Background,Surface,0.52f);}}
-        internal Color SubtleRow{get{return ModernUI.ColorLerp(Surface,Background,0.36f);}}
-        internal Color HeaderRow{get{return ModernUI.ColorLerp(Surface,Background,0.58f);}}
+        internal Color SubtleRow{get{return Mesh==null?ModernUI.ColorLerp(Surface,Background,0.36f):ModernUI.ColorLerp(Surface,Selection,0.22f);}}
+        internal Color HeaderRow{get{return Mesh==null?ModernUI.ColorLerp(Surface,Background,0.58f):ModernUI.ColorLerp(Surface,Selection,0.55f);}}
+        internal static readonly Palette ClassicPink=new Palette("浅樱粉","#F6EDF2","#FFFFFF","#3E222D","#916575","#E5D3DB","#FC6C85","#FFE6EE");
         internal static readonly Palette[] All={
             new Palette("曜石黑","#17191E","#22252C","#EEEEF3","#A3A9B6","#383D48","#879DF5","#394362"),
             new Palette("纯净白","#F4F5F8","#FFFFFF","#252A35","#778091","#DDE1E9","#5E76D6","#E5EBFF"),
             new Palette("雾霭蓝","#EDF3FA","#FCFDFF","#24354E","#72839B","#CCD9EB","#5C87C6","#DEEAFB"),
-            new Palette("浅樱粉","#F6EDF2","#FFFFFF","#3E222D","#916575","#E5D3DB","#FC6C85","#FFE6EE"),
-            new Palette("浅薄荷","#EFF8F3","#FCFFFD","#2B493B","#7B9587","#CFE4D6","#3DA574","#DCEFE3")};
-        internal static Palette Find(string name){foreach(var p in All)if(p.Name==name)return p;return All[3];}
-        internal void Apply(Control root){Apply(root,Background);}
-        void Apply(Control root,Color surface){
+            ClassicPink,
+            new Palette("浅薄荷","#EFF8F3","#FCFFFD","#2B493B","#7B9587","#CFE4D6","#3DA574","#DCEFE3"),
+            new Palette("樱雾渐变","#FDF7FA","#FFFFFF","#38202B","#6B515D","#E9D5DF","#FC6C85","#FCE8F0","#AD3869",new WorkspaceColors("#F4C3DF","#FFE7D9","#E6D5F4","#EFD0EA","#BC4676")),
+            new Palette("烟粉玫瑰","#FAF6F7","#FEFCFD","#332228","#66545B","#E2CFD5","#B45670","#F6E6EB","#98425B",new WorkspaceColors("#E7C3D1","#F3E4DB","#DED4EB","#E2D1E5","#AD546F")),
+            new Palette("蜜桃奶霜","#FFF9FA","#FFFEFC","#3D2229","#73535B","#F0D4DA","#D95B7A","#FFEAF0","#A63D59",new WorkspaceColors("#FFD0DF","#FFE5C9","#F2D5EF","#FBD1DB","#BD4665")),
+        };
+        internal static Palette Find(string name){foreach(var p in All)if(p.Name==name)return p;return ClassicPink;}
+        internal void Apply(Control root){Apply(root,Background,false);}
+        void Apply(Control root,Color surface,bool workspace){
+            var shell=root as WorkspaceCanvas;
+            if(shell!=null)shell.SetPalette(this);
+            bool layout=workspace&&WorkspaceCanvas.IsLayout(root);
+            bool band=root.Name=="MainHeader"||root.Name=="MainFooter";
+            if(WorkspaceCanvas.IsLayout(root)&&shell==null&&!(root is RoundCardPanel)&&!band)
+                WorkspaceCanvas.BindLayout(root,layout);
+            bool showCanvas=workspace&&(band||root.GetType()==typeof(Label)||root is PictureBox);
             Color nextSurface=root is RoundCardPanel?Surface:surface;
-            root.BackColor=root is TextBoxBase||root is ComboBox||root is DataGridView?Surface:nextSurface;root.ForeColor=Text;
+            root.BackColor=showCanvas?Color.Transparent:root is TextBoxBase||root is ComboBox||root is DataGridView?Surface:nextSurface;root.ForeColor=Text;
             var chrome=root as ChromePanel;if(chrome!=null){chrome.Tag=this;chrome.Invalidate();}
             var check=root as SoftCheckBox;if(check!=null){check.Palette=this;check.Invalidate();}
             var progress=root as SoftProgressBar;if(progress!=null){progress.Palette=this;progress.Invalidate();}
@@ -47,7 +68,7 @@ namespace Xiaolu.Desktop {
             var textArea=root as RoundedTextArea;if(textArea!=null)textArea.ApplyPalette(this);
             var combo=root as ComboBox;if(combo!=null){combo.Tag=this;var rounded=combo as SoftComboBox;if(rounded!=null)rounded.Palette=this;combo.Invalidate();}
             var grid=root as DataGridView;if(grid!=null){grid.Tag=this;grid.CellBorderStyle=DataGridViewCellBorderStyle.None;grid.AdvancedCellBorderStyle.All=DataGridViewAdvancedCellBorderStyle.None;grid.AdvancedColumnHeadersBorderStyle.All=DataGridViewAdvancedCellBorderStyle.None;grid.BackgroundColor=Surface;grid.GridColor=Surface;grid.DefaultCellStyle.BackColor=Surface;grid.DefaultCellStyle.ForeColor=Text;grid.DefaultCellStyle.SelectionBackColor=Selection;grid.DefaultCellStyle.SelectionForeColor=Text;grid.AlternatingRowsDefaultCellStyle.BackColor=SubtleRow;grid.ColumnHeadersDefaultCellStyle.BackColor=HeaderRow;grid.ColumnHeadersDefaultCellStyle.ForeColor=Muted;grid.EnableHeadersVisualStyles=false;}
-            foreach(Control child in root.Controls)Apply(child,nextSurface);
+            foreach(Control child in root.Controls)Apply(child,nextSurface,layout||(shell!=null&&Mesh!=null));
         }
     }
     internal sealed class SoftButton:Button {
@@ -135,26 +156,36 @@ namespace Xiaolu.Desktop {
         protected override void OnPaint(PaintEventArgs e){
             float selection=SelectionProgress>=0?SelectionProgress:(Active?1f:0f);
             float scale=DeviceDpi/96f;
-            var p=Palette??Xiaolu.Desktop.Palette.Find("纯净白");e.Graphics.SmoothingMode=SmoothingMode.AntiAlias;e.Graphics.Clear(Parent==null?p.Background:Parent.BackColor);
+            var p=Palette??Xiaolu.Desktop.Palette.Find("纯净白");e.Graphics.SmoothingMode=SmoothingMode.AntiAlias;bool glass=WorkspaceCanvas.ClearBehind(this,e.Graphics,p);
             Rectangle rect=new Rectangle(0,0,Width-1,Height-1);if(rect.Width<2||rect.Height<2)return;
             int radius=Math.Max(4,(int)Math.Round((Navigation?10:8)*scale));
-            Color parentBg=Parent==null?p.Background:Parent.BackColor;
+            Color parentBg=Parent==null||Parent.BackColor==Color.Transparent?p.Background:Parent.BackColor;
             using(var path=RoundedTrayMenu.Shape(rect,radius)){
                 if(Primary&&!Enabled){
                     using(var brush=new SolidBrush(ModernUI.ColorLerp(p.Selection,p.Line,0.35f)))e.Graphics.FillPath(brush,path);
                     using(var pen=new Pen(p.Line,1f))e.Graphics.DrawPath(pen,path);
                 }else if(Primary){
-                    Color c1=p.Accent,c2=Shift(p.Accent,22);
-                    if(hoverRatio>0.01f){c1=ModernUI.ColorLerp(c1,Shift(c1,16),hoverRatio);c2=ModernUI.ColorLerp(c2,Shift(c2,16),hoverRatio);}
-                    if(pressRatio>0.01f){c1=ModernUI.ColorLerp(c1,Shift(c1,-26),pressRatio);c2=ModernUI.ColorLerp(c2,Shift(c2,-26),pressRatio);}
+                    Color c1,c2;
+                    if(p.Mesh==null){
+                        c1=p.Accent;c2=Shift(p.Accent,22);
+                        if(hoverRatio>0.01f){c1=ModernUI.ColorLerp(c1,Shift(c1,16),hoverRatio);c2=ModernUI.ColorLerp(c2,Shift(c2,16),hoverRatio);}
+                        if(pressRatio>0.01f){c1=ModernUI.ColorLerp(c1,Shift(c1,-26),pressRatio);c2=ModernUI.ColorLerp(c2,Shift(c2,-26),pressRatio);}
+                    }else{
+                        Color shade=p.Background.GetBrightness()<0.4f?Color.White:Color.Black;
+                        float depth=hoverRatio*0.06f+pressRatio*0.09f;
+                        c1=ModernUI.ColorLerp(p.Mesh.ButtonStart,shade,depth);
+                        c2=ModernUI.ColorLerp(ModernUI.ColorLerp(p.Action,shade,depth),shade,0.08f);
+                    }
                     using(var brush=new LinearGradientBrush(rect,c1,c2,135f))e.Graphics.FillPath(brush,path);
                     using(var pen=new Pen(Color.FromArgb(65,Shift(p.Accent,-25)),1f))e.Graphics.DrawPath(pen,path);
                 }else if(Navigation){
                     Color idle=ModernUI.ColorLerp(parentBg,p.Selection,hoverRatio*0.65f);
-                    Color activeTop=p.Selection,activeBottom=Shift(p.Selection,8);
+                    Color activeTop=p.Mesh==null?p.Selection:p.Mesh.ButtonStart,activeBottom=p.Mesh==null?Shift(p.Selection,8):p.Action;
                     Color c1=ModernUI.ColorLerp(idle,activeTop,selection),c2=ModernUI.ColorLerp(idle,activeBottom,selection);
                     if(pressRatio>0.01f){c1=ModernUI.ColorLerp(c1,Shift(c1,-14),pressRatio);c2=ModernUI.ColorLerp(c2,Shift(c2,-14),pressRatio);}
-                    using(var brush=new LinearGradientBrush(rect,c1,c2,90f))e.Graphics.FillPath(brush,path);
+                    float opacity=glass?Math.Max(selection,Math.Max(hoverRatio,pressRatio)):1f;
+                    int alpha=(int)(255*opacity);
+                    using(var brush=new LinearGradientBrush(rect,Color.FromArgb(alpha,c1),Color.FromArgb(alpha,c2),p.Mesh==null?90f:18f))e.Graphics.FillPath(brush,path);
                     if(selection>0.05f)using(var pen=new Pen(Color.FromArgb((int)(85*selection),p.Accent),1f))e.Graphics.DrawPath(pen,path);
                 }else{
                     bool dark=p.Background.GetBrightness()<0.4f;
@@ -169,9 +200,13 @@ namespace Xiaolu.Desktop {
                         }
                     }else{
                         Color topSheen=ModernUI.ColorLerp(Shift(fill,dark?8:5),fill,hoverRatio);
+                        if(glass&&Enabled){
+                            topSheen=Color.FromArgb(163,topSheen);
+                            fill=Color.FromArgb(78,fill);
+                        }
                         using(var brush=new LinearGradientBrush(rect,topSheen,fill,90f))e.Graphics.FillPath(brush,path);
                         Color edgeColor=!Enabled?p.Line:Danger?ModernUI.ColorLerp(p.Line,Color.FromArgb(215,55,65),0.45f+hoverRatio*0.5f):ModernUI.ColorLerp(p.Line,p.Accent,hoverRatio*0.65f);
-                        using(var pen=new Pen(edgeColor,1f))e.Graphics.DrawPath(pen,path);
+                        using(var pen=new Pen(glass&&Enabled&&!Danger?ModernUI.ColorLerp(edgeColor,Color.White,0.38f):edgeColor,1f))e.Graphics.DrawPath(pen,path);
                     }
                 }
             }
@@ -187,9 +222,11 @@ namespace Xiaolu.Desktop {
                 Color pEnd=Shift(p.Accent,18);
                 using(var pill=RoundedTrayMenu.Shape(pillRect,Math.Max(1,pillW/2)))using(var pillBrush=new LinearGradientBrush(pillRect,p.Accent,pEnd,90f))e.Graphics.FillPath(pillBrush,pill);
             }
-            Color primaryInk=ModernUI.ContrastInk(p.Accent);
-            Color fg=!Enabled?p.Muted:Primary?primaryInk:Danger?Color.FromArgb(215,55,65):Navigation?ModernUI.ColorLerp(p.Text,p.Accent,selection):p.Text;
-            Color iconInk=!Enabled?p.Muted:Primary?primaryInk:Danger?fg:Navigation?ModernUI.ColorLerp(p.Muted,p.Accent,Math.Max(selection,hoverRatio*0.75f)):ModernUI.ColorLerp(fg,p.Accent,hoverRatio*0.45f);
+            Color primaryInk=p.OnAccent(p.Action);
+            Color navInk=p.Mesh==null?p.Action:Color.White;
+            Color fg=!Enabled?p.Muted:Primary?primaryInk:Danger?Color.FromArgb(215,55,65):Navigation?ModernUI.ColorLerp(p.Text,navInk,selection):p.Text;
+            Color navIconInk=p.Mesh==null?ModernUI.ColorLerp(p.Muted,p.Accent,Math.Max(selection,hoverRatio*0.75f)):ModernUI.ColorLerp(ModernUI.ColorLerp(p.Muted,p.Action,hoverRatio*0.75f),navInk,selection);
+            Color iconInk=!Enabled?p.Muted:Primary?primaryInk:Danger?fg:Navigation?navIconInk:ModernUI.ColorLerp(fg,p.Action,hoverRatio*0.45f);
             TextFormatFlags textFlags=TextFormatFlags.VerticalCenter|TextFormatFlags.SingleLine|TextFormatFlags.NoPrefix|TextFormatFlags.EndEllipsis;
             if(Navigation){
                 int textLeft=(int)Math.Round(16*scale);

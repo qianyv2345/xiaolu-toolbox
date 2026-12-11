@@ -27,7 +27,7 @@ namespace Xiaolu.Desktop {
         protected override void OnEnabledChanged(EventArgs e){base.OnEnabledChanged(e);UpdateAnimation();Invalidate();}
         protected override void OnPaint(PaintEventArgs e){
             base.OnPaint(e);var p=Palette??Xiaolu.Desktop.Palette.Find("浅樱粉");var g=e.Graphics;
-            g.Clear(Parent==null?p.Background:Parent.BackColor);g.SmoothingMode=SmoothingMode.AntiAlias;
+            WorkspaceCanvas.ClearBehind(this,g,p);g.SmoothingMode=SmoothingMode.AntiAlias;
             int labelWidth=style==ProgressBarStyle.Marquee?64:48;
             var track=new Rectangle(0,Math.Max(0,(Height-10)/2),Math.Max(1,Width-labelWidth-8),Math.Min(10,Height));
             if(track.Width<2||track.Height<2)return;

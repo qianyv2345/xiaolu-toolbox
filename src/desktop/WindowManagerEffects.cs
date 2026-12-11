@@ -17,7 +17,7 @@ namespace Xiaolu.Desktop {
             WindowNative.Rect thumb, channel;
             SendMessage(Handle, 0x419, IntPtr.Zero, out thumb); // TBM_GETTHUMBRECT
             SendMessage(Handle, 0x41a, IntPtr.Zero, out channel);
-            var g=e.Graphics; g.Clear(BackColor);g.SmoothingMode=SmoothingMode.AntiAlias;
+            var g=e.Graphics; WorkspaceCanvas.ClearBehind(this,g,p);g.SmoothingMode=SmoothingMode.AntiAlias;
             float scale=DeviceDpi/96f, y=Height/2f, x=(thumb.Left+thumb.Right)/2f;
             float left=channel.Left+(thumb.Right-thumb.Left)/2f, right=channel.Right-(thumb.Right-thumb.Left)/2f;
             if(right<=left)return;

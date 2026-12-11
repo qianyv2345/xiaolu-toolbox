@@ -165,13 +165,18 @@ namespace Xiaolu.Desktop {
             }}
             var note=(Label)Controls.Find("SettingsNote",true)[0];Check(note.ClientSize.Height-note.Padding.Vertical>=note.Font.Height*2,"settings note fits both lines");CaptureWindow(this,Path.Combine(folder,"10-settings.png"));
             foreach(var combo in Descendants(pages["设置"]).OfType<ComboBox>())CheckComboPopup(combo);
-            Check(Palette.All.Length==5&&Palette.All.Select(p=>p.Name).SequenceEqual(new[]{"曜石黑","纯净白","雾霭蓝","浅樱粉","浅薄荷"}),"five themes configured");
+            var expectedThemes=new[]{"曜石黑","纯净白","雾霭蓝","浅樱粉","浅薄荷","樱雾渐变","烟粉玫瑰","蜜桃奶霜"};
+            Check(Palette.All.Select(p=>p.Name).SequenceEqual(expectedThemes),"classic and gradient themes available");
             Check(Palette.Find("石墨灰").Name=="浅樱粉"&&Palette.Find("香草暖咖").Name=="浅樱粉"&&Palette.Find("达芬奇经典").Name=="浅樱粉","removed themes fall back to pink");
             Preferences.Theme="石墨灰";Preferences.Save();Check(Settings.Load().Theme=="浅樱粉","removed saved theme loads pink default");
             var themeSelector=Descendants(pages["设置"]).OfType<ComboBox>().Single(c=>c.Items.Contains("浅樱粉"));
-            Check(themeSelector.Items.Count==5&&themeSelector.Items.Cast<object>().Select(x=>x.ToString()).SequenceEqual(new[]{"曜石黑","纯净白","雾霭蓝","浅樱粉","浅薄荷"}),"settings theme dropdown lists five themes");
+            Check(themeSelector.Items.Cast<object>().Select(x=>x.ToString()).SequenceEqual(expectedThemes),"settings lists all available themes");
+            foreach(string name in expectedThemes){
+                themeSelector.SelectedItem=name;
+                Check(CurrentPalette.Name==name&&Settings.Load().Theme==name,"selected theme persists: "+name);
+            }
             CheckJianyingPreview(folder);Navigate("设置");
-            int caption;int hr=WindowChrome.DwmGetWindowAttribute(Handle,35,out caption,4);if(hr==0)Check(caption==WindowChrome.ColorRef(CurrentPalette.Background),"caption follows palette");
+            int caption;int hr=WindowChrome.DwmGetWindowAttribute(Handle,35,out caption,4);if(hr==0)Check(caption==WindowChrome.ColorRef(WindowChrome.CaptionBase(CurrentPalette)),"caption follows palette");
             Preferences.Theme="浅薄荷";Preferences.Save();Check(Settings.Load().Theme=="浅薄荷","settings persistence");
             var many=new System.Collections.Generic.List<object>();for(int i=0;i<60;i++)many.Add(Data.Map("id","scroll"+i,"index",i+1,"name",i.ToString("000"),"folder","Master / 精剪","tracks",1,"outputName",i.ToString("000")));
             var scrolling=Data.Obj(state);scrolling["timelines"]=many.ToArray();ApplySnapshot(scrolling);Navigate("达芬奇");SelectResolveView("时间线");Application.DoEvents();

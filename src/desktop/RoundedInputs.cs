@@ -57,7 +57,7 @@ namespace Xiaolu.Desktop {
             Input.SetBounds(padX,Math.Max(padY,(Height-height)/2),Math.Max(12,Width-padX*2),Math.Min(Math.Max(4,Height-padY*2),height));
         }
         protected override void OnPaint(PaintEventArgs e){
-            var p=Palette??Xiaolu.Desktop.Palette.Find("浅樱粉");e.Graphics.SmoothingMode=SmoothingMode.AntiAlias;e.Graphics.Clear(Parent==null?p.Background:Parent.BackColor);
+            var p=Palette??Xiaolu.Desktop.Palette.Find("浅樱粉");e.Graphics.SmoothingMode=SmoothingMode.AntiAlias;WorkspaceCanvas.ClearBehind(this,e.Graphics,p);
             int radius=Math.Max(4,(int)Math.Round(9*(DeviceDpi/96f)));
             Color border=ContainsFocus?p.Accent:ModernUI.ColorLerp(p.Line,p.Accent,hoverRatio*0.55f);
             using(var shape=RoundedTrayMenu.Shape(new Rectangle(0,0,Width-1,Height-1),radius))using(var brush=new SolidBrush(p.Surface))using(var pen=new Pen(border,ContainsFocus?1.5f:1f)){
@@ -225,8 +225,11 @@ namespace Xiaolu.Desktop {
         void PaintFlatCells(Graphics g){
             var p=Tag as Palette??Palette.Find("浅樱粉");var saved=g.Save();
             int right=Width;foreach(Control child in Controls)if(child is VScrollBar&&child.Visible)right=Math.Min(right,child.Left);
-            g.SetClip(new Rectangle(0,0,Math.Max(0,right),Height));using(var brush=new SolidBrush(p.Surface))g.FillRectangle(brush,new Rectangle(0,0,right,Height));
-            Color headerBg=p.HeaderRow,headerText=ModernUI.ColorLerp(p.Muted,p.Text,0.38f);
+            g.SetClip(new Rectangle(0,0,Math.Max(0,right),Height));
+            bool glass=p.Mesh!=null&&WorkspaceCanvas.PaintTable(this,g,new Rectangle(0,0,right,Height));
+            if(!glass)
+                using(var brush=new SolidBrush(p.Surface))g.FillRectangle(brush,new Rectangle(0,0,right,Height));
+            Color headerBg=glass?Color.FromArgb(92,p.Selection):p.HeaderRow,headerText=ModernUI.ColorLerp(p.Muted,p.Text,0.38f);
             foreach(DataGridViewColumn column in Columns){if(!column.Visible)continue;Rectangle header=GetCellDisplayRectangle(column.Index,-1,true);if(ColumnHeadersVisible)DrawFlatCell(g,header,headerBg,headerText,column.HeaderText,false,false,p,false);
                 for(int rowIndex=FirstDisplayedScrollingRowIndex;rowIndex>=0&&rowIndex<Rows.Count;rowIndex++){
                     if(!Rows[rowIndex].Visible)continue;Rectangle rect=GetCellDisplayRectangle(column.Index,rowIndex,false);if(rect.Top>=Height)break;if(rect.Bottom<=ColumnHeadersHeight)continue;
@@ -234,6 +237,11 @@ namespace Xiaolu.Desktop {
                     var row=Rows[rowIndex];var cell=row.Cells[column.Index];
                     Color baseFill=rowIndex%2==1?p.SubtleRow:p.Surface;
                     Color fill=row.Selected?p.Selection:rowIndex==hoveredRow?ModernUI.ColorLerp(baseFill,p.Selection,0.52f):baseFill;
+                    if(glass){
+                        if(row.Selected)fill=Color.FromArgb(82,p.Accent);
+                        else if(rowIndex==hoveredRow)fill=Color.FromArgb(58,p.Accent);
+                        else fill=Color.FromArgb(rowIndex%2==1?42:105,Color.White);
+                    }
                     bool imageColumn=column is DataGridViewImageColumn,actionColumn=column is DataGridViewButtonColumn;
                     DrawFlatCell(g,rect,fill,p.Text,imageColumn||actionColumn?"":Convert.ToString(cell.FormattedValue),column is DataGridViewCheckBoxColumn,Convert.ToString(cell.Value)=="True",p,rowIndex==hoveredRow);
                     if(imageColumn&&cell.Value is Image){
@@ -254,13 +262,13 @@ namespace Xiaolu.Desktop {
             g.Restore(saved);
         }
         void DrawFlatCell(Graphics g,Rectangle rect,Color fill,Color text,string value,bool check,bool on,Palette p,bool hover){
-            if(rect.Width<=0||rect.Height<=0)return;var background=rect;background.Inflate(1,1);using(var brush=new SolidBrush(fill))g.FillRectangle(brush,background);
+            if(rect.Width<=0||rect.Height<=0)return;var background=rect;if(fill.A==255)background.Inflate(1,1);using(var brush=new SolidBrush(fill))g.FillRectangle(brush,background);
             if(check){
                 int boxSize=Math.Max(14,(int)Math.Round(16*(DeviceDpi/96f)));
                 var box=new Rectangle(rect.Left+(rect.Width-boxSize)/2,rect.Top+(rect.Height-boxSize)/2,boxSize,boxSize);g.SmoothingMode=SmoothingMode.AntiAlias;
                 Color border=on?p.Accent:hover?ModernUI.ColorLerp(p.Line,p.Accent,0.65f):p.Line;
                 using(var path=RoundedTrayMenu.Shape(box,4))using(var brush=new SolidBrush(on?p.Accent:p.Surface))using(var pen=new Pen(border)){g.FillPath(brush,path);g.DrawPath(pen,path);}
-                if(on)using(var pen=new Pen(ModernUI.ContrastInk(p.Accent),Math.Max(1.7f,boxSize/8f))){pen.StartCap=pen.EndCap=LineCap.Round;pen.LineJoin=LineJoin.Round;g.DrawLines(pen,new[]{new PointF(box.Left+boxSize*0.23f,box.Top+boxSize*0.5f),new PointF(box.Left+boxSize*0.43f,box.Top+boxSize*0.7f),new PointF(box.Left+boxSize*0.79f,box.Top+boxSize*0.3f)});}
+                if(on)using(var pen=new Pen(p.OnAccent(p.Accent),Math.Max(1.7f,boxSize/8f))){pen.StartCap=pen.EndCap=LineCap.Round;pen.LineJoin=LineJoin.Round;g.DrawLines(pen,new[]{new PointF(box.Left+boxSize*0.23f,box.Top+boxSize*0.5f),new PointF(box.Left+boxSize*0.43f,box.Top+boxSize*0.7f),new PointF(box.Left+boxSize*0.79f,box.Top+boxSize*0.3f)});}
             }else{int pad=Math.Max(4,(int)Math.Round(5*(DeviceDpi/96f)));rect.Inflate(-pad,0);TextRenderer.DrawText(g,value,Font,rect,text,TextFormatFlags.VerticalCenter|TextFormatFlags.EndEllipsis|TextFormatFlags.SingleLine|TextFormatFlags.NoPrefix);}
         }
         protected override void OnPaint(PaintEventArgs e){
@@ -268,7 +276,7 @@ namespace Xiaolu.Desktop {
             int radius=Math.Max(4,(int)Math.Round(10*(DeviceDpi/96f)));
             using(var shape=RoundedTrayMenu.Shape(new Rectangle(0,0,Width-1,Height-1),radius)){
                 using(var corners=new Region(ClientRectangle)){corners.Exclude(shape);using(var brush=new SolidBrush(Parent==null?palette.Background:Parent.BackColor))e.Graphics.FillRegion(brush,corners);}
-                using(var pen=new Pen(palette.Line))e.Graphics.DrawPath(pen,shape);
+                using(var pen=new Pen(palette.Mesh==null?palette.Line:ModernUI.ColorLerp(palette.Line,Color.White,0.58f)))e.Graphics.DrawPath(pen,shape);
             }
         }
     }

@@ -53,8 +53,19 @@ namespace Xiaolu.Desktop {
                 (int)(c1.B + (c2.B - c1.B) * t)
             );
         }
+        static readonly Color darkInk = Color.FromArgb(24, 30, 42);
+        static readonly double darkInkLuminance = RelativeLuminance(darkInk);
         internal static Color ContrastInk(Color bg) {
-            return (0.2126 * bg.R + 0.7152 * bg.G + 0.0722 * bg.B) >= 155.0 ? Color.FromArgb(24, 30, 42) : Color.White;
+            double luminance = RelativeLuminance(bg);
+            if (1.05 / (luminance + 0.05) >= 4.5) return Color.White;
+            return (luminance + 0.05) / (darkInkLuminance + 0.05) >= 4.5 ? darkInk : Color.Black;
+        }
+        static double RelativeLuminance(Color color) {
+            return 0.2126 * LinearChannel(color.R) + 0.7152 * LinearChannel(color.G) + 0.0722 * LinearChannel(color.B);
+        }
+        static double LinearChannel(byte channel) {
+            double s = channel / 255.0;
+            return s <= 0.04045 ? s / 12.92 : Math.Pow((s + 0.055) / 1.055, 2.4);
         }
         internal static float CubicOut(double elapsedMs, double durationMs) {
             if (durationMs <= 0) return 1f;
@@ -119,14 +130,19 @@ namespace Xiaolu.Desktop {
         protected override void OnPaint(PaintEventArgs e) {
             var p = Palette ?? Xiaolu.Desktop.Palette.Find("浅樱粉");
             e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
-            e.Graphics.Clear(Parent == null ? p.Background : Parent.BackColor);
+            WorkspaceCanvas.ClearBehind(this,e.Graphics,p);
             Rectangle rect = new Rectangle(0, 0, Width - 1, Height - 1);
             float scale = DeviceDpi / 96f;
             int scaledRadius = Math.Max(4, (int)Math.Round(Radius * scale));
             if (rect.Width <= scaledRadius * 2 || rect.Height <= scaledRadius * 2) return;
             Color bg = HoverEffect ? ModernUI.ColorLerp(p.Surface, p.Selection, hoverRatio * 0.55f) : p.Surface;
             using (var path = RoundedTrayMenu.Shape(rect, scaledRadius)) {
-                using (var brush = new SolidBrush(bg)) e.Graphics.FillPath(brush, path);
+                bool glass = p.Mesh!=null && WorkspaceCanvas.PaintCard(this,e.Graphics,path);
+                if (!glass) {
+                    using (var brush = new SolidBrush(bg)) e.Graphics.FillPath(brush,path);
+                } else if (HoverEffect && hoverRatio>0) {
+                    using (var brush=new SolidBrush(Color.FromArgb((int)(48*hoverRatio),p.Selection))) e.Graphics.FillPath(brush,path);
+                }
                 if (AccentStrip) {
                     var state = e.Graphics.Save();
                     e.Graphics.SetClip(path, CombineMode.Intersect);
@@ -136,7 +152,7 @@ namespace Xiaolu.Desktop {
                 }
                 if (ShowBorder) {
                     Color borderColor = HoverEffect ? ModernUI.ColorLerp(p.Line, p.Accent, hoverRatio * 0.72f) : p.Line;
-                    using (var pen = new Pen(borderColor, 1f + 0.4f * hoverRatio)) e.Graphics.DrawPath(pen, path);
+                    using (var pen = new Pen(glass?ModernUI.ColorLerp(borderColor,Color.White,0.72f):borderColor, 1f + 0.4f * hoverRatio)) e.Graphics.DrawPath(pen, path);
                 }
             }
         }
@@ -176,7 +192,7 @@ namespace Xiaolu.Desktop {
         protected override void OnPaint(PaintEventArgs e) {
             var p = Palette ?? Xiaolu.Desktop.Palette.Find("浅樱粉");
             e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
-            e.Graphics.Clear(Parent == null ? p.Background : Parent.BackColor);
+            WorkspaceCanvas.ClearBehind(this,e.Graphics,p);
             Color dotColor, textColor, bgColor, borderColor;
             bool isDark = p.Background.GetBrightness() < 0.4f;
             if (Tone == BadgeTone.Success) {
@@ -263,7 +279,7 @@ namespace Xiaolu.Desktop {
             }
             if (!String.IsNullOrEmpty(CardIcon)) {
                 var icFont=iconFont.Get(19);
-                TextRenderer.DrawText(e.Graphics, CardIcon, icFont, iconBox, p.Accent, TextFormatFlags.NoPadding | TextFormatFlags.VerticalCenter | TextFormatFlags.HorizontalCenter | TextFormatFlags.SingleLine);
+                TextRenderer.DrawText(e.Graphics, CardIcon, icFont, iconBox, p.Action, TextFormatFlags.NoPadding | TextFormatFlags.VerticalCenter | TextFormatFlags.HorizontalCenter | TextFormatFlags.SingleLine);
             }
 
             int textX = Padding.Left + iconBoxSize + Math.Max(12, (int)Math.Round(16 * scale));
@@ -277,7 +293,7 @@ namespace Xiaolu.Desktop {
             Color chevColor = ModernUI.ColorLerp(Color.FromArgb(145, p.Muted.R, p.Muted.G, p.Muted.B), p.Accent, hoverRatio);
             TextRenderer.DrawText(e.Graphics, Icons.ChevronRight, iconFont.Get(11), chevRect, chevColor, TextFormatFlags.NoPadding | TextFormatFlags.VerticalCenter | TextFormatFlags.HorizontalCenter | TextFormatFlags.SingleLine);
 
-            Color titleColor = ModernUI.ColorLerp(p.Text, p.Accent, hoverRatio * 0.65f);
+            Color titleColor = ModernUI.ColorLerp(p.Text, p.Action, hoverRatio * 0.65f);
             if(titleFont==null)titleFont=new Font(Font.FontFamily,12.5f,FontStyle.Bold);
             int titleW = Math.Max(10, textWidth - chevSize - Math.Max(6, (int)Math.Round(8 * scale)));
             TextRenderer.DrawText(e.Graphics, CardTitle ?? "", titleFont, new Rectangle(textX, titleTop, titleW, titleH), titleColor, TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);

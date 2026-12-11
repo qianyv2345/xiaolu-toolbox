@@ -55,7 +55,7 @@ namespace Xiaolu.Desktop {
         }
         internal void UpdateScroll(){if(thumb==null||Editor==null)return;thumb.Visible=Editor.IsHandleCreated&&Editor.LineCount>Editor.VisibleLines;thumb.Enabled=Editor.Enabled;thumb.Invalidate();}
         protected override void OnPaint(PaintEventArgs e){
-            var p=Palette??Xiaolu.Desktop.Palette.Find("浅樱粉");e.Graphics.Clear(Parent==null?p.Background:Parent.BackColor);e.Graphics.SmoothingMode=SmoothingMode.AntiAlias;
+            var p=Palette??Xiaolu.Desktop.Palette.Find("浅樱粉");WorkspaceCanvas.ClearBehind(this,e.Graphics,p);e.Graphics.SmoothingMode=SmoothingMode.AntiAlias;
             if(Width<3||Height<3)return;
             int radius=Math.Max(4,(int)Math.Round(9*(DeviceDpi/96f)));
             Color border=ContainsFocus?p.Accent:ModernUI.ColorLerp(p.Line,p.Accent,hoverRatio*0.55f);

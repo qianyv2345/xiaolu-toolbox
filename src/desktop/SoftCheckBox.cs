@@ -31,14 +31,14 @@ namespace Xiaolu.Desktop {
         }
         public override Size GetPreferredSize(Size proposedSize){var text=TextRenderer.MeasureText(Text,Font,Size.Empty,TextFormatFlags.SingleLine|TextFormatFlags.NoPadding);return new Size(Padding.Horizontal+GlyphSize+7+text.Width+12,Padding.Vertical+Math.Max(GlyphSize,text.Height)+6);}
         protected override void OnPaint(PaintEventArgs e){
-            var p=Palette??Xiaolu.Desktop.Palette.Find("浅樱粉");var g=e.Graphics;g.Clear(BackColor);g.SmoothingMode=SmoothingMode.AntiAlias;
+            var p=Palette??Xiaolu.Desktop.Palette.Find("浅樱粉");var g=e.Graphics;WorkspaceCanvas.ClearBehind(this,g,p);g.SmoothingMode=SmoothingMode.AntiAlias;
             int size=GlyphSize;var box=new Rectangle(Padding.Left+1,(Height-size)/2,size,size);
             bool selected=CheckState!=CheckState.Unchecked;
             Color fill=selected?(Enabled?p.Accent:p.Selection):ModernUI.ColorLerp(p.Surface,p.Selection,hoverRatio*0.45f);
             Color border=!Enabled?p.Muted:selected?p.Accent:ModernUI.ColorLerp(p.Line,p.Accent,hoverRatio);
             using(var path=RoundedTrayMenu.Shape(box,4))using(var brush=new SolidBrush(fill))using(var pen=new Pen(border,1)){g.FillPath(brush,path);g.DrawPath(pen,path);}
             if(selected){
-                Color ink=!Enabled?p.Muted:(p.Accent.R*0.2126+p.Accent.G*0.7152+p.Accent.B*0.0722>170?Color.FromArgb(32,36,45):Color.White);
+                Color ink=!Enabled?p.Muted:p.OnAccent(p.Accent);
                 using(var pen=new Pen(ink,Math.Max(1.7f,size/8f))){pen.StartCap=pen.EndCap=LineCap.Round;pen.LineJoin=LineJoin.Round;
                     if(CheckState==CheckState.Indeterminate)g.DrawLine(pen,box.Left+size*.27f,box.Top+size*.5f,box.Left+size*.73f,box.Top+size*.5f);
                     else g.DrawLines(pen,new[]{new PointF(box.Left+size*.23f,box.Top+size*.5f),new PointF(box.Left+size*.43f,box.Top+size*.7f),new PointF(box.Left+size*.79f,box.Top+size*.3f)});
