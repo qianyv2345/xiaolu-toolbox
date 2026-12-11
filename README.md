@@ -13,7 +13,7 @@
 
 ## 当前版本与下载
 
-当前 Windows 桌面版为 **v6.9.4**（`6.9.4.0`）。完整包包含录屏组件和剪映的 v6、v5 两套离线 OCR 模型。
+当前 Windows 桌面版为 **v7.0**（`7.0.0.0`）。本版以 v6.9.4 为基线，沿用五套经典主题和原有切页动画。完整包包含录屏组件和剪映的 v6、v5 两套离线 OCR 模型。
 
 - 「分集时长」可按轨道或片段颜色统计，导出逐集时长、区间明细和镜头分类 Excel。对单条成片可在副本上探测场景切点，然后读取人工标色。
 - 「一键交付」可以只选一集和一种交付内容，也可以交到两个地址。AI 标记位于「素材上轨」窗口。确认覆盖同名成片后，工具箱在新片渲染成功时替换原片。
@@ -32,7 +32,7 @@
 - **片尾定格自动套用模板与自定义音效轨道**（v6.6）：在「当前帧接片尾」中支持选择项目内模板时间线、识别参考基准点与音效提前帧数（保留调整片段、关键帧、变速与剪辑音量），自动将任意视频轨的定格画面落位到目标视频轨，并支持自动专用音轨 `END_SFX`、指定编号或按名称匹配目标音轨，且支持「全自动片尾」与「已有模板仅补静帧」双模式。
 - 延续 **v6.5.1** 精简五套界面主题（`曜石黑`、`纯净白`、`雾霭蓝`、`浅樱粉`、`浅薄荷`）、v6.5.0 达芬奇顶部工具栏分层与全模块响应式布局、交付前防呆确认弹窗。
 
-[下载 Windows x64 完整包 v6.9.4](https://github.com/qianyv2345/xiaolu-toolbox/releases/download/v6.9.4/xiaolu-toolbox-windows-v6.9.4.zip) · [发行说明与 SHA-256 校验文件](https://github.com/qianyv2345/xiaolu-toolbox/releases/tag/v6.9.4) · [项目状态](docs/PROJECT_STATUS.md)
+[下载 Windows x64 完整包 v7.0](https://github.com/qianyv2345/xiaolu-toolbox/releases/download/v7.0/xiaolu-toolbox-windows-v7.0.zip) · [发行说明与 SHA-256 校验文件](https://github.com/qianyv2345/xiaolu-toolbox/releases/tag/v7.0) · [项目状态](docs/PROJECT_STATUS.md)
 
 ### 使用说明
 
@@ -47,10 +47,10 @@
 
 界面修改请先阅读 [UI 开发规范](docs/UI_SPEC.md)。
 
-在 Windows x64 上使用 Python 3 和 .NET Framework 编译器构建。用 v6.9.4 完整包复用经过校验的运行库时，可在仓库根目录的 64 位 Windows PowerShell 中执行以下命令。首次构建会准备 Windows 资源管理器扩展所需的工具链。
+在 Windows x64 上使用 Python 3 和 .NET Framework 编译器构建。用 v7.0 完整包复用经过校验的运行库时，可在仓库根目录的 64 位 Windows PowerShell 中执行以下命令。首次构建会准备 Windows 资源管理器扩展所需的工具链。
 
 ```powershell
-$bundle = Read-Host '请输入已解压的 v6.9.4 完整包文件夹路径'
+$bundle = Read-Host '请输入已解压的 v7.0 完整包文件夹路径'
 $exe = (Get-Item -LiteralPath (Join-Path $bundle '小鹿的妙妙工具箱.exe')).FullName
 $cache = New-Item -ItemType Directory -Force -Path 'work/obs-payload'
 $payload = Join-Path $cache.FullName 'obs-payload-slim.zip'
