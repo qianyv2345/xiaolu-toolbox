@@ -37,11 +37,15 @@ namespace Xiaolu.Desktop {
         }
         async Task ResumeCheck(){CheckCancellation();await step("resume_check");resumeGeneration++;report("达芬奇已恢复，核对通过，继续当前步骤。");}
         async Task<object> Step(string action,DesktopWindow dialog=null){await Ready(dialog);return await step(action);}
-        async Task Key(string action,bool opensDialog=false){
+        async Task Key(string action,bool opensDialog=false,string checkBeforeSend=null){
             bool paste=action=="editPaste";
             for(int attempt=0;;attempt++){
                 if(attempt>=8)throw new TimeoutException("达芬奇输入连续受到打断，尚未发送当前按键。");
                 await Ready();
+                if(checkBeforeSend!=null){
+                    await step(checkBeforeSend);
+                    if(await Ready())continue;
+                }
                 try{
                     if(paste&&!hasAnyPaste){if(markPending!=null)markPending();NeedsReview=true;WrittenSummary="片尾可能已生成副本";}
                     Send(window.Handle,ResolveShortcuts.ToKeys(keys.Need(action)));
@@ -66,6 +70,7 @@ namespace Xiaolu.Desktop {
             if(action=="freeze_ready")return "片尾副本尚未检测到冻结状态，请核对冻结帧快捷键及副本选择；不会重复发送冻结键，以免取消冻结。";
             if(action=="move_track_ready")return "定格片段跨轨移动尚未确认到位，请核对目标视频轨；不会重复移动。";
             if(action=="template_video_ready")return "片尾模板视频层粘贴未确认到位，请核对时间线；不会重复粘贴。";
+            if(action=="template_combined_ready")return "已发送模板粘贴，但画面或音效未在预期位置确认。请核对片尾及目标音轨。";
             if(action=="template_audio_ready")return "片尾模板音效粘贴未确认到位，请核对目标音轨；不会重复粘贴。";
             return "片尾副本尚未达到目标时长，请核对时长窗口是否已提交；不会再次提交。";
         }
@@ -86,7 +91,7 @@ namespace Xiaolu.Desktop {
             if(ownerProcess!=resolveProcess)throw new InvalidOperationException("复制期间系统剪贴板被其他程序修改，尚未粘贴。");
             return after;
         }
-        internal static async Task<Exception> WarmOcr(LocalOcr ocr,CancellationToken token){try{await ocr.Start(token);return null;}catch(Exception error){return error;}}
+        internal static async Task<Exception> WarmOcr(LocalOcr ocr,CancellationToken token){try{await ocr.Start(token,5);return null;}catch(Exception error){return error;}}
         internal async Task Run(LocalOcr prepared=null,Task<Exception> preparation=null){
             if(!LocalOcr.Available(LocalOcr.FindRuntime()))throw new InvalidOperationException("当前包缺少本地识别运行库，请使用完整包。");
             foreach(string action in ResolveShortcuts.Actions)keys.Need(action);
@@ -128,16 +133,19 @@ namespace Xiaolu.Desktop {
                 FreezeCompleted=true;
                 WrittenSummary="已生成并核对 V"+Data.Text(verify,"targetTrack")+" 定格画面";
                 if(mode=="full"){
-                    report("定格已完成，正在复制片尾模板视频层…");
+                    report("定格已完成，正在准备片尾模板…");
                     object vPrep=await Step("template_prepare_video");
+                    bool combined=Data.Bool(vPrep,"combined");
                     await Key("viewActiveWindowSelectionTimeline");await Key("editSelectAll");await Key("editCopy");
                     await Step("template_before_paste_video");
-                    report("正在插入片尾模板视频层（"+Data.Text(vPrep,"pasteTimecode")+"）");
-                    await Key("viewActiveWindowSelectionTimeline");await Key("editPaste");
-                    await WaitStep("template_video_ready");
+                    report((combined?"正在一并粘贴模板画面和音效（":"正在插入片尾模板视频层（")+Data.Text(vPrep,"pasteTimecode")+"）");
+                    await Key("viewActiveWindowSelectionTimeline");
+                    await Key("editPaste",checkBeforeSend:combined?"template_check_paste":null);
+                    if(combined)WrittenSummary="定格画面已写入，已发送模板画面和音效粘贴";
+                    await WaitStep(combined?"template_combined_ready":"template_video_ready");
                     await Step("template_after_paste_video");
-                    WrittenSummary="定格画面与片尾模板视频层已写入";
-                    if(templateHasAudio){
+                    WrittenSummary=combined?"定格画面、模板视频层及片尾音效已写入":"定格画面与片尾模板视频层已写入";
+                    if(templateHasAudio&&!combined){
                         report("正在写入片尾音效到目标音轨…");
                         object aPrep=await Step("template_prepare_audio");
                         if(!Data.Bool(aPrep,"applied")){
@@ -157,13 +165,15 @@ namespace Xiaolu.Desktop {
                 NeedsReview=false;TemplateCompleted=true;report(Data.Text(result,"message"));
             }catch(Exception error){caught=error;}
             if(caught!=null){
-                try{await step("abort_cleanup");}catch{}
+                try{await step("abort_cleanup");}catch(Exception cleanupError){
+                    caught=new InvalidOperationException(caught.Message+" 临时状态未确认恢复，请核对轨道锁定状态和临时模板："+cleanupError.Message,caught);
+                }
                 try{File.AppendAllText(Path.Combine(folder,"freeze-error.log"),DateTime.Now.ToString("O")+" "+caught+Environment.NewLine);}catch{}
                 ocr.Dispose();
                 try{if(owned!=0&&GetClipboardSequenceNumber()==owned){if(previous==null)Clipboard.Clear();else Clipboard.SetDataObject(previous,true,5,50);}}catch{report("剪贴板恢复未完成；请核对片尾处理结果。");}
                 throw new InvalidOperationException(FormatFailure(caught.Message,NeedsReview,FreezeCompleted,TemplateCompleted,WrittenSummary,caught is OperationCanceledException),caught);
             }
-            ocr.Dispose();
+            if(prepared==null)ocr.Dispose();
             try{if(owned!=0&&GetClipboardSequenceNumber()==owned){if(previous==null)Clipboard.Clear();else Clipboard.SetDataObject(previous,true,5,50);}}catch{report("剪贴板恢复未完成；请核对片尾处理结果。");}
         }
         static bool DurationTitle(string title){return title.IndexOf("时长",StringComparison.OrdinalIgnoreCase)>=0||title.IndexOf("Duration",StringComparison.OrdinalIgnoreCase)>=0;}

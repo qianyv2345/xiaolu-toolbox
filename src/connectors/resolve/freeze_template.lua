@@ -697,6 +697,7 @@ return function(M)
             templateName=tpl.name,
             freezeVideoTrack=freezeVideoTrack,
             videoTrackShift=videoTrackShift,
+            combined=mode=='full' and tpl.hasAudio and shift==0,
             videoTracksToCreate=videoTracksToCreate,
             mappedVideos=mappedVideos,
             durationMode=durationMode,
@@ -721,14 +722,13 @@ return function(M)
 
     -- Ensure target timeline is active and return fresh handle.
     local function activate_timeline(p,targetRawId,label)
-        local target=assert(T.find_timeline(p,targetRawId),'时间线已不存在：'..tostring(label or targetRawId))
         local cur=p:GetCurrentTimeline()
-        if not cur or norm_id(cur:GetUniqueId())~=targetRawId then
-            assert(p:SetCurrentTimeline(target)==true,'无法切换到时间线：'..tostring(label or targetRawId))
-            cur=p:GetCurrentTimeline()
-            assert(cur and norm_id(cur:GetUniqueId())==targetRawId,'时间线切换未确认：'..tostring(label or targetRawId))
-        end
-        return target
+        if cur and norm_id(cur:GetUniqueId())==targetRawId then return cur end
+        local target=assert(T.find_timeline(p,targetRawId),'时间线已不存在：'..tostring(label or targetRawId))
+        assert(p:SetCurrentTimeline(target)==true,'无法切换到时间线：'..tostring(label or targetRawId))
+        cur=p:GetCurrentTimeline()
+        assert(cur and norm_id(cur:GetUniqueId())==targetRawId,'时间线切换未确认：'..tostring(label or targetRawId))
+        return cur
     end
 
     local function create_temp_duplicate(p,tplRawId,suffix)
@@ -757,27 +757,149 @@ return function(M)
         end
     end
 
+    local function check_target_clock(t,plan)
+        local clock=M.timeline_clock(t,plan.template.fps)
+        assert(clock.origin==plan.origin and clock.offset==plan.displayOffset,'目标时间线起点或时间码已变化，请重新预览')
+        return clock
+    end
+    local function check_audio_destination(t,plan)
+        check_target_clock(t,plan)
+        local index=plan.audioPlan.trackIndex
+        M.require_writable_track(t,'audio',index)
+        local name=t:GetTrackName('audio',index)
+        assert(name==plan.audioPlan.trackName,'目标音轨已改名或移动，请重新预览')
+        assert(M.audio_role(name,index,plan.audioRoles)~='对白','目标音轨为对白轨，请重新预览')
+        assert(#track_overlaps(t,'audio',index,plan.audioStart,plan.audioEnd)==0,'A'..index..' 目标时间范围存在素材')
+    end
+    local function ensure_audio_destination(t,plan)
+        -- Create target audio track(s) on target timeline if planned.
+        local aPlan=plan.audioPlan
+        assert(t:GetTrackCount('audio')==plan.originalAudioTracks,'音轨数量已变化，请重新预览')
+        if aPlan.willCreate then
+            for _,newName in ipairs(aPlan.createNames) do
+                assert(t:AddTrack('audio','stereo')==true,'无法新建片尾专用音轨：'..newName)
+                local idx=tonumber(t:GetTrackCount('audio'))
+                assert(t:SetTrackName('audio',idx,newName)==true,'无法命名新建音轨：'..newName)
+                assert(t:GetTrackName('audio',idx)==newName,'新建音轨名称回读不一致：'..newName)
+                M.require_writable_track(t,'audio',idx)
+            end
+        end
+        -- Re-verify audio target is enabled, unlocked, and conflict-free right before copy.
+        assert(aPlan.trackIndex<=t:GetTrackCount('audio'),'目标音轨数量未到位')
+        check_audio_destination(t,plan)
+    end
+
+    local function align_audio_track(dup,tpl,dstTr)
+        local srcTr=tpl.sourceAudioTrack
+        if dstTr>srcTr then
+            for _=1,(dstTr-srcTr) do
+                assert(dup:AddTrack('audio',{index=1,audioType=tpl.sourceAudioSubType})==true,'无法在临时副本对齐目标音轨')
+            end
+        elseif dstTr<srcTr then
+            for _=1,(srcTr-dstTr) do
+                assert(dup:DeleteTrack('audio',1)==true,'无法在临时副本上移目标音轨')
+            end
+        end
+        assert(#items(dup,'audio',dstTr)==#tpl.audioItems,'临时副本音频轨道对齐失败')
+        M.require_writable_track(dup,'audio',dstTr)
+    end
+
+    -- Select All operates on the live duplicate. Check its complete contents
+    -- against the plan before sending a mixed native clipboard to the episode.
+    local function verify_combined_source(dup,plan)
+        local source=plan.template
+        local expected={video={},audio={},subtitle={}}
+        for _,clip in ipairs(source.items) do
+            local tr=clip.kind=='audio' and plan.audioPlan.trackIndex or clip.track+plan.videoTrackShift
+            local byTrack=expected[clip.kind]
+            byTrack[tr]=byTrack[tr] or {}
+            byTrack[tr][clip.index]=clip
+        end
+        local origin=dup:GetStartFrame()
+        for _,kind in ipairs({'video','audio','subtitle'}) do
+            for tr=1,dup:GetTrackCount(kind) do
+                local live=items(dup,kind,tr)
+                local planned=expected[kind][tr] or {}
+                assert(#live==#planned,'临时模板内容与预览不一致，请核对模板后重试')
+                for i,clip in ipairs(live) do
+                    local entry=planned[i]
+                    assert(clip:GetStart()-origin==entry.start and match_clip(clip,entry),'临时模板素材或位置已变化，请重新预览')
+                end
+                expected[kind][tr]=nil
+            end
+            assert(not next(expected[kind]),'临时模板轨道缺失，请重新预览')
+        end
+    end
+
+    local function combined_targets(plan)
+        local targets={video={},audio={[plan.audioPlan.trackIndex]=true}}
+        for _,v in ipairs(plan.mappedVideos) do targets.video[v.targetTrack]=true end
+        return targets
+    end
+    local function protect_combined_tracks(t,s)
+        local targets=combined_targets(s.templatePlan)
+        s.combinedLocks={}
+        for _,kind in ipairs({'audio','video'}) do
+            for tr=1,t:GetTrackCount(kind) do
+                if not targets[kind][tr] and not M.track_flags(t,kind,tr).locked then
+                    s.combinedLocks[#s.combinedLocks+1]={kind=kind,track=tr}
+                    assert(t:SetTrackLock(kind,tr,true) and t:GetIsTrackLocked(kind,tr)==true,'无法保护片尾以外的轨道，已停止粘贴')
+                end
+            end
+        end
+    end
+    local function check_video_destination(t,plan)
+        for _,mv in ipairs(plan.mappedVideos) do
+            M.require_writable_track(t,'video',mv.targetTrack)
+            assert(#track_overlaps(t,'video',mv.targetTrack,plan.baseFrame+mv.offset,plan.baseFrame+mv.endOffset)==0,'模板目标视频轨 V'..mv.targetTrack..' 出现占用')
+        end
+    end
+    function T.check_combined_destination(t,s)
+        local plan=s.templatePlan
+        check_video_destination(t,plan)
+        check_audio_destination(t,plan)
+        local targets=combined_targets(plan)
+        for _,kind in ipairs({'audio','video'}) do
+            for tr=1,t:GetTrackCount(kind) do
+                assert(targets[kind][tr] or t:GetIsTrackLocked(kind,tr)==true,'轨道锁定状态已变化，请重新预览')
+            end
+        end
+        assert(t:GetCurrentTimecode()==s.templatePasteTimecode,'模板粘贴前播放头已移动，请重新预览')
+    end
+
+    function T.restore_combined_tracks(t,s)
+        for i=#(s.combinedLocks or {}),1,-1 do
+            local lock=s.combinedLocks[i]
+            if t:GetIsTrackLocked(lock.kind,lock.track) then
+                assert(t:SetTrackLock(lock.kind,lock.track,false) and t:GetIsTrackLocked(lock.kind,lock.track)==false,'模板粘贴后无法恢复轨道锁定状态')
+            end
+            table.remove(s.combinedLocks,i)
+        end
+    end
+
     function T.prepare_video_copy(p,s)
         local plan=s.templatePlan
-        local t=T.find_timeline(p,s.timelineId)
-        assert(t,'原时间线已不存在')
+        local t=activate_timeline(p,s.timelineId,'原时间线')
         -- Ensure target timeline has enough video tracks before copy/paste.
         if plan.videoTracksToCreate>0 then
-            activate_timeline(p,s.timelineId,t:GetName())
             for _=1,plan.videoTracksToCreate do
                 assert(t:AddTrack('video')==true,'无法补建模板所需视频轨')
             end
         end
+        if plan.combined then ensure_audio_destination(t,plan) end
         local dup,dupId=create_temp_duplicate(p,plan.templateRawId,'v')
         s.tempTimelines[#s.tempTimelines+1]=dupId
         activate_timeline(p,dupId,'临时模板视频副本')
 
-        -- Remove all audio clips so SelectAll+Copy takes ONLY video template layers.
-        local audioClips={}
-        for tr=1,(dup:GetTrackCount('audio') or 0) do
-            for _,clip in ipairs(items(dup,'audio',tr)) do audioClips[#audioClips+1]=clip end
+        if plan.combined then
+            align_audio_track(dup,plan.template,plan.audioPlan.trackIndex)
+        else
+            local audioClips={}
+            for tr=1,dup:GetTrackCount('audio') do
+                for _,clip in ipairs(items(dup,'audio',tr)) do audioClips[#audioClips+1]=clip end
+            end
+            if #audioClips>0 then assert(dup:DeleteClips(audioClips,false)==true,'无法清理临时副本音轨') end
         end
-        if #audioClips>0 then assert(dup:DeleteClips(audioClips,false)==true,'无法清理临时副本音轨') end
 
         for _=1,plan.videoTrackShift do
             assert(dup:AddTrack('video',{index=1})==true,'无法对齐模板视频轨层')
@@ -789,31 +911,35 @@ return function(M)
         end
         -- Verify live template items match planned signature before copying.
         assert(dup:GetTrackCount('video')>=plan.freezeVideoTrack,'临时模板轨道数不足')
+        local pasteAt=plan.baseFrame+plan.minVideoOffset
+        if plan.combined then
+            verify_combined_source(dup,plan)
+            pasteAt=math.min(pasteAt,plan.audioStart)
+        end
         s.expectedTimelineId=dupId
         return {
-            pastePlayhead=plan.baseFrame+plan.minVideoOffset,
-            pasteTimecode=tc(plan.baseFrame+plan.minVideoOffset+plan.displayOffset,s.fps),
-            expectedCount=#plan.mappedVideos
+            combined=plan.combined,
+            pastePlayhead=pasteAt,
+            pasteTimecode=tc(pasteAt+plan.displayOffset,s.fps),
+            expectedCount=#plan.mappedVideos+(plan.combined and #plan.template.audioItems or 0)
         }
     end
 
-    local function check_target_clock(t,plan)
-        local clock=M.timeline_clock(t,plan.template.fps)
-        assert(clock.origin==plan.origin and clock.offset==plan.displayOffset,'目标时间线起点或时间码已变化，请重新预览')
-        return clock
-    end
     function T.before_paste_video(p,s)
         local plan=s.templatePlan
         local t=activate_timeline(p,s.timelineId,'目标时间线')
         s.expectedTimelineId=s.timelineId
         local clock=check_target_clock(t,plan)
-        for _,mv in ipairs(plan.mappedVideos) do
-            M.require_writable_track(t,'video',mv.targetTrack)
-            assert(#track_overlaps(t,'video',mv.targetTrack,plan.baseFrame+mv.offset,plan.baseFrame+mv.endOffset)==0,'模板目标视频轨 V'..mv.targetTrack..' 出现占用')
-        end
+        check_video_destination(t,plan)
         local pasteAt=plan.baseFrame+plan.minVideoOffset
+        if plan.combined then
+            check_audio_destination(t,plan)
+            pasteAt=math.min(pasteAt,plan.audioStart)
+            protect_combined_tracks(t,s)
+        end
         local timecode=clock.at(pasteAt)
         assert(t:SetCurrentTimecode(timecode)==true and t:GetCurrentTimecode()==timecode,'无法定位模板视频粘贴位置')
+        s.templatePasteTimecode=timecode
         return {pasteTimecode=timecode}
     end
 
@@ -850,10 +976,13 @@ return function(M)
         return true
     end
 
-    local function collect_source_folders(pool,preferredIds)
+    local function collect_source_folders(pool,preferredIds,allIdsKnown)
         local okRoot,root=pcall(function() return pool and pool:GetRootFolder() end)
         if not okRoot or not root then return {} end
         local preferred,rest,seen={},{},{}
+        local remaining=0
+        for _ in pairs(preferredIds) do remaining=remaining+1 end
+        local function complete() return allIdsKnown and remaining==0 end
         local function scan(folder)
             if not folder or seen[folder] then return end
             seen[folder]=true
@@ -862,17 +991,29 @@ return function(M)
             if okClips and type(clips)=='table' then
                 for _,clip in ipairs(clips) do
                     local okId,uid=pcall(function() return clip:GetUniqueId() end)
-                    if okId and preferredIds[norm_id(uid)] then matched=true;break end
+                    local key=okId and norm_id(uid)
+                    if preferredIds[key] then
+                        matched=true
+                        preferredIds[key]=nil
+                        remaining=remaining-1
+                        if complete() then break end
+                    end
                 end
             end
             if matched then preferred[#preferred+1]=folder else rest[#rest+1]=folder end
+            if complete() then return end
             local okSub,subs=pcall(function() return folder:GetSubFolderList() end)
             if okSub and type(subs)=='table' then
-                for _,sub in ipairs(subs) do scan(sub) end
+                for _,sub in ipairs(subs) do
+                    scan(sub)
+                    if complete() then break end
+                end
             end
         end
         scan(root)
-        for _,folder in ipairs(rest) do preferred[#preferred+1]=folder end
+        if not complete() then
+            for _,folder in ipairs(rest) do preferred[#preferred+1]=folder end
+        end
         return preferred
     end
 
@@ -896,16 +1037,14 @@ return function(M)
         return tmp..'\\xiaolu_tpl_audio_'..tostring(os.time())..'.aaf'
     end
 
-    local function check_audio_destination(t,plan)
-        check_target_clock(t,plan)
-        local index=plan.audioPlan.trackIndex
-        M.require_writable_track(t,'audio',index)
-        local name=t:GetTrackName('audio',index)
-        assert(name==plan.audioPlan.trackName,'目标音轨已改名或移动，请重新预览')
-        assert(M.audio_role(name,index,plan.audioRoles)~='对白','目标音轨为对白轨，请重新预览')
-        assert(#track_overlaps(t,'audio',index,plan.audioStart,plan.audioEnd)==0,'A'..index..' 目标时间范围存在素材')
-    end
     function T.prepare_audio_copy(p,s,getResolve)
+        local timings={}
+        local last=M.sync_milliseconds()
+        local function mark(name)
+            local now=M.sync_milliseconds()
+            timings[name]=now-last
+            last=now
+        end
         local plan=s.templatePlan
         local tpl=plan.template
         assert(tpl.hasAudio and plan.audioPlan,'当前模板无需复制音频')
@@ -913,55 +1052,46 @@ return function(M)
         s.expectedTimelineId=s.timelineId
         local dstOrigin=check_target_clock(t,plan).origin
 
-        -- Create target audio track(s) on target timeline if planned.
         local aPlan=plan.audioPlan
-        assert(t:GetTrackCount('audio')==plan.originalAudioTracks,'音轨数量已变化，请重新预览')
-        if aPlan.willCreate then
-            for _,newName in ipairs(aPlan.createNames) do
-                assert(t:AddTrack('audio','stereo')==true,'无法新建片尾专用音轨：'..newName)
-                local idx=tonumber(t:GetTrackCount('audio'))
-                assert(t:SetTrackName('audio',idx,newName)==true,'无法命名新建音轨：'..newName)
-                assert(t:GetTrackName('audio',idx)==newName,'新建音轨名称回读不一致：'..newName)
-                M.require_writable_track(t,'audio',idx)
-            end
-        end
-        -- Re-verify audio target is enabled, unlocked, and conflict-free right before copy.
-        assert(aPlan.trackIndex<=t:GetTrackCount('audio'),'目标音轨数量未到位')
-        check_audio_destination(t,plan)
+        ensure_audio_destination(t,plan)
         local targetAudioCount=tonumber(t:GetTrackCount('audio')) or 0
+        mark('destinationMs')
 
         local dup,dupId=create_temp_duplicate(p,plan.templateRawId,'a')
         s.tempTimelines[#s.tempTimelines+1]=dupId
         activate_timeline(p,dupId,'临时模板音频副本')
+        mark('duplicateMs')
 
         -- Remove all video clips and trailing empty tracks so the audio payload targets dstTr cleanly.
+        -- Delete surplus video tracks together with their clips on this private
+        -- duplicate. Older hosts may require the track to be empty first.
+        if type(dup.DeleteTrack)=='function' then
+            for tr=dup:GetTrackCount('video'),2,-1 do
+                if not dup:DeleteTrack('video',tr) then
+                    assert(dup:GetTrackCount('video')==tr,'临时副本视频轨数量异常')
+                    local clips=items(dup,'video',tr)
+                    assert(#clips>0 and dup:DeleteClips(clips,false)==true and dup:DeleteTrack('video',tr)==true,'无法清理临时副本多余视频轨')
+                end
+            end
+        end
         local videoClips={}
-        for tr=1,(dup:GetTrackCount('video') or 0) do
+        for tr=1,dup:GetTrackCount('video') do
             for _,clip in ipairs(items(dup,'video',tr)) do videoClips[#videoClips+1]=clip end
         end
         if #videoClips>0 then assert(dup:DeleteClips(videoClips,false)==true,'无法清理临时副本视频轨') end
 
         local srcTr=tpl.sourceAudioTrack
         local dstTr=aPlan.trackIndex
-        delete_trailing_tracks(dup,'video',1)
         delete_trailing_tracks(dup,'audio',srcTr)
-        if dstTr>srcTr then
-            for _=1,(dstTr-srcTr) do
-                assert(dup:AddTrack('audio',{index=1,audioType=tpl.sourceAudioSubType})==true,'无法在临时副本对齐目标音轨')
-            end
-        elseif dstTr<srcTr then
-            for _=1,(srcTr-dstTr) do
-                assert(dup:DeleteTrack('audio',1)==true,'无法在临时副本上移目标音轨')
-            end
-        end
-        assert(#items(dup,'audio',dstTr)==#tpl.audioItems,'临时副本音频轨道对齐失败')
-        M.require_writable_track(dup,'audio',dstTr)
+        align_audio_track(dup,tpl,dstTr)
+        mark('alignTracksMs')
 
         local minTplAudioStart=nil
         local preferredIds={}
+        local allIdsKnown=true
         for _,entry in ipairs(tpl.audioItems) do
             if not minTplAudioStart or entry.start<minTplAudioStart then minTplAudioStart=entry.start end
-            if entry.mediaId~='' then preferredIds[entry.mediaId]=true end
+            if entry.mediaId~='' then preferredIds[entry.mediaId]=true else allIdsKnown=false end
         end
         local insertOffset=(plan.audioStart-dstOrigin)-(minTplAudioStart or 0)
         local resolve=type(getResolve)=='function' and getResolve() or nil
@@ -973,12 +1103,15 @@ return function(M)
             s.tempFiles=s.tempFiles or {}
             s.tempFiles[#s.tempFiles+1]=aafPath
             local okExp=dup:Export(aafPath,resolve.EXPORT_AAF,resolve.EXPORT_AAF_NEW)
+            mark('exportAafMs')
             if okExp==true then
                 T.cleanup_temp(p,s.tempTimelines,s.timelineId)
                 s.tempTimelines={}
                 t=activate_timeline(p,s.timelineId,'目标时间线')
                 s.expectedTimelineId=s.timelineId
-                local folders=collect_source_folders(p:GetMediaPool(),preferredIds)
+                mark('restoreMs')
+                local folders=collect_source_folders(p:GetMediaPool(),preferredIds,allIdsKnown)
+                mark('sourceFoldersMs')
                 local opts={
                     insertAdditionalTracks=false,
                     insertWithOffset=tc(insertOffset,s.fps),
@@ -987,6 +1120,7 @@ return function(M)
                 }
                 check_audio_destination(t,plan)
                 t:ImportIntoTimeline(aafPath,opts)
+                mark('importAafMs')
                 if not T.check_audio_pasted(t,s,false) then
                     local hasExtra=false
                     for tr=1,(t:GetTrackCount('audio') or 0) do
@@ -1010,7 +1144,9 @@ return function(M)
                 s.tempFiles={}
                 assert(tonumber(t:GetTrackCount('audio'))==targetAudioCount,'导入片尾音效后音轨数量发生非预期变化')
                 T.check_audio_pasted(t,s,true)
+                mark('verifyAndCleanupMs')
                 return {
+                    timings=timings,
                     applied=true,
                     method='native_aaf',
                     pastePlayhead=plan.audioStart,
@@ -1025,6 +1161,7 @@ return function(M)
 
         s.expectedTimelineId=dupId
         return {
+            timings=timings,
             applied=false,
             method='clipboard',
             pastePlayhead=plan.audioStart,

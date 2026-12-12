@@ -394,6 +394,7 @@ namespace Xiaolu.Desktop {
             apply.Click+=async(s,e)=>{
                 if(working||busy||attempted||plan==null)return;
                 ResolveFreezeWorkflow flow=null;
+                Xiaolu.Jianying.LocalOcr prepared=null;
                 try{
                     CheckContext(projectId);keys.CheckUnchanged();
                     if(Data.Bool(Preferences.Project(projectId),"freezePending"))throw new InvalidOperationException("请先核对上次片尾结果并解除暂停。");
@@ -402,13 +403,16 @@ namespace Xiaolu.Desktop {
                     string mode=Data.Text(plan,"mode");
                     bool hasAudio=Data.Number(plan,"targetAudioTrack",0)>0;
                     flow=new ResolveFreezeWorkflow(keys,stage=>Backend.Call("freeze_step",projectId,Data.Map("token",token,"step",stage)),message=>{details.Editor.Text=message;SetStatus(message);},session,cancellation.Token,Data.Text(plan,"durationTimecode"),true,()=>FreezePending(projectId,true),mode,hasAudio);
-                    await flow.Run();
+                    prepared=TakeFreezeOcr(session);
+                    await flow.Run(prepared);
+                    KeepFreezeOcr(prepared);prepared=null;
                     FreezePending(projectId,false);attempted=false;plan=null;
                 }catch(Exception error){
                     string message=error.Message;
                     if(flow!=null&&!flow.NeedsReview){message+=ClearFreezePendingAfterFailure(projectId);attempted=false;plan=null;}
                     details.Editor.Text=message;SetStatus(message);
                 }finally{
+                    if(prepared!=null)prepared.Dispose();
                     working=false;busy=false;close.Enabled=true;stop.Enabled=false;
                     if(!attempted)enable(true);
                     review.Enabled=Data.Bool(Preferences.Project(projectId),"freezePending");

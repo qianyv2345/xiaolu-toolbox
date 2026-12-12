@@ -49,6 +49,9 @@ def main():
         print(json.dumps({'ok': True, 'rapidocr': metadata.version('rapidocr'),
                           'onnxruntime': metadata.version('onnxruntime'), 'network_required': False}))
         return
+    if '--preload-model' in sys.argv:
+        version = int(sys.argv[sys.argv.index('--preload-model') + 1])
+        engines[version] = load_engine(version)
     print(json.dumps({'ready': True}), flush=True)
     for line in sys.stdin:
         try:

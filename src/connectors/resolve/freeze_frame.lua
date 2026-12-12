@@ -184,9 +184,14 @@ return function(M,decode,guard,getResolve,tplHelper)
             local p=guard(req.projectId)
             local s=sessions[req.projectId]
             if s then
+                assert(not req.args.token or req.args.token==s.token,'定格预览已变化，不能清理另一轮操作')
                 local orig=tplHelper and tplHelper.find_timeline(p,s.timelineId) or nil
                 if orig then pcall(function() p:SetCurrentTimeline(orig) end) end
+                if s.combinedLocks and #s.combinedLocks>0 then
+                    assert(orig and id(p:GetCurrentTimeline())==s.timelineId,'请返回原时间线核对轨道锁定状态')
+                end
                 restore_mode_b_tracks(orig,s)
+                if orig and s.combinedLocks then tplHelper.restore_combined_tracks(orig,s) end
                 if tplHelper and (#s.tempTimelines>0 or (s.tempFiles and #s.tempFiles>0)) then
                     tplHelper.cleanup_temp(p,s.tempTimelines,s.timelineId,s.tempFiles)
                     s.tempTimelines={};s.tempFiles={}
@@ -374,6 +379,7 @@ return function(M,decode,guard,getResolve,tplHelper)
         elseif step=='template_prepare_video' then
             assert(s.templatePlan and s.mode=='full','当前流程无需插入模板视频')
             assert(s.freezeConfirmed,'定格尚未确认完成，不能套用模板')
+            assert(not s.templateVideoConfirmed and #s.tempTimelines==0,'模板已进入复制阶段，请核对片尾')
             local res=tplHelper.prepare_video_copy(p,s)
             s.phase='tpl_copy_video'
             return res
@@ -382,22 +388,32 @@ return function(M,decode,guard,getResolve,tplHelper)
             local res=tplHelper.before_paste_video(p,s)
             s.phase='tpl_paste_video'
             return res
-        elseif step=='template_video_ready' then
+        elseif step=='template_check_paste' then
+            assert(s.phase=='tpl_paste_video' and s.templatePlan.combined,'模板粘贴阶段不匹配')
+            tplHelper.check_combined_destination(t,s)
+            return {ready=true}
+        elseif step=='template_video_ready' or step=='template_combined_ready' then
             assert(s.phase=='tpl_paste_video','模板视频粘贴阶段不匹配')
-            return {ready=tplHelper.check_video_pasted(t,s,false)}
+            return {ready=tplHelper.check_video_pasted(t,s,false) and (not s.templatePlan.combined or tplHelper.check_audio_pasted(t,s,false))}
         elseif step=='template_after_paste_video' then
             assert(s.phase=='tpl_paste_video','模板视频粘贴阶段不匹配')
+            if s.templatePlan.combined then tplHelper.restore_combined_tracks(t,s) end
             tplHelper.cleanup_temp(p,s.tempTimelines,s.timelineId)
             s.tempTimelines={}
             local all=snapshot(t);unchanged(s.baseline,all)
             tplHelper.check_video_pasted(t,s,true)
+            if s.templatePlan.combined then
+                tplHelper.check_audio_pasted(t,s,true)
+                s.templateAudioConfirmed=true
+            end
             local c=assert(all[id(s.copy.clip)],'粘贴模板视频后定格副本丢失')
             assert(c.track==s.targetVideoTrack and c.start==s.insertStart and c.finish==s.insertStart+s.duration,'粘贴模板视频后定格副本发生变化')
             s.templateVideoConfirmed=true
-            return {message='已套用片尾模板视频层'}
+            return {message=s.templateAudioConfirmed and '片尾模板画面与音效已一并核对' or '已套用片尾模板视频层'}
         elseif step=='template_prepare_audio' then
             assert(s.templatePlan and s.mode=='full','当前流程无需插入模板音效')
             assert(s.templateVideoConfirmed,'模板视频层尚未确认，不能继续音效步骤')
+            assert(not s.templatePlan.combined,'片尾音效已随视频粘贴，无需再次写入')
             local res=tplHelper.prepare_audio_copy(p,s,getResolve)
             s.phase=res.applied and 'tpl_paste_audio' or 'tpl_copy_audio'
             return res

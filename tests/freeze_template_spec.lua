@@ -103,6 +103,10 @@ local function make_env(opts)
         end
         function tl:DeleteTrack(kind, idx)
             if idx < 1 or idx > #self.tracks[kind] then return false end
+            if opts.requireEmptyVideo and kind=='video' and #self:GetItemListInTrack(kind,idx)>0 then
+                p.refusedPopulatedTrack=true
+                return false
+            end
             for i = #self.clips, 1, -1 do
                 local c = self.clips[i]
                 if c.kind == kind and c.track == idx then table.remove(self.clips, i)
@@ -185,6 +189,7 @@ local function make_env(opts)
         end
         function tl:Export(path, exportType, exportSubtype)
             if opts.nativeAaf and exportType == 2 and exportSubtype == 3 then
+                assert(#self.tracks.video==1 and #self:GetItemListInTrack('video',1)==0,'AAF must contain no video clips')
                 local aafData = { origin = self.origin, audioTracks = #self.tracks.audio, clips = {} }
                 for tr = 1, #self.tracks.audio do
                     for _, c in ipairs(self:GetItemListInTrack('audio', tr)) do
@@ -255,6 +260,9 @@ local function make_env(opts)
                 return {
                     {
                         GetClipList = function() return { { GetUniqueId = function() return 'm-sfx' end } } end,
+                        GetSubFolderList = function() return {} end
+                    },{
+                        GetClipList = function() p.scannedUnrelatedBin=true;return {} end,
                         GetSubFolderList = function() return {} end
                     }
                 }
@@ -418,26 +426,22 @@ do
     step('after_move_track')
     check(copyV.track == 1, 'frozen copy moved to V1')
 
-    -- Template video pass
+    -- One native template paste includes the leading audio and all video layers.
+    e.ep:SetTrackLock('audio',3,true)
     local vPrep = step('template_prepare_video')
-    check(vPrep.pastePlayhead == origin + 900, 'template video aligns to baseFrame')
+    check(vPrep.combined and vPrep.pastePlayhead == origin + 892, 'combined group starts at the earliest audio frame')
     e.sim_select_all_and_copy()
     step('template_before_paste_video')
-    local vPasted = e.sim_paste()
-    check(#vPasted == 3, '3 template video clips pasted')
-    check(step('template_video_ready').ready, 'template video ready')
+    check(e.ep:GetIsTrackLocked('audio',2) and e.ep:GetIsTrackLocked('video',1),'dialogue and frozen frame protected during combined paste')
+    check(step('template_check_paste').ready,'live targets and playhead checked before paste')
+    local clips=e.sim_paste()
+    check(#clips==4 and step('template_combined_ready').ready,'three video layers and one audio clip confirmed after a single paste')
+    local audio=e.ep:GetItemListInTrack('audio',5)[1]
+    check(audio.start==origin+892 and audio.volumeDb==-6,'audio lead and volume preserved in combined paste')
     step('template_after_paste_video')
-
-    -- Template audio pass
-    local aPrep = step('template_prepare_audio')
-    check(aPrep.pastePlayhead == origin + 892 and aPrep.targetTrack == 5, 'audio leads by -8f onto A5 END_SFX')
+    check(not e.ep:GetIsTrackLocked('audio',2) and e.ep:GetIsTrackLocked('audio',3) and not e.ep:GetIsTrackLocked('video',1),'original track locks restored')
+    reject(function() step('template_prepare_audio') end,'无需再次写入','combined template cannot insert its sound twice')
     check(e.ep:GetTrackName('audio', 5) == 'END_SFX' and e.ep:GetTrackSubType('audio', 5) == 'stereo', 'END_SFX created as stereo')
-    e.sim_select_all_and_copy()
-    step('template_before_paste_audio')
-    local aPasted = e.sim_paste()
-    check(#aPasted == 1 and aPasted[1].volumeDb == -6.0, 'audio clip volume -6.0dB preserved')
-    check(step('template_audio_ready').ready, 'template audio ready')
-    step('template_after_paste_audio')
 
     local fin = step('finish')
     check(fin.verified, 'full workflow verified')
@@ -568,8 +572,12 @@ do
     step('template_prepare_video')
     check(#e.p.timelines == 3, 'temp duplicate exists during copy')
     check(step('resume_check').phase == 'tpl_copy_video', 'resume_check handles autosave during template copy')
+    step('template_before_paste_video')
+    e.ep.position=e.ep.position+1
+    reject(function() step('template_check_paste') end,'播放头','moved playhead blocks mixed paste')
     e.api.step({ projectId = 'proj-1', args = { step = 'abort_cleanup' } })
     check(#e.p.timelines == 2 and e.p:GetCurrentTimeline() == e.ep, 'abort_cleanup removes temp duplicate and restores episode timeline')
+    check(not e.ep:GetIsTrackLocked('video',1) and not e.ep:GetIsTrackLocked('audio',1),'abort also releases paste protection')
 end
 
 -- 6. A2 dialogue / A1 free, video-only template (no audio), multi-audio template rejection, V2 freeze track shift, and unexpected clip guard
@@ -615,7 +623,7 @@ end
 -- 7. Native AAF audio path: non-zero origin (01:00:00:00 = 86400), END_SFX stereo creation, stem name ('定帧' vs '定帧.mp3'), subfolder MPI match, and -6dB preserved
 do
     local origin = 86400
-    local e = make_env({ fps = 24, origin = origin, nativeAaf = true, nativeFadeFrames = 20 })
+    local e = make_env({ fps = 24, origin = origin, nativeAaf = true, nativeFadeFrames = 20, requireEmptyVideo = true })
     local srcV3 = e.ep:add_clip('video', 3, origin + 200, 300, 'm-ep', 50, '36-4.mp4')
     local dlgA2 = e.ep:add_clip('audio', 2, origin + 200, 300, 'm-dlg', 0, '36-4.mp4')
     e.ep.position = origin + 350
@@ -624,7 +632,7 @@ do
         id = 'tok-aaf', projectId = 'proj-1',
         args = {
             path = 'C:/tmp/核对.otio', seconds = 2,
-            template = { enabled = true, timelineId = 'tpl-id', freezeVideoTrack = 1, audioMode = 'auto', audioTrackName = 'END_SFX', audioAllowCreate = true, durationMode = 'template' }
+            template = { enabled = true, timelineId = 'tpl-id', freezeVideoTrack = 1, audioMode = 'auto', audioTrackName = 'END_SFX', audioAllowCreate = true, audioShiftFrames = 1, durationMode = 'template' }
         }
     })
     check(preview.mode == 'full' and preview.targetAudioTrack == 5 and preview.willCreateAudioTrack, 'native AAF plans END_SFX on A5')
@@ -641,14 +649,54 @@ do
 
     local aPrep = step('template_prepare_audio')
     check(aPrep.applied == true and aPrep.method == 'native_aaf' and aPrep.targetTrack == 5, 'native AAF audio applied cleanly onto A5 END_SFX')
+    check(e.p.refusedPopulatedTrack and not e.p.scannedUnrelatedBin, 'empty-only track deletion recovers and media lookup stops after finding the source')
+    check(type(aPrep.timings.exportAafMs)=='number' and type(aPrep.timings.importAafMs)=='number','AAF export and import measured independently')
     check(e.ep:GetTrackCount('audio') == 5 and e.ep:GetTrackName('audio', 5) == 'END_SFX', 'no trailing extra tracks added')
     local a5 = e.ep:GetItemListInTrack('audio', 5)
-    check(#a5 == 2 and a5[1]:GetName() == '定帧' and a5[1]:GetStart() == origin + 500 - 8 and a5[1]:GetEnd() == origin + 500 + 76, 'AAF audio stem, -8f offset, and non-zero origin exact')
+    check(#a5 == 2 and a5[1]:GetName() == '定帧' and a5[1]:GetStart() == origin + 500 - 7 and a5[1]:GetEnd() == origin + 500 + 77, 'AAF audio stem, adjusted -7f offset, and non-zero origin exact')
     check(a5[2]:GetName() == '交叉淡变 0dB' and a5[2]:GetDuration() == 20 and a5[2]:GetEnd() == a5[1]:GetEnd(), 'native AAF retains the 20-frame tail transition without counting it as a second audio clip')
     check(a5[1]:GetMediaPoolItem():GetUniqueId() == 'm-sfx' and a5[1].volumeDb == -6.0, 'AAF preserves subfolder MPI and -6.0dB volume')
     step('template_after_paste_audio')
     local fin = step('finish')
     check(fin.verified and #e.p.timelines == 2 and dlgA2.start == origin + 200, 'native AAF full workflow verified and clean')
+end
+
+-- Episode 42 layout: V2/V3, A2 in template, sound seven frames ahead on A1.
+for _,partial in ipairs({false,true}) do
+    local e=make_env({nativeAaf=true,displayOffset=86400})
+    e.tpl:DeleteTrack('video',4)
+    e.tpl:AddTrack('audio',{index=1})
+    for _,c in ipairs(e.tpl.clips) do
+        if c.kind=='video' then c.start=c.start-1;c.finish=c.finish-1 end
+    end
+    local source=e.ep:add_clip('video',1,0,100,'story',0,'剧情')
+    e.ep:add_clip('audio',2,40,60,'dialogue',0,'对白')
+    e.ep.position=35
+    local plan=e.api.preview({id='combined',projectId='proj-1',args={path='C:/tmp/t.otio',
+        template={enabled=true,timelineId='tpl-id',audioMode='first_free'}}})
+    check(plan.audioOffsetFrames==-7 and plan.targetAudioTrack==1,'first free A1 with template lead of seven frames')
+    local function step(name) return e.api.step({projectId='proj-1',args={token='combined',step=name}}) end
+    step('before_copy');e.sim_copy_single(source,false);step('before_paste')
+    local freeze=e.sim_paste();step('after_paste');step('before_freeze')
+    freeze.frozen=true;freeze.source=35;step('freeze_ready')
+    step('before_duration');freeze.finish=176;step('verify_freeze')
+    local prep=step('template_prepare_video')
+    check(prep.combined and prep.pastePlayhead==93,'combined copy starts at the audio lead')
+    e.sim_select_all_and_copy();step('template_before_paste_video');step('template_check_paste')
+    local pasted=e.sim_paste()
+    check(#pasted==3 and e.ep:GetItemListInTrack('audio',1)[1]:GetStart()==93
+        and e.ep:GetItemListInTrack('video',2)[1]:GetStart()==100,'mixed native paste remaps A2 to A1 and aligns both video layers')
+    if partial then
+        e.ep:DeleteClips(e.ep:GetItemListInTrack('audio',1),false)
+        check(not step('template_combined_ready').ready,'video alone cannot complete mixed paste')
+        reject(function() step('template_after_paste_video') end,'音效未','partial paste fails strict verification')
+        step('abort_cleanup')
+    else
+        check(step('template_combined_ready').ready,'all three items observed')
+        step('template_after_paste_video')
+        check(step('finish').verified and not e.p.aafExports and e.p.deletedTimelines==1,'one duplicate and no AAF export')
+    end
+    check(not e.ep:GetIsTrackLocked('audio',2) and e.tpl:GetItemListInTrack('audio',2)[1]~=nil,'episode locks and original template intact')
 end
 
 -- Recognized transitions must belong to the new template audio. The name alone is insufficient.

@@ -40,10 +40,13 @@ namespace Xiaolu.Jianying {
         internal Rectangle Area(double left,double top,double width,double height){return new Rectangle((int)(Bounds.Width*left),(int)(Bounds.Height*top),(int)(Bounds.Width*width),(int)(Bounds.Height*height));}
     }
     internal sealed class LocalOcr:IDisposable {
-        readonly string runtime,sessionFolder;Process process;readonly JavaScriptSerializer json=new JavaScriptSerializer{MaxJsonLength=4*1024*1024};int counter;bool disposed;
+        readonly string runtime;string sessionFolder;Process process;readonly JavaScriptSerializer json=new JavaScriptSerializer{MaxJsonLength=4*1024*1024};int counter;bool disposed;
         byte[] lastPixels;IntPtr lastWindow;Rectangle lastBounds;bool lastBackground;
         readonly Dictionary<Tuple<Rectangle,int>,OcrWord[]> cachedRegions=new Dictionary<Tuple<Rectangle,int>,OcrWord[]>();
         internal LocalOcr(string directory,string session){runtime=directory;sessionFolder=session;}
+        internal void ResetCapture(string session){
+            sessionFolder=session;counter=0;lastPixels=null;cachedRegions.Clear();
+        }
         internal static string FindRuntime(){
             string beside=Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"jianying-runtime");
             return Directory.Exists(beside)?beside:null;
@@ -66,7 +69,7 @@ namespace Xiaolu.Jianying {
             }
             string value=await line;if(value==null){StopWorker();throw new OcrSampleException("本地 OCR 进程已结束。");}return value;
         }
-        internal async Task Start(CancellationToken token){
+        internal async Task Start(CancellationToken token,int preloadModel=0){
             if(disposed)throw new ObjectDisposedException("LocalOcr");
             if(process!=null){
                 if(!process.HasExited)return;
@@ -79,8 +82,12 @@ namespace Xiaolu.Jianying {
                 StandardOutputEncoding=Encoding.UTF8,StandardErrorEncoding=Encoding.UTF8,WorkingDirectory=runtime
             };
             info.EnvironmentVariables["PYTHONUTF8"]="1";info.EnvironmentVariables["PYTHONDONTWRITEBYTECODE"]="1";
+            if(preloadModel!=0)info.Arguments+=" --preload-model "+preloadModel;
             process=new Process{StartInfo=info};
-            process.ErrorDataReceived+=(s,e)=>{if(e.Data!=null)try{File.AppendAllText(Path.Combine(sessionFolder,"ocr-runtime.log"),e.Data+Environment.NewLine,Encoding.UTF8);}catch{}};
+            process.ErrorDataReceived+=(s,e)=>{
+                string logFolder=sessionFolder;
+                if(logFolder!=null&&e.Data!=null)try{File.AppendAllText(Path.Combine(logFolder,"ocr-runtime.log"),e.Data+Environment.NewLine,Encoding.UTF8);}catch{}
+            };
             process.Start();process.BeginErrorReadLine();
             var reply=json.Deserialize<OcrReply>(await Read(token));if(!reply.ready)throw new IOException("本地 OCR 未就绪。");
         }

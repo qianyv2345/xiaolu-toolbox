@@ -10,11 +10,31 @@ using Xiaolu.Jianying;
 namespace Xiaolu.Desktop {
     internal sealed partial class MainForm {
         ImportHotkey freezeHotkey;bool editingFreezeKey;
+        LocalOcr idleFreezeOcr;
+        readonly System.Windows.Forms.Timer freezeOcrExpiry=new System.Windows.Forms.Timer{Interval=10*60*1000};
+        void ReleaseIdleFreezeOcr(){
+            freezeOcrExpiry.Stop();
+            if(idleFreezeOcr!=null){idleFreezeOcr.Dispose();idleFreezeOcr=null;}
+        }
+        LocalOcr TakeFreezeOcr(string folder){
+            freezeOcrExpiry.Stop();
+            var worker=idleFreezeOcr;idleFreezeOcr=null;
+            if(worker==null)return new LocalOcr(LocalOcr.FindRuntime(),folder);
+            worker.ResetCapture(folder);
+            return worker;
+        }
+        void KeepFreezeOcr(LocalOcr worker){
+            if(exiting||IsDisposed){worker.Dispose();return;}
+            ReleaseIdleFreezeOcr();
+            worker.ResetCapture(null);
+            idleFreezeOcr=worker;freezeOcrExpiry.Start();
+        }
         string FreezeConfigPath {get{return String.IsNullOrWhiteSpace(Preferences.FreezeConfigDirectory)?ResolveShortcuts.DefaultDirectory:Preferences.FreezeConfigDirectory;}}
         void InitializeFreezeHotkey(){
             if(!ImportHotkey.Valid((Keys)Preferences.FreezeShortcut))Preferences.FreezeShortcut=0;
             if(!testMode){freezeHotkey=new ImportHotkey(()=>{if(!IsDisposed)BeginInvoke(new Action(RunFreezeHotkey));});freezeHotkey.Set((Keys)Preferences.FreezeShortcut);Shown+=(s,e)=>{if(Preferences.FreezeShortcut!=0&&!freezeHotkey.Registered)Notify("片尾定格快捷键未启用","已保存的触发键被占用，请打开“当前帧接片尾”更换按键。");};}
-            FormClosed+=(s,e)=>{if(freezeHotkey!=null)freezeHotkey.Dispose();};
+            freezeOcrExpiry.Tick+=(s,e)=>ReleaseIdleFreezeOcr();
+            FormClosed+=(s,e)=>{ReleaseIdleFreezeOcr();freezeOcrExpiry.Dispose();if(freezeHotkey!=null)freezeHotkey.Dispose();};
         }
         internal static decimal FreezeSeconds(object project){decimal seconds;return Decimal.TryParse(Data.Text(project,"freezeSeconds"),NumberStyles.Number,CultureInfo.InvariantCulture,out seconds)&&seconds>=.1m&&seconds<=3600m?seconds:2m;}
         void FreezePending(string projectId,bool pending){
@@ -88,7 +108,7 @@ namespace Xiaolu.Desktop {
                 var tplConfig=FreezeTemplateConfig.FromProject(Preferences,projectId);
                 if(tplConfig.Enabled)bindings.Need("editSelectAll");
                 string folder=Path.Combine(Settings.Folder,"resolve-freeze",DateTime.Now.ToString("yyyyMMdd-HHmmss")+"-"+Guid.NewGuid().ToString("N").Substring(0,8));Directory.CreateDirectory(folder);
-                prepared=new LocalOcr(LocalOcr.FindRuntime(),folder);var preparation=ResolveFreezeWorkflow.WarmOcr(prepared,CancellationToken.None);
+                prepared=TakeFreezeOcr(folder);var preparation=ResolveFreezeWorkflow.WarmOcr(prepared,CancellationToken.None);
                 var previewArgs=Data.Map("path",Path.Combine(folder,"核对.otio"),"seconds",FreezeSeconds(settings));
                 if(tplConfig.Enabled)((System.Collections.Generic.Dictionary<string,object>)previewArgs)["template"]=tplConfig.ToBackendMap();
                 var plan=await Backend.Call("freeze_preview",projectId,previewArgs);
@@ -96,7 +116,9 @@ namespace Xiaolu.Desktop {
                 string mode=Data.Text(plan,"mode");
                 bool hasAudio=Data.Number(plan,"targetAudioTrack",0)>0;
                 workflow=new ResolveFreezeWorkflow(bindings,stage=>Backend.Call("freeze_step",projectId,Data.Map("token",token,"step",stage)),SetStatus,folder,CancellationToken.None,Data.Text(plan,"durationTimecode"),false,()=>FreezePending(projectId,true),mode,hasAudio);
-                await workflow.Run(prepared,preparation);FreezePending(projectId,false);
+                await workflow.Run(prepared,preparation);
+                KeepFreezeOcr(prepared);prepared=null;
+                FreezePending(projectId,false);
                 Notify("片尾已就绪",Data.Text(plan,"mode")=="plain"?"已按本项目时长追加片尾定格。":"已完成片尾定格与模板套用。");
             }catch(Exception error){
                 string message=error.Message;
