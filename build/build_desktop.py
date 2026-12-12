@@ -14,7 +14,7 @@ parser.add_argument('--timeline-v6',type=Path,help='Source of the verified defau
 parser.set_defaults(recording=True,jianying=True)
 options=parser.parse_args()
 root=Path(__file__).resolve().parents[1];build=root/'work/independent-build';build.mkdir(parents=True,exist_ok=True)
-package_prefix='小鹿的妙妙工具箱_独立EXE_v7.0_'
+package_prefix='小鹿的妙妙工具箱_独立EXE_v7.0.1_'
 name=package_prefix+('整合版' if options.jianying else 'OBS试用版')
 if not options.recording:name=package_prefix+('剪映版' if options.jianying else '精简检查版')
 out=(options.output or root/'outputs/current'/name).resolve()
