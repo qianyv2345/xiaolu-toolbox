@@ -18,28 +18,35 @@ namespace Xiaolu.Desktop {
         internal static object Get(object value,string key){object item;return Obj(value).TryGetValue(key,out item)?item:null;}
         internal static string Text(object value,string key){return Convert.ToString(Get(value,key))??"";}
         internal static bool Bool(object value,string key){return Get(value,key) is bool&&(bool)Get(value,key);}
-        internal static int Number(object value,string key,int fallback=0){int number;return Int32.TryParse(Text(value,key),out number)?number:fallback;}
+        internal static int Number(object value,string key,int fallback=0){
+            object item=Get(value,key);if(item==null)return fallback;
+            if(item is int)return (int)item;
+            if(item is long)return (int)(long)item;
+            if(item is double)return (int)Math.Round((double)item);
+            if(item is decimal)return (int)Math.Round((decimal)item);
+            int number;return Int32.TryParse(Convert.ToString(item),out number)?number:fallback;
+        }
         internal static object[] Items(object value){var array=value as object[];if(array!=null)return array;var list=value as ArrayList;return list==null?new object[0]:list.ToArray();}
         internal static string Serialize(object value){lock(Json)return Json.Serialize(value);}
         internal static object Parse(string value){lock(Json)return Json.DeserializeObject(value);}
         internal static object Map(params object[] pairs){var map=new Dictionary<string,object>();for(int i=0;i<pairs.Length;i+=2)map[(string)pairs[i]]=pairs[i+1];return map;}
     }
     internal sealed class Settings {
-        internal string Theme="浅樱粉",LastDirectory="",RuntimePath="";
+        internal string Theme="浅樱粉",LastDirectory="",RuntimePath="",ObsFolder="",ObsMonitor="",ObsMode="",ObsWindow="",ObsRegion="",ObsAudioOut="",ObsAudioMic="";
         internal Dictionary<string,object> Projects=new Dictionary<string,object>();
         internal static string Folder=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments),"小鹿的妙妙工具箱");
         internal static string FilePath=Path.Combine(Folder,"设置.json");
         internal static Settings Load(){
             var settings=new Settings();try{
                 if(File.Exists(FilePath)){
-                    var data=Data.Parse(File.ReadAllText(FilePath,Encoding.UTF8));settings.Theme=Data.Text(data,"theme");settings.LastDirectory=Data.Text(data,"lastDirectory");settings.RuntimePath=Data.Text(data,"runtime");settings.Projects=Data.Obj(Data.Get(data,"projects"));
+                    var data=Data.Parse(File.ReadAllText(FilePath,Encoding.UTF8));settings.Theme=Data.Text(data,"theme");settings.LastDirectory=Data.Text(data,"lastDirectory");settings.RuntimePath=Data.Text(data,"runtime");settings.ObsFolder=Data.Text(data,"obsFolder");settings.ObsMonitor=Data.Text(data,"obsMonitor");settings.ObsMode=Data.Text(data,"obsMode");settings.ObsWindow=Data.Text(data,"obsWindow");settings.ObsRegion=Data.Text(data,"obsRegion");settings.ObsAudioOut=Data.Text(data,"obsAudioOut");settings.ObsAudioMic=Data.Text(data,"obsAudioMic");settings.Projects=Data.Obj(Data.Get(data,"projects"));
                 }else{
                     string previous=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"ResolveBatchExeTest","0.9.7","payload","BatchTimelineExport.theme.txt");
                     if(File.Exists(previous)){string key=File.ReadAllText(previous).Trim();string[] ids={"black","white","graphite","blue","pink","green","resolve"},names={"曜石黑","纯净白","石墨灰","雾霭蓝","浅樱粉","浅薄荷","达芬奇经典"};int number=Array.IndexOf(ids,key);if(number>=0)settings.Theme=names[number];}
                 }
             }catch{}return settings;
         }
-        internal void Save(){Directory.CreateDirectory(Folder);string tmp=FilePath+".tmp";File.WriteAllText(tmp,Data.Serialize(Data.Map("theme",Theme,"lastDirectory",LastDirectory,"runtime",RuntimePath,"projects",Projects)),new UTF8Encoding(false));if(File.Exists(FilePath))File.Replace(tmp,FilePath,null);else File.Move(tmp,FilePath);}
+        internal void Save(){Directory.CreateDirectory(Folder);string tmp=FilePath+".tmp";File.WriteAllText(tmp,Data.Serialize(Data.Map("theme",Theme,"lastDirectory",LastDirectory,"runtime",RuntimePath,"obsFolder",ObsFolder,"obsMonitor",ObsMonitor,"obsMode",ObsMode,"obsWindow",ObsWindow,"obsRegion",ObsRegion,"obsAudioOut",ObsAudioOut,"obsAudioMic",ObsAudioMic,"projects",Projects)),new UTF8Encoding(false));if(File.Exists(FilePath))File.Replace(tmp,FilePath,null);else File.Move(tmp,FilePath);}
         internal object Project(string id){object value;return Projects.TryGetValue(id,out value)?value:Data.Map();}
     }
     internal sealed class BackendCommandException:InvalidOperationException {
