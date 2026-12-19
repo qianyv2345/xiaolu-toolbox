@@ -13,10 +13,20 @@ return function(M)
         return false
     end
     local function activate(p,t,guard)
-        guard();assert(p:SetCurrentTimeline(t)==true,'无法切换时间线')
-        assert(id(p:GetCurrentTimeline())==id(t),'当前时间线未正确切换')
+        guard()
+        local wanted=id(t)
+        local current=p:GetCurrentTimeline()
+        if current and current:GetUniqueId()==wanted then return end
+        assert(p:SetCurrentTimeline(t)==true,'无法切换时间线')
+        assert(id(p:GetCurrentTimeline())==wanted,'当前时间线未正确切换')
     end
     local function clean(reason) return tostring(reason):gsub('^.-:%d+: ','') end
+    local function path_key(path) return tostring(path):gsub('/','\\'):gsub('\\+$',''):lower() end
+    local function verify_job(job,jobId,directory,fileName,alternate)
+        assert(type(job.OutputFilename)=='string' and (job.OutputFilename==fileName or job.OutputFilename==alternate),'队列实际文件名不符：'..tostring(job.OutputFilename)..'，任务 ID '..jobId)
+        assert(path_key(job.TargetDir)==path_key(directory),'队列实际输出目录不符，任务 ID '..jobId)
+        assert(job.IsExportVideo==false and job.IsExportAudio==true and tonumber(job.AudioBitDepth)==24 and tonumber(job.AudioSampleRate)==48000,'队列实际音频参数不符，任务 ID '..jobId)
+    end
     function S.verify_wave_preset(xml)
         local function scalar(name)
             local value,count=nil,0
@@ -26,7 +36,7 @@ return function(M)
         return scalar('RecordFormatType')=='wav' and scalar('RecordFormatSubType')=='lpcm' and scalar('RecordAudioEnabled')=='true'
             and scalar('RecordAudioBitDepth')=='24' and scalar('RecordAudioNumChannels')=='2'
     end
-    function S.queue(p,entries,target,onResult,guard,cancelled,resolve,tempRoot,presetName,reportRoot,retryFile,onPageWait)
+    function S.queue(p,entries,target,onResult,guard,cancelled,resolve,tempRoot,presetName,reportRoot,retryFile,onStatus,autoStart)
         guard=guard or function() end;cancelled=cancelled or function() return false end
         presetName=presetName or '音频';local tempFile,tempDir,check;local stopped=false;local completedJobs=0
         local function page(name,restoring)
@@ -37,14 +47,13 @@ return function(M)
                 while resolve:GetCurrentPage()~=name and M.sync_milliseconds()-started<10000 do pageCheck();M.wait_milliseconds(100) end
                 pageCheck();if resolve:GetCurrentPage()==name then return end
                 local message='切换到'..(name=='edit' and '剪辑页' or name=='deliver' and '交付页' or '原页面')..'尚未完成；接口返回 '..tostring(accepted)
-                assert(not restoring and retryFile and onPageWait,message)
-                onPageWait(message..'。请处理达芬奇弹窗或等待自动保存结束，然后点击“重试切页”；已添加任务保留。',true,completedJobs)
+                assert(not restoring and retryFile and onStatus,message)
+                onStatus(message..'。请处理达芬奇弹窗或等待自动保存结束，然后点击“重试切页”；已添加任务保留。',true,completedJobs)
                 while not M.exists(retryFile) do pageCheck();M.wait_milliseconds(100) end
                 pageCheck();M.delete_temp_file(retryFile)
-                onPageWait('已收到重试请求，继续当前切页步骤；不会重复添加已完成任务。',false,completedJobs)
+                onStatus('已收到重试请求，继续当前切页步骤；不会重复添加已完成任务。',false,completedJobs)
             end
         end
-        local function path_key(path) return tostring(path):gsub('/','\\'):gsub('\\+$',''):lower() end
         local function cleanup()
             local errors={}
             if tempFile then local removed,reason=pcall(function() if M.exists(tempFile) then M.delete_temp_file(tempFile) end end);if not removed then errors[#errors+1]=clean(reason) end end
@@ -69,9 +78,12 @@ return function(M)
         if not ready then local errors=cleanup();return {failed=1,added=0,copies=0,output='',preflight=true,results={},message=clean(setup)..'\n本次未创建副本、未添加渲染任务；调整后可直接重试。'..(#errors>0 and ('\n'..table.concat(errors,'；')) or '')} end
         local pool,original,oldFolder=setup.pool,setup.original,setup.oldFolder
         local results,warnings,plans={},{},{};local batch,binName;local directories={};local copies,unfiled=0,0
+        local function check_stop()
+            if cancelled() then stopped=true;error('已停止添加，已加入队列的任务保留') end
+        end
         check=function()
             guard();assert(not p:IsRenderingInProgress(),'达芬奇已开始渲染，停止添加任务')
-            if cancelled() then stopped=true;error('已停止添加，已加入队列的任务保留') end
+            check_stop()
         end
         local ok,err=pcall(function()
             check();page('edit')
@@ -106,11 +118,16 @@ return function(M)
                 check();local path=target..'\\'..group.name;local exists,isdir=M.exists(path)
                 if exists then assert(isdir,'分类路径不是文件夹：'..path);directories[group.name]=path else directories[group.name]=M.mkdir_new(path) end
             end
-            M.write_new(batch..'\\任务说明.json',M.json({groups=groups,preset=presetName,fileName='时间线名.wav',sampleRate=48000,bitDepth=24,mediaFolder=binName,
-                message='每项独立副本；原禁用轨道保持禁用；音频输出总线及声道布局沿用达芬奇当前设置。请先试听一集，渲染完成并移除相应队列任务后再删除副本文件夹。'}))
+            assert(M.write_new(batch..'\\任务说明.json',M.json({groups=groups,preset=presetName,fileName='时间线名.wav',sampleRate=48000,bitDepth=24,mediaFolder=binName,
+                message='每项使用独立副本。原禁用轨道保持禁用，音频输出总线及声道布局沿用预设。渲染后先整理文件名，再移除对应队列任务，最后按批次记录清理副本。'})),'批次说明文件已存在')
             check();local folder=assert(pool:AddSubFolder(pool:GetRootFolder(),binName),'无法创建分轨副本文件夹');local mediaGroups={}
             for _,group in ipairs(groups) do mediaGroups[group.name]=assert(pool:AddSubFolder(folder,group.name),'无法创建副本分类文件夹') end
             for _,plan in ipairs(plans) do for _,group in ipairs(groups) do
+                local started=M.sync_milliseconds()
+                local function stage(label)
+                    if onStatus then onStatus(plan.name..' · '..group.name..' · '..label,false,completedJobs) end
+                end
+                stage('准备分轨副本')
                 check();page('edit');local entry=plan.entry
                 local result={id=entry.timelineId,name=entry.name,group=group.name,preset=presetName,status='failed',path=directories[group.name]..'\\'..plan.name..'.wav'}
                 results[#results+1]=result
@@ -125,8 +142,8 @@ return function(M)
                 result.copyName=copy:GetName()
                 -- Record before further writes so a failed operation leaves a
                 -- concrete recovery record, rather than suggesting a safe retry.
-                M.write_new(batch..'\\副本_'..#results..'.json',M.json(result))
-                check();activate(p,entry.timeline,guard)
+                assert(M.write_new(batch..'\\副本_'..#results..'.json',M.json(result)),'副本记录已存在')
+                check()
                 local media=assert(copy:GetMediaPoolItem(),'无法读取副本素材');local mediaId=id(media)
                 assert(mediaId~=id(entry.timeline:GetMediaPoolItem()),'副本媒体身份与源时间线相同，已停止')
                 local archived=contains(copyFolder,mediaId)
@@ -134,6 +151,7 @@ return function(M)
                     -- MoveClips can refuse an active timeline or return False
                     -- for an item already in the folder. Read actual membership;
                     -- optional organization must not invalidate an audio job.
+                    activate(p,entry.timeline,guard)
                     check();pcall(function() pool:MoveClips({media},copyFolder) end)
                     archived=contains(copyFolder,mediaId)
                 end
@@ -141,6 +159,8 @@ return function(M)
                 result.archived=archived;result.copyFolder=archived and (binName..' / '..group.name) or (entry.sourceFolder or entry.sourceFolderObject:GetName())
                 if not archived then unfiled=unfiled+1 end
                 check();activate(p,copy,guard)
+                local copyReady=M.sync_milliseconds()
+                stage('设置并核对音轨')
                 -- Resolve requires timeline names to be project-unique. Keep
                 -- this copy name and rename only the completed WAV on disk.
                 assert(copy:GetTrackCount('audio')==plan.count and copy:GetStartFrame()==plan.start and copy:GetEndFrame()==plan.finish,'副本范围或轨道与原时间线不一致')
@@ -157,6 +177,8 @@ return function(M)
                     assert(state.status=='verified' or state.status=='unchanged','剪辑页副本音轨 A'..state.track..' 状态未确认：目标'..(state.wanted and '开启' or '关闭')..'，回读'..(state.after==true and '开启' or state.after==false and '关闭' or '不可读')..'；详细记录见结果.json')
                 end
                 assert(totals.failed==0 and totals.missing==0,'副本轨道处理未全部通过')
+                local tracksReady=M.sync_milliseconds()
+                stage('载入预设并复核音轨')
                 check();page('deliver');assert(id(p:GetCurrentTimeline())==result.copyId,'切换交付页后当前副本已变化')
                 assert(p:LoadRenderPreset(presetName)==true,'无法载入音频预设“'..presetName..'”')
                 -- Verify on the same page used by the working track manager;
@@ -164,11 +186,14 @@ return function(M)
                 page('edit');copy=p:GetCurrentTimeline();assert(id(copy)==result.copyId,'载入预设后当前副本已变化')
                 result.presetTrackChecks={}
                 for i=1,plan.count do
-                    check();local actual=copy:GetIsTrackEnabled('audio',i)
+                    check_stop();local actual=copy:GetIsTrackEnabled('audio',i)
                     result.presetTrackChecks[#result.presetTrackChecks+1]={track=i,wanted=targets[i],after=actual}
                     assert(actual==targets[i],'载入预设后剪辑页音轨 A'..i..' 状态发生变化，已停止添加')
                 end
-                check();page('deliver');assert(id(p:GetCurrentTimeline())==result.copyId,'复核后当前副本已变化')
+                check();assert(resolve:GetCurrentPage()=='edit' and id(p:GetCurrentTimeline())==result.copyId,'复核音轨期间页面或当前副本已变化')
+                local presetReady=M.sync_milliseconds()
+                stage('加入并核对渲染队列')
+                page('deliver');assert(id(p:GetCurrentTimeline())==result.copyId,'复核后当前副本已变化')
                 assert(p:SetCurrentRenderMode(1)==true,'无法设置整集渲染')
                 local current=p:GetCurrentRenderFormatAndCodec() or {}
                 local actual=tostring(current.format or ''):lower()
@@ -184,17 +209,17 @@ return function(M)
                 for _,job in pairs(p:GetRenderJobList() or {}) do
                     if type(job)=='table' and (job.JobId==result.jobId or job.JobID==result.jobId or job.jobId==result.jobId) then
                         result.actualFileName=job.OutputFilename;result.actualTargetDir=job.TargetDir
-                        assert(job.OutputFilename==result.copyName..'.wav' or job.OutputFilename==plan.name..'.wav','队列实际文件名不可确认：'..tostring(job.OutputFilename)..'；任务ID：'..result.jobId)
-                        assert(path_key(job.TargetDir)==path_key(directories[group.name]),'队列实际输出目录不符；任务ID：'..result.jobId)
-                        assert(job.IsExportVideo==false and job.IsExportAudio==true and tonumber(job.AudioBitDepth)==24 and tonumber(job.AudioSampleRate)==48000,'队列实际音频参数不符；任务ID：'..result.jobId)
-                        found=true
+                        verify_job(job,result.jobId,directories[group.name],plan.name..'.wav',result.copyName..'.wav')
+                        found=true;break
                     end
                 end
                 assert(found,'任务已添加但未在队列确认，请核对后再继续')
                 result.renderedPath=directories[group.name]..'\\'..result.actualFileName;result.renameAfterRender=result.renderedPath~=result.path
                 result.status='ok';result.message='已加入队列：'..group.name..'\\'..plan.name..'.wav'..(result.renameAfterRender and '（渲染后整理文件名）' or '')
+                result.timingMs={prepareCopy=copyReady-started,applyTracks=tracksReady-copyReady,
+                    verifyPreset=presetReady-tracksReady,addToQueue=M.sync_milliseconds()-presetReady}
                 completedJobs=completedJobs+1
-                M.write_new(batch..'\\任务_'..#results..'.json',M.json(result))
+                assert(M.write_new(batch..'\\任务_'..#results..'.json',M.json(result)),'任务记录已存在')
                 if onResult then onResult(entry,result,#results,#plans*3) end
             end end
         end)
@@ -213,15 +238,38 @@ return function(M)
         end
         local added=0;for _,result in ipairs(results) do if result.jobId then added=added+1 end end
         local complete=ok and restored and #warnings==0 and #results==#entries*3
-        local message=(complete and '分轨任务已添加' or stopped and '已停止添加' or '分轨任务未全部添加')..'：'..added..' / '..(#entries*3)..' 个；本功能未启动渲染。'
+        local message=(complete and '分轨任务已添加' or stopped and '已停止添加' or '分轨任务未全部添加')..'：'..added..' / '..(#entries*3)..' 个。'
+        if not complete then message=message..' 本批未启动自动渲染。'
+        elseif autoStart~=true then message=message..' 可在达芬奇交付页手动开始渲染。' end
         if batch then message=message..'\n输出：'..target..'\n批次记录：'..batch..'\n副本文件夹：'..binName..'（渲染完成并移除对应队列任务后可清理）' end
         if unfiled>0 then message=message..'\n'..unfiled..' 个副本保留在原时间线文件夹，请按结果.json中的副本ID核对，勿按同名删除。' end
         if #warnings>0 then message=message..'\n'..table.concat(warnings,'；') end
         if added>0 then message=message..'\n渲染完成后点击“整理文件名”；整理完成前请保留队列任务。' end
-        local response={schema=2,projectId=setup.projectId,message=message,preset=presetName,results=results,added=added,copies=copies,unfiledCopies=unfiled,failed=complete and 0 or 1,stopped=stopped,output=batch and target or '',report=batch or '',folder=binName or ''}
+        local response={schema=2,projectId=setup.projectId,message=message,preset=presetName,results=results,added=added,copies=copies,unfiledCopies=unfiled,failed=complete and 0 or 1,stopped=stopped,output=batch and target or '',report=batch or '',folder=binName or '',autoStart=autoStart==true}
         if batch then
-            local saved,reason=pcall(M.write_new,batch..'\\结果.json',M.json(response))
-            if not saved then response.failed=1;response.message=response.message..'\n结果清单保存失败：'..tostring(reason) end
+            local file=batch..'\\结果.json'
+            local saved,written,reason=pcall(M.write_new,file,M.json(response))
+            if not saved or not written then
+                response.failed=1;response.message=response.message..'\n结果清单保存失败，本批未启动自动渲染。'..tostring(reason or written)
+            elseif complete and autoStart==true then
+                -- The queue manifest must survive even if Resolve or the bridge
+                -- exits during startup. Never replay an uncertain start request.
+                local accepted,startError=pcall(function()
+                    check()
+                    M.start_render_batch(p,results,#entries*3,check,function(result,job)
+                        verify_job(job,result.jobId,result.actualTargetDir,result.actualFileName)
+                        if result.renameAfterRender then assert(not M.exists(result.path),'同名交付文件已存在：'..result.path) end
+                    end)
+                end)
+                response.renderStarted=accepted
+                if accepted then response.message='已启动本批 '..added..' 个分轨任务的渲染。\n'..message
+                else
+                    response.failed=1;response.stopped=stopped
+                    response.message='本批渲染未确认启动，请查看达芬奇队列。'..clean(startError)..'\n'..message
+                end
+                local updated,err=pcall(M.write_atomic,file,M.json(response))
+                if not updated then response.failed=1;response.message=response.message..'\n批次清单已保存，启动结果写入失败：'..clean(err) end
+            end
         end
         return response
     end

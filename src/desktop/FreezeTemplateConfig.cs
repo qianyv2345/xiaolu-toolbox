@@ -10,7 +10,8 @@ namespace Xiaolu.Desktop {
         internal string TimelineName="";
         internal string AnchorKey="auto";
         internal int VideoTrack=1;
-        internal string AudioMode="auto";
+        internal const string DefaultAudioMode="first_free";
+        internal string AudioMode=DefaultAudioMode;
         internal int AudioTrackIndex=3;
         internal int AudioShiftFrames;
         internal string AudioTrackName="END_SFX";
@@ -20,10 +21,10 @@ namespace Xiaolu.Desktop {
 
         internal static string NormalizeAudioMode(string value){
             switch((value??"").Trim().ToLowerInvariant()){
-                case "first_free": return "first_free";
+                case "auto": return "auto";
                 case "index": return "index";
                 case "name": return "name";
-                default: return "auto";
+                default: return DefaultAudioMode;
             }
         }
         internal static string NormalizeDurationMode(string value){

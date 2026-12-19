@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.IO;
 using System.Linq;
 using System.Drawing;
@@ -45,8 +45,12 @@ namespace Xiaolu.Desktop {
             var tabs=new SplitToolbarPanel();
             var mediaTab=UI.Button("视频／图片",null,134);mediaTab.Navigation=true;
             var markerTab=UI.Button("AI 标记",null,112);markerTab.Navigation=true;
-            tabs.LeftBar.Controls.AddRange(new Control[]{mediaTab,markerTab});
-            var video=new SoftCheckBox{Text="视频（仅画面）",Checked=true,AutoSize=false,Size=new Size(150,36),Name="OverlayVideo"};
+            var subtitles=UI.Button("SRT 字幕",(s,e)=>OpenBatchOverlaySubtitles(dialog,selected,project),112);
+            tabs.LeftBar.Controls.AddRange(new Control[]{mediaTab,markerTab,subtitles});
+            EventHandler syncTabs=(s,e)=>subtitles.Enabled=mediaTab.Enabled&&markerTab.Enabled;
+            mediaTab.EnabledChanged+=syncTabs;
+            markerTab.EnabledChanged+=syncTabs;
+            var video=new SoftCheckBox{Text="超清视频（仅画面）",Checked=true,AutoSize=false,Size=new Size(178,36),Name="OverlayVideo"};
             var image=new SoftCheckBox{Text="图片（铺满）",AutoSize=false,Size=new Size(145,36),Name="OverlayImage"};
             tabs.RightBar.Controls.AddRange(new Control[]{video,image});
             shell.Controls.Add(tabs,0,0);
@@ -57,8 +61,8 @@ namespace Xiaolu.Desktop {
             shell.Controls.Add(content,0,1);
             var mediaClose=UI.Button("关闭",(s,e)=>dialog.Close(),100);
             var markerClose=UI.Button("关闭",(s,e)=>dialog.Close(),100);
-            BuildMediaOverlayPage(dialog,mediaPage,selected,project,video,image,markerTab,mediaClose);
-            BuildFusionOverlayPage(dialog,markerPage,selected,project,mediaTab,markerClose);
+            var overlayMarker=BuildFusionOverlayPage(dialog,markerPage,selected,project,mediaTab,markerClose);
+            BuildMediaOverlayPage(dialog,mediaPage,selected,project,video,image,markerTab,mediaClose,overlayMarker);
             Action<bool> selectMarker=marker=>{
                 mediaTab.Active=!marker;markerTab.Active=marker;
                 mediaPage.Visible=!marker;markerPage.Visible=marker;
@@ -71,7 +75,7 @@ namespace Xiaolu.Desktop {
             selectMarker(false);StyleDialog(dialog);return dialog;
         }
         void BuildMediaOverlayPage(Form dialog,Panel page,List<Timeline> selected,string project,SoftCheckBox video,
-            SoftCheckBox image,SoftButton markerTab,SoftButton close){
+            SoftCheckBox image,SoftButton markerTab,SoftButton close,Func<bool,Task<object>> overlayMarker){
             var layout=UI.Stack(page,48,48,48,48,0,48,55,54);
             layout.Padding=Padding.Empty;
             var directory=UI.Text();directory.Name="OverlayDirectory";
@@ -95,6 +99,7 @@ namespace Xiaolu.Desktop {
             var preview=UI.Button("检查并预览",null,140);preview.Name="OverlayPreview";
             var apply=UI.Button("执行素材上轨",null,160,true);
             var status=new Label{Dock=DockStyle.Fill,AutoEllipsis=true};
+            var withMarker=new SoftCheckBox{Text="同时铺 AI 标记",AutoSize=true};
             var details=UI.Button("轨道设置 ▸",null,120);
             details.Name="OverlayTrackSettings";details.Ghost=true;
             var videoPosition=UI.Row(UI.Label("视频位置",88),mode,trackLabel,track);
@@ -193,6 +198,7 @@ namespace Xiaolu.Desktop {
             selectedLabel.AutoEllipsis=true;
             update=()=>{
                 bool idle=!running&&!readingDirectory;
+                withMarker.Enabled=idle&&video.Checked;
                 bool hasType=video.Checked||image.Checked;
                 bool hasFolder=!String.IsNullOrWhiteSpace(directory.Text);
                 bool hasRow=grid.SelectedRows.Count==1;
@@ -220,6 +226,7 @@ namespace Xiaolu.Desktop {
                 selectedLabel.Text=hasRow?"选中："+((OverlayRow)grid.SelectedRows[0].Tag).Timeline.Name:"选中一行更换文件";
             };
             Action refreshOptions=()=>{invalidate();showMatchingStatus();update();};
+            withMarker.CheckedChanged+=(s,e)=>{refreshOptions();if(withMarker.Checked)status.Text="在「AI 标记」选一次模板，再回本页预览并执行。";};
             video.CheckedChanged+=async(s,e)=>{refreshOptions();if(video.Checked)await match();};
             image.CheckedChanged+=async(s,e)=>{refreshOptions();if(image.Checked)await match();};
             directory.TextChanged+=(s,e)=>{
@@ -259,10 +266,12 @@ namespace Xiaolu.Desktop {
                     var first=(OverlayRow)grid.Rows[0].Tag;
                     string baseName=new DirectoryInfo(matchedDirectory!=""?matchedDirectory:Path.GetDirectoryName(video.Checked?first.Video:first.Image)).Name;
                     var result=await Backend.Call("video_overlay_preview",project,Data.Map("mappings",mappings.ToArray(),"binBaseName",baseName));
+                    if(video.Checked&&withMarker.Checked)await overlayMarker(true);
                     var plans=Data.Items(Data.Get(result,"rows")).ToLookup(x=>Data.Text(x,"id"));
                     foreach(DataGridViewRow row in grid.Rows){
                         var entries=plans[((OverlayRow)row.Tag).Timeline.Id].ToArray();
                         row.Cells[3].Value=String.Join("\n",entries.Select(x=>(Data.Text(x,"kind")=="image"?"图片":"视频")+" V"+Data.Number(x,"track")+(Data.Bool(x,"newTrack")?"（新建）":"")));
+                        if(video.Checked&&withMarker.Checked)row.Cells[3].Value+="\nAI 标记在画面上方";
                         row.Cells[4].Value="覆盖 "+Data.Number(entries[0],"duration")+" 帧，保留原音轨";
                         row.Cells[4].ToolTipText=Convert.ToString(row.Cells[4].Value);
                     }
@@ -304,12 +313,23 @@ namespace Xiaolu.Desktop {
                         result=await Backend.Call("video_overlay_apply",project,Data.Map("token",confirmed,"confirmRateMismatch",true));
                         showResults(result);
                     }
-                    status.Text=Data.Text(result,"message");Notify("素材上轨",status.Text);
+                    status.Text=Data.Text(result,"message");
+                    if(video.Checked&&withMarker.Checked&&Data.Number(result,"failed")==0){
+                        status.Text="超清视频已上轨，正在铺 AI 标记…";
+                        var marks=await overlayMarker(false);
+                        var markRows=Data.Items(Data.Get(marks,"results")).Concat(Data.Items(Data.Get(marks,"rows"))).ToDictionary(x=>Data.Text(x,"id"));
+                        foreach(DataGridViewRow row in grid.Rows){
+                            object mark;var entry=(OverlayRow)row.Tag;
+                            row.Cells[4].Value+="；AI 标记："+(markRows.TryGetValue(entry.Timeline.Id,out mark)?Data.Text(mark,"message"):"未处理");
+                        }
+                        status.Text=Data.Number(marks,"failed")==0?"超清视频和 AI 标记已完成。":"超清视频已上轨，AI 标记未全部完成，请查看逐集结果。";
+                    }
+                    Notify("素材上轨",status.Text);
                 }catch(Exception error){status.Text="未确认完成，请检查时间线后重新预览："+error.Message;}
                 finally{running=false;update();}
             };
             layout.Controls.Add(UI.FlexRow(new Control[]{UI.Label("素材目录",88),directory,browse},0,100,0),0,0);
-            layout.Controls.Add(UI.Row(UI.Label("匹配方式",88),matching,rematch,details),0,1);
+            layout.Controls.Add(UI.Row(UI.Label("匹配方式",88),matching,rematch,details,withMarker),0,1);
             layout.Controls.Add(videoPosition,0,2);
             layout.Controls.Add(imagePosition,0,3);
             layout.Controls.Add(grid,0,4);

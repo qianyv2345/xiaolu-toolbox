@@ -259,6 +259,12 @@ do
     t.tracks[1]={title(107,40),title(149,50)}
     t.tracks[2]={title(100,100,nil,false),title(145,3,source)}
     local args={timelineId='timeline',clipId='title-107',ids={'timeline'},width=1920,height=1080,carrier=carrier}
+    local original=t.tracks[2]
+    local picture=title(100,100,{GetClipProperty=function() return 'D:\\enhanced.MOV' end})
+    t.tracks[2]={picture}
+    local hidden=api.fusion_preview({id='hidden-title',projectId='project',args=args})
+    check(hidden.ready==1 and hidden.rows[1].track==3 and hidden.rows[1].missingFrames==100,'full length enhanced video masks lower AI marks')
+    t.tracks[2]=original
     local preview=api.fusion_preview({id='partial-fusion',projectId='project',args=args})
     local row=preview.rows[1]
     check(preview.ready==1 and row.track==3 and row.missingFrames==9 and #row.gaps==3,'static AI coverage merges active native and carrier intervals and ignores disabled clips')
@@ -283,6 +289,10 @@ do
     check(appended[1]:GetStart()==100 and appended[1]:GetEnd()==107 and appended[2]:GetStart()==148 and appended[2]:GetEnd()==149 and appended[3]:GetStart()==199 and appended[3]:GetEnd()==200,'repair writes exact head, interior and single-frame tail intervals')
     local done=api.fusion_preview({id='complete-fusion',projectId='project',args=args})
     check(done.ready==0 and done.token=='' and done.rows[1].message:find('已铺满',1,true),'combined complete marking skips with no writes')
+    args.afterVideo=true
+    local future=api.fusion_preview({id='before-enhanced-video',projectId='project',args=args})
+    check(future.ready==1 and future.rows[1].missingFrames==100 and future.token=='','combined preflight checks full title even when old marks cover the original timeline')
+    args.afterVideo=nil
     local _,other=setup()
     other.GetUniqueId=function() return 'timeline2' end
     function other:GetSetting(key)

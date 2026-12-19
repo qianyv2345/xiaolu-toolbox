@@ -220,6 +220,12 @@ internal static class EpisodeDurationSpec {
         }
     }
     static void CheckWindows(MainForm owner, object fixture, string area, bool capture) {
+        var srts=new[]{"第23集_英文.srt","EP024.srt","25_英文.srt","23.srt"};
+        Check(MainForm.MatchOverlaySubtitle("23",srts)=="23.srt","exact subtitle name wins");
+        Check(MainForm.MatchOverlaySubtitle("第24集",srts)=="EP024.srt" && MainForm.MatchOverlaySubtitle("025",srts)=="25_英文.srt","episode number subtitle matches");
+        bool ambiguous=false;
+        try{MainForm.MatchOverlaySubtitle("023",srts);}catch(InvalidDataException){ambiguous=true;}
+        Check(ambiguous,"duplicate episode subtitle requires review");
         TimelineMenus(owner, area, capture);
         // Exercise the two historical palettes alongside today's theme choices.
         var palettes = Palette.All.Concat(new[] {
@@ -239,6 +245,17 @@ internal static class EpisodeDurationSpec {
                 marker.PerformClick();
                 Check(marker.Active && marker.Palette == palette && overlay.Controls.Find("OverlayMarkerPage", true)[0].Visible,
                     palette.Name + " integrated marker tab");
+                overlay.BeginInvoke((Action)(()=>{
+                    var subs=Application.OpenForms.Cast<Form>().Single(f=>f.Owner==overlay);
+                    try{
+                        subs.Size=subs.MinimumSize;
+                        subs.PerformLayout();
+                        Check(Button(subs,"选择字幕目录").Visible&&!Button(subs,"批量上到 ST1").Enabled,
+                            palette.Name+" empty SRT selection");
+                        if(palette.Name=="浅樱粉")Capture(subs,Path.Combine(area,"overlay-subtitles.png"));
+                    }finally{subs.Close();}
+                }));
+                Button(overlay,"SRT 字幕").PerformClick();
             }
             Button(owner, "清空全部勾选").PerformClick();
             using (var overwrite = owner.CreateRenderOverwriteDialog(owner, new[] { Data.Map("name", "01", "preset", "成片",

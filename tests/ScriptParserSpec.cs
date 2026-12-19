@@ -1,0 +1,577 @@
+using System;
+using System.Collections.Generic;
+using System.Drawing;
+using System.Drawing.Imaging;
+using System.IO;
+using System.IO.Compression;
+using System.Linq;
+using System.Text;
+using System.Threading.Tasks;
+using System.Windows.Forms;
+using Xiaolu.Desktop;
+using Xiaolu.Jianying;
+
+internal static class ScriptParserSpec {
+    static int checks;
+    static void Check(bool condition, string message) {
+        checks++;
+        if (!condition) throw new Exception("FAILED: " + message);
+    }
+
+    static string WriteDocx(string path, string documentXml) {
+        using (var fs = new FileStream(path, FileMode.Create, FileAccess.Write))
+        using (var zip = new ZipArchive(fs, ZipArchiveMode.Create)) {
+            var contentTypes = zip.CreateEntry("[Content_Types].xml");
+            using (var w = new StreamWriter(contentTypes.Open(), new UTF8Encoding(false))) {
+                w.Write("<?xml version=\"1.0\" encoding=\"UTF-8\"?>" +
+                    "<Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\">" +
+                    "<Default Extension=\"rels\" ContentType=\"application/vnd.openxmlformats-package.relationships+xml\"/>" +
+                    "<Default Extension=\"xml\" ContentType=\"application/xml\"/>" +
+                    "<Override PartName=\"/word/document.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml\"/>" +
+                    "</Types>");
+            }
+            var rels = zip.CreateEntry("_rels/.rels");
+            using (var w = new StreamWriter(rels.Open(), new UTF8Encoding(false))) {
+                w.Write("<?xml version=\"1.0\" encoding=\"UTF-8\"?>" +
+                    "<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\">" +
+                    "<Relationship Id=\"rId1\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument\" Target=\"word/document.xml\"/>" +
+                    "</Relationships>");
+            }
+            var doc = zip.CreateEntry("word/document.xml");
+            using (var w = new StreamWriter(doc.Open(), new UTF8Encoding(false))) {
+                w.Write(documentXml);
+            }
+        }
+        return path;
+    }
+
+    static string EscXml(string text) {
+        return text.Replace("&", "&amp;").Replace("<", "&lt;").Replace(">", "&gt;");
+    }
+
+    static void TestScriptSuite(string workDir) {
+        var doc = ScriptParser.ParseLines(new[] {
+            "《测试双语短剧》",
+            "人物小传：",
+            "身份：女主",
+            "Identity: Heroine",
+            "第1集",
+            "1-1 客厅 日 内",
+            "人物：Perla、Javier",
+            "△Perla站在窗前，看着手机。",
+            "【字幕：三年后】",
+            "[SFX] Phone rings",
+            "ON-SCREEN: Three years later",
+            "Perla（OS）：我叫Perla……",
+            "Perla （OS）: I'm Perla...",
+            "Javier：（电话音）老大，怎么半天联系不上你？",
+            "Javier: （电话音） Boss, why couldn't I reach you?",
+            "Perla：停！（将手里的护肤品全塞给推销员）我全都不要了。",
+            "Perla: （冷笑） Stop! (shoves all skincare products at the salesman) I don't want any of them.",
+            "第二集：新世界",
+            "场景2-1 废墟 夜 外",
+            "系统音VO：人类文明全面沦陷……",
+            "苏摩（站在原地，眉头紧皱OS）：聊天频道说……",
+            "苏摩OS（冰冷）：扔火把转移视线？",
+            "VO（系统机械音）：叮！",
+            "沈照【vo】：为把证据送进京——",
+            "陆寒os：今天是我第一次值夜班。",
+            "卡米拉OS：这是什么情况？！",
+            "Camila (O.S.): What is going on?!",
+            "脱衣舞男（齐声喊）：爱！",
+            "Male（齐声喊）: We love you!",
+            "第十二集",
+            "周兰",
+            "今天是你28岁生日。",
+            "陈玄（OS）",
+            "这具身体虚弱到了极点。",
+            "周兰",
+            "（情绪崩溃地呼唤陈玄）",
+            "小玄。",
+            "Perla：Wait!",
+            "Perla: Wait!"
+        }, "synthetic.docx");
+
+        Check(doc.Episodes.SequenceEqual(new[] { "第1集", "第2集", "第12集" }), "episode segmentation Arabic + Chinese numerals: " + String.Join(",", doc.Episodes));
+        Check(doc.Lines.Count == 15, "exact dialogue line count after filtering bios/actions/headers: got " + doc.Lines.Count);
+
+        var l0 = doc.Lines[0];
+        Check(l0.Ep == "第1集" && l0.Speaker == "Perla" && l0.Tag == "OS" && l0.Zh == "我叫Perla……" && l0.En == "I'm Perla...", "bilingual OS pair");
+
+        var l1 = doc.Lines[1];
+        Check(l1.Ep == "第1集" && l1.Speaker == "Javier" && l1.Tag == "电话音" && l1.Zh == "老大，怎么半天联系不上你？" && l1.En == "Boss, why couldn't I reach you?", "bilingual phone tag & Boss does not falsely trigger OS");
+
+        var l2 = doc.Lines[2];
+        Check(l2.Ep == "第1集" && l2.Speaker == "Perla" && l2.Tag == "开口" && l2.ZhClean == "停！我全都不要了。" && l2.EnClean == "Stop! I don't want any of them.", "action cue stripping for zh_clean & en_clean");
+
+        var l3 = doc.Lines[3];
+        Check(l3.Ep == "第2集" && l3.Speaker == "系统音" && l3.Tag == "VO" && l3.Zh == "人类文明全面沦陷……" && l3.En == "", "Chinese-only 系统音VO");
+
+        var l4 = doc.Lines[4];
+        Check(l4.Ep == "第2集" && l4.Speaker == "苏摩" && l4.Tag == "OS" && l4.Zh == "聊天频道说……", "Chinese-only 苏摩（站在原地，眉头紧皱OS）");
+
+        var l5 = doc.Lines[5];
+        Check(l5.Ep == "第2集" && l5.Speaker == "苏摩" && l5.Tag == "OS" && l5.Zh == "扔火把转移视线？", "Chinese-only 苏摩OS（冰冷）");
+
+        var l6 = doc.Lines[6];
+        Check(l6.Ep == "第2集" && l6.Speaker == "系统机械音" && l6.Tag == "VO" && l6.Zh == "叮！", "Chinese-only VO（系统机械音）");
+
+        var l7 = doc.Lines[7];
+        Check(l7.Speaker == "沈照" && l7.Tag == "VO", "lowercase 【vo】");
+
+        var l8 = doc.Lines[8];
+        Check(l8.Speaker == "陆寒" && l8.Tag == "OS", "attached lowercase os");
+
+        var l9 = doc.Lines[9];
+        Check(l9.Speaker == "卡米拉" && l9.Tag == "OS" && l9.En == "What is going on?!", "translated speaker pairing");
+
+        var l10 = doc.Lines[10];
+        Check(l10.Speaker == "脱衣舞男" && l10.Zh == "爱！" && l10.En == "We love you!", "group speaker bilingual pairing");
+
+        var l11 = doc.Lines[11];
+        Check(l11.Ep == "第12集" && l11.Speaker == "周兰" && l11.Tag == "开口" && l11.Zh == "今天是你28岁生日。", "split-line speaker");
+
+        var l12 = doc.Lines[12];
+        Check(l12.Ep == "第12集" && l12.Speaker == "陈玄" && l12.Tag == "OS" && l12.Zh == "这具身体虚弱到了极点。", "split-line speaker with OS");
+
+        var l13 = doc.Lines[13];
+        Check(l13.Ep == "第12集" && l13.Speaker == "周兰" && l13.Tag == "开口" && l13.Zh == "小玄。", "split-line speaker across bracketed direction");
+
+        var l14 = doc.Lines[14];
+        Check(l14.Ep == "第12集" && l14.Speaker == "Perla" && l14.Zh == "Wait!" || (l14.Ep == "第12集" && l14.En == "Wait!"), "short English line");
+
+        // Test real .docx extraction with paragraphs, soft line breaks <w:br/>, tables <w:tbl>, and deleted <w:del>
+        string docxPath = Path.Combine(workDir, "sample-script.docx");
+        string xml = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>" +
+            "<w:document xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\">" +
+            "<w:body>" +
+            "<w:p><w:r><w:t>" + EscXml("第1集") + "</w:t></w:r></w:p>" +
+            "<w:p><w:r><w:t>" + EscXml("Perla（OS）：我叫Perla……") + "</w:t><w:br/><w:t>" + EscXml("Perla （OS）: I'm Perla...") + "</w:t></w:r>" +
+            "<w:del><w:r><w:t>DELETED TEXT</w:t></w:r></w:del></w:p>" +
+            "<w:tbl><w:tr><w:tc><w:p><w:r><w:t>" + EscXml("Javier：（电话音）老大，怎么半天联系不上你？") + "</w:t></w:r></w:p></w:tc></w:tr>" +
+            "<w:tr><w:tc><w:p><w:r><w:t>" + EscXml("Javier: （电话音） Boss, why...") + "</w:t></w:r></w:p></w:tc></w:tr></w:tbl>" +
+            "</w:body></w:document>";
+        WriteDocx(docxPath, xml);
+        var docxParsed = ScriptParser.ParseFile(docxPath);
+        Check(docxParsed.Lines.Count == 2, "real .docx parses soft breaks & tables and ignores <w:del>: got " + docxParsed.Lines.Count);
+        Check(docxParsed.Lines[0].Speaker == "Perla" && docxParsed.Lines[0].Tag == "OS" && docxParsed.Lines[0].En == "I'm Perla...", "docx soft-break bilingual");
+        Check(docxParsed.Lines[1].Speaker == "Javier" && docxParsed.Lines[1].Tag == "电话音" && docxParsed.Lines[1].En == "Boss, why...", "docx table bilingual");
+
+        // Test fuzzy matching & language routing
+        var enMatch = ScriptFuzzyMatcher.Match("Boss, why couldnt I reach you?", doc.Lines, "第1集");
+        Check(enMatch.Mode == ScriptMatchMode.EnglishWithZh && enMatch.Line == l1 && enMatch.Score >= 85.0, "English OCR routes to en_clean & returns zh translation: " + enMatch.Score);
+
+        var zhMatch = ScriptFuzzyMatcher.Match("停！我全都不要了", doc.Lines, "第1集");
+        Check(zhMatch.Mode == ScriptMatchMode.ChineseOnly && zhMatch.Line == l2 && zhMatch.Score >= 90.0, "Chinese OCR matches action-stripped zh_clean: " + zhMatch.Score);
+
+        var mixedMatch = ScriptFuzzyMatcher.Match("我叫Perla", doc.Lines, "第1集");
+        Check(mixedMatch.Mode == ScriptMatchMode.ChineseOnly && mixedMatch.Line == l0, "Mixed Hanzi+Latin OCR routes to zh_clean");
+
+        var epFiltered = ScriptFuzzyMatcher.Match("人类文明全面沦陷", doc.Lines, "第1集");
+        Check(epFiltered.Mode == ScriptMatchMode.None, "episode filter blocks cross-episode false match");
+
+        var ep2Matched = ScriptFuzzyMatcher.Match("人类文明全面沦陷", doc.Lines, "第2集");
+        Check(ep2Matched.Mode == ScriptMatchMode.ChineseOnly && ep2Matched.Line == l3, "episode filter matches inside selected episode");
+
+        // Test clause-split subtitles, whole-word containment, and sequential line continuity
+        var splitLines = new[] {
+            new ScriptLine { Ep = "第36集", LineIndex = 578, Speaker = "伊娃", Tag = "开口", Zh = "别再想骗我——！！", En = "You won't fool me again!", ZhClean = "别再想骗我——！！", EnClean = "You won't fool me again!" },
+            new ScriptLine { Ep = "第36集", LineIndex = 579, Speaker = "迭戈", Tag = "开口", Zh = "是我！迭戈！你在里面看到什么了？！", En = "It's me! Diego! What did you see in there?", ZhClean = "是我！迭戈！你在里面看到什么了？！", EnClean = "It's me! Diego! What did you see in there?" },
+            new ScriptLine { Ep = "第36集", LineIndex = 580, Speaker = "伊娃", Tag = "开口", Zh = "你......真的是迭戈？", En = "Diego? Is it really you?", ZhClean = "你......真的是迭戈？", EnClean = "Diego? Is it really you?" },
+            new ScriptLine { Ep = "第36集", LineIndex = 581, Speaker = "迭戈", Tag = "开口", Zh = "我是啊！你到底看到什么了？", En = "Yeah, it's me. What did you see in there?", ZhClean = "我是啊！你到底看到什么了？", EnClean = "Yeah, it's me. What did you see in there?" }
+        };
+        Check(ScriptFuzzyMatcher.ScoreSimilarity("its me", "its meaningless", false) < 70.0, "whole-word guard prevents substring inside unrelated English word");
+        var splitSeq1 = ScriptFuzzyMatcher.Match("It's me!", splitLines, "第36集", -1);
+        var splitSeq2 = ScriptFuzzyMatcher.Match("Diego!", splitLines, "第36集", splitSeq1.Line.LineIndex);
+        var splitSeq3 = ScriptFuzzyMatcher.Match("What did you see in there?", splitLines, "第36集", splitSeq2.Line.LineIndex);
+        var splitSeq4 = ScriptFuzzyMatcher.Match("Diego? Is it really you?", splitLines, "第36集", splitSeq3.Line.LineIndex);
+        var splitSeq5 = ScriptFuzzyMatcher.Match("Yeah, it's me.", splitLines, "第36集", splitSeq4.Line.LineIndex);
+        var splitSeq6 = ScriptFuzzyMatcher.Match("What did you see in there?", splitLines, "第36集", splitSeq5.Line.LineIndex);
+        Check(splitSeq1.Line.LineIndex == 579 && splitSeq2.Line.LineIndex == 579 && splitSeq3.Line.LineIndex == 579, "split subtitles on one multi-clause line stay anchored on line 579 (Diego)");
+        Check(splitSeq4.Line.LineIndex == 580 && splitSeq4.Line.Speaker == "伊娃", "next dialogue line advances cleanly to line 580 (Eva)");
+        Check(splitSeq5.Line.LineIndex == 581 && splitSeq6.Line.LineIndex == 581, "following line stays anchored on line 581 instead of jumping back to 579");
+
+        // Test 2-3 letter standalone clauses ("Fly.", "No.", "Go!") & anti-false-positive on unrelated clauses
+        var flyLines = new[] {
+            new ScriptLine { Ep = "第35集", LineIndex = 400, Speaker = "瓦洛恩", Tag = "VO", Zh = "刚学会走，就想着飞。", En = "You just learned to walk and you already want to fly.", ZhClean = "刚学会走，就想着飞。", EnClean = "You just learned to walk and you already want to fly." },
+            new ScriptLine { Ep = "第59集", LineIndex = 921, Speaker = "卡门", Tag = "开口", Zh = "（轻声）迭戈啊……飞吧。飞吧。", En = "Go on, Diego. Fly.", ZhClean = "迭戈啊……飞吧。飞吧。", EnClean = "Go on, Diego. Fly." },
+            new ScriptLine { Ep = "第59集", LineIndex = 922, Speaker = "卡门", Tag = "开口", Zh = "走吧，别回头。", En = "No. Don't look back.", ZhClean = "走吧，别回头。", EnClean = "No. Don't look back." }
+        };
+        Check(ScriptFuzzyMatcher.Match("Fly.", flyLines, "第35集").Mode == ScriptMatchMode.None, "3-letter 'Fly.' does not falsely match longer sentence in Ep35");
+        var flyCold = ScriptFuzzyMatcher.Match("Fly.", flyLines, "第59集");
+        Check(flyCold.Line != null && flyCold.Line.LineIndex == 921 && flyCold.Line.Speaker == "卡门", "3-letter standalone clause 'Fly.' matches 'Go on, Diego. Fly.'");
+        var flySeq1 = ScriptFuzzyMatcher.Match("Go on, Diego.", flyLines, "第59集", -1);
+        var flySeq2 = ScriptFuzzyMatcher.Match("Fly.", flyLines, "第59集", flySeq1.Line.LineIndex);
+        Check(flySeq1.Line.LineIndex == 921 && flySeq2.Line.LineIndex == 921, "sequential playback 'Go on, Diego.' -> 'Fly.' stays anchored on line 921");
+        var noCold = ScriptFuzzyMatcher.Match("No.", flyLines, "第59集");
+        Check(noCold.Line != null && noCold.Line.LineIndex == 922, "2-letter standalone clause 'No.' matches cleanly");
+
+        // Test pixel debounce
+        using (var bmpA = new Bitmap(64, 32, PixelFormat.Format32bppArgb))
+        using (var bmpB = new Bitmap(64, 32, PixelFormat.Format32bppArgb)) {
+            using (var g = Graphics.FromImage(bmpA)) g.Clear(Color.Black);
+            using (var g = Graphics.FromImage(bmpB)) g.Clear(Color.Black);
+            byte[] pixA = ScriptOcrMonitor.ExtractBgraBytes(bmpA);
+            byte[] pixB = ScriptOcrMonitor.ExtractBgraBytes(bmpB);
+            Check(!ScriptOcrMonitor.ComputeFrameDiff(pixA, pixB).HasChanged, "identical frames skipped by debounce");
+            using (var g = Graphics.FromImage(bmpB)) using (var br = new SolidBrush(Color.White)) g.DrawString("Hello", SystemFonts.DefaultFont, br, 4, 4);
+            byte[] pixC = ScriptOcrMonitor.ExtractBgraBytes(bmpB, pixB);
+            Check(Object.ReferenceEquals(pixB, pixC), "frame sampling reuses correctly sized buffers");
+            Check(ScriptOcrMonitor.ComputeFrameDiff(pixA, pixC).HasChanged, "subtitle text change triggers OCR");
+        }
+
+        var debounce = new ScriptOcrMonitor.SubtitleDebounce();
+        Check(debounce.ShouldEmit("") && !debounce.ShouldEmit(" "), "initial blank emits waiting once");
+        Check(debounce.ShouldEmit("Go on") && !debounce.ShouldEmit("GO ON"), "unchanged normalized OCR result is suppressed");
+        Check(!debounce.ShouldEmit("") && debounce.PendingEmpty, "first blank forces a confirmation on a stationary frame");
+        Check(!debounce.ShouldEmit("Go on") && !debounce.PendingEmpty, "a single blank does not clear the active line");
+        Check(!debounce.ShouldEmit("") && debounce.ShouldEmit("") && !debounce.PendingEmpty && !debounce.ShouldEmit(""), "confirmed blank clears the previous line only once");
+        using (var monitor = new ScriptOcrMonitor(null)) {
+            var queued = new ScriptOcrStatus();
+            Check(monitor.IsCurrent(queued), "monitor accepts a current result");
+            monitor.SetAnchorLine(12);
+            Check(!monitor.IsCurrent(queued), "manual anchor invalidates pending OCR");
+            monitor.Configure(Rectangle.Empty, flyLines, "第59集", 6, false);
+            var current = new ScriptOcrStatus { Generation = 2 };
+            monitor.Configure(Rectangle.Empty, flyLines, "第59集", 6, false);
+            Check(monitor.IsCurrent(current), "identical configuration keeps pending OCR valid");
+            monitor.Configure(Rectangle.Empty, flyLines, "第59集", 6, true);
+            Check(!monitor.IsCurrent(current), "pausing invalidates queued OCR");
+        }
+
+        // Test DPI / Monitor region clamping & normalization
+        var monitors = new List<WindowMonitor> {
+            new WindowMonitor { Bounds = new Rectangle(0, 0, 1920, 1080), Dpi = 96, Primary = true },
+            new WindowMonitor { Bounds = new Rectangle(1920, 0, 2560, 1440), Dpi = 144, Primary = false }
+        };
+        var picked = ScreenRegionPicker.NormalizePhysical(new Point(2500, 1200), new Point(3400, 1340), monitors[1].Bounds);
+        Check(picked == new Rectangle(2500, 1200, 900, 140) && ScreenRegionPicker.IsValidRegion(picked, monitors), "150% secondary monitor physical coordinate normalization");
+        Check(ScreenRegionPicker.ClampToMonitors(new Rectangle(6000, 6000, 200, 80), monitors).IsEmpty, "off-monitor saved region safely invalidated");
+
+        // Test Word joining
+        var words = new[] {
+            new OcrWord { text = "why?", x = 140, y = 40, width = 40, height = 20, score = 0.9 },
+            new OcrWord { text = "Boss,", x = 60, y = 40, width = 60, height = 20, score = 0.95 },
+            new OcrWord { text = "second line", x = 60, y = 75, width = 100, height = 20, score = 0.92 }
+        };
+        Check(ScriptOcrMonitor.JoinOcrWords(words) == "Boss, why? second line", "OCR word ordering & line joining");
+
+        // Test multi-monitor ScreenRegionPicker mask creation & physical bounds
+        var liveMonitors = WindowNative.Monitors();
+        if (liveMonitors.Count > 0) {
+            using (var session = ScreenRegionPicker.CreateSessionForTest(liveMonitors, Palette.Find("浅樱粉").Accent)) {
+                session.ShowAllNonModal();
+                Application.DoEvents();
+                Check(session.FormsForTest.Count == liveMonitors.Count, "picker creates one mask form per monitor (" + liveMonitors.Count + ")");
+                for (int mi = 0; mi < liveMonitors.Count; mi++) {
+                    var f = session.FormsForTest[mi];
+                    var expected = liveMonitors[mi].Bounds;
+                    var actual = ScreenRegionPicker.PickerSession.PhysicalBoundsOf(f);
+                    bool enabled = ScreenRegionPicker.IsWindowEnabled(f.Handle);
+                    Console.WriteLine("MONITOR[{0}] {1}: expected={2} actual={3} dpi={4} enabled={5}", mi, liveMonitors[mi].Device, expected, actual, liveMonitors[mi].Dpi, enabled);
+                    Check(enabled, "monitor mask window must remain enabled for mouse input: " + liveMonitors[mi].Device);
+                    Check(Math.Abs(actual.X - expected.X) <= 2 && Math.Abs(actual.Y - expected.Y) <= 2 &&
+                          Math.Abs(actual.Width - expected.Width) <= 2 && Math.Abs(actual.Height - expected.Height) <= 2,
+                          "monitor mask bounds match physical monitor bounds: " + liveMonitors[mi].Device);
+                }
+            }
+        }
+
+        // Test synthetic ScriptAutoMatcher title normalization & ranking
+        Check(ScriptAutoMatcher.NormalizeTitle("判我零级，我即是创世神_精剪_v2") == "判我零级我即是创世神", "auto-matcher strips project editing suffixes");
+        string suiteRoot = Path.Combine(workDir, "auto-match-suite");
+        if (Directory.Exists(suiteRoot)) Directory.Delete(suiteRoot, true);
+        string pDir = Path.Combine(suiteRoot, "判我零级，我即是创世神");
+        string pDiscardDir = Path.Combine(pDir, "废弃");
+        string mDir = Path.Combine(suiteRoot, "山海经之万物归藏");
+        Directory.CreateDirectory(pDiscardDir);
+        Directory.CreateDirectory(mDir);
+        string validBodyXml = "<?xml version=\"1.0\" encoding=\"UTF-8\"?><w:document xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\"><w:body>" +
+            "<w:p><w:r><w:t>第1集</w:t></w:r></w:p>" +
+            "<w:p><w:r><w:t>苏摩（OS）：第一句台词测试。</w:t></w:r></w:p>" +
+            "<w:p><w:r><w:t>苏摩：第二句台词测试。</w:t></w:r></w:p>" +
+            "<w:p><w:r><w:t>林清：第三句台词测试。</w:t></w:r></w:p>" +
+            "<w:p><w:r><w:t>苏摩：第四句台词测试。</w:t></w:r></w:p>" +
+            "<w:p><w:r><w:t>林清：第五句台词测试。</w:t></w:r></w:p>" +
+            "</w:body></w:document>";
+        WriteDocx(Path.Combine(pDiscardDir, "判我零级（废弃）.docx"), validBodyXml);
+        WriteDocx(Path.Combine(pDir, "判我零级，我即是创世神顺场表.docx"), validBodyXml);
+        string preferredDocx = WriteDocx(Path.Combine(pDir, "（全本）已本地化 判我零级，我即是创世神.docx"), validBodyXml);
+        string mountainDocx = WriteDocx(Path.Combine(mDir, "山海经之万物归藏.docx"), validBodyXml);
+        var autoRes1 = ScriptAutoMatcher.FindAndParseBest("判我零级，我即是创世神_精剪", new[] { suiteRoot });
+        Check(autoRes1 != null && String.Equals(autoRes1.FilePath, Path.GetFullPath(preferredDocx), StringComparison.OrdinalIgnoreCase), "auto-matcher chooses full localized script over discard/schedule files");
+        var autoRes2 = ScriptAutoMatcher.FindAndParseBest("山海经之万物归藏", new[] { suiteRoot });
+        Check(ScriptAutoMatcher.FindAndParseBest("山海经之万物归藏", new[] { suiteRoot }, () => true) == null, "obsolete project search stops before parsing candidates");
+        Check(autoRes2 != null && String.Equals(autoRes2.FilePath, Path.GetFullPath(mountainDocx), StringComparison.OrdinalIgnoreCase), "auto-matcher finds exact project script folder");
+
+        // Test timeline name -> episode extraction & auto-episode HUD switching
+        int tlNum;
+        string tlLabel;
+        Check(ScriptParser.TryExtractEpisodeFromTimelineName("35", out tlNum, out tlLabel) && tlNum == 35 && tlLabel == "第35集", "timeline '35' -> 第35集");
+        Check(ScriptParser.TryExtractEpisodeFromTimelineName("35_竖屏对齐", out tlNum, out tlLabel) && tlLabel == "第35集", "timeline '35_竖屏对齐' -> 第35集");
+        Check(ScriptParser.TryExtractEpisodeFromTimelineName("36备份", out tlNum, out tlLabel) && tlLabel == "第36集", "timeline '36备份' -> 第36集");
+        Check(ScriptParser.TryExtractEpisodeFromTimelineName("0001", out tlNum, out tlLabel) && tlLabel == "第1集", "timeline '0001' -> 第1集");
+        Check(ScriptParser.TryExtractEpisodeFromTimelineName("EP08_精剪", out tlNum, out tlLabel) && tlLabel == "第8集", "timeline 'EP08_精剪' -> 第8集");
+        Check(ScriptParser.TryExtractEpisodeFromTimelineName("第三十二集", out tlNum, out tlLabel) && tlNum == 32 && tlLabel == "第32集", "timeline '第三十二集' -> 第32集");
+        Check(ScriptParser.TryExtractEpisodeFromTimelineName("判我零级_05", out tlNum, out tlLabel) && tlNum == 5 && tlLabel == "第5集", "timeline '判我零级_05' -> 第5集");
+        Check(!ScriptParser.TryExtractEpisodeFromTimelineName("0000", out tlNum, out tlLabel), "timeline '0000' ignored");
+        Check(!ScriptParser.TryExtractEpisodeFromTimelineName("Timeline 1", out tlNum, out tlLabel), "default Resolve 'Timeline 1' ignored");
+        Check(!ScriptParser.TryExtractEpisodeFromTimelineName("模版_v2", out tlNum, out tlLabel), "version suffix '_v2' ignored");
+        Check(!ScriptParser.TryExtractEpisodeFromTimelineName("4K_片头", out tlNum, out tlLabel), "resolution prefix '4K' ignored");
+
+        // Test Settings persistence & Floating UI across 5 themes
+        Settings.Folder = Path.Combine(workDir, "settings");
+        Settings.FilePath = Path.Combine(Settings.Folder, "设置.json");
+        var prefs = new Settings { ScriptSearchDirs = suiteRoot };
+        string mockTimeline = "2_竖屏对齐";
+        using (var hud = new ScriptOverlayForm(prefs, Palette.Find("浅樱粉"), SystemIcons.Application, false, null, null, null, null, null, () => mockTimeline)) {
+            hud.LoadParsedDocument(doc, null, true, false);
+            hud.ShowOverlay();
+            Application.DoEvents();
+            Check(prefs.ScriptOverlayEpisode == "第2集", "HUD initially selects 第2集 from active timeline '2_竖屏对齐'");
+            Check(hud.SyncEpisodeFromTimeline("第1集_定稿", true) && prefs.ScriptOverlayEpisode == "第1集", "HUD switches episode when Resolve timeline changes to 第1集");
+            Check(hud.SyncEpisodeFromTimeline("12精剪") && prefs.ScriptOverlayEpisode == "第12集", "HUD switches episode to 第12集 for timeline '12精剪'");
+            Check(hud.SyncEpisodeFromTimeline("0000") == false && prefs.ScriptOverlayEpisode == "第12集", "non-episode timeline '0000' keeps current episode");
+            Check(hud.SyncEpisodeFromTimeline("35") == false && prefs.ScriptOverlayEpisode == "第12集", "unknown episode number not in script keeps current episode");
+            Check(hud.SyncEpisodeFromTimeline("0002_备份") && prefs.ScriptOverlayEpisode == "第2集", "HUD switches episode to 第2集 for timeline '0002_备份'");
+            hud.LoadScriptFile(docxPath, "第1集", true);
+            Application.DoEvents();
+            Check(hud.HitTestResizeBorder(new Point(2, hud.Height / 2)) == 10, "HUD left border hit test");
+            Check(hud.HitTestResizeBorder(new Point(hud.Width - 2, hud.Height / 2)) == 11, "HUD right border hit test");
+            Check(hud.HitTestResizeBorder(new Point(hud.Width / 2, 2)) == 12, "HUD top border hit test");
+            Check(hud.HitTestResizeBorder(new Point(hud.Width - 3, hud.Height - 3)) == 17, "HUD bottom-right corner hit test");
+            Check(hud.HitTestResizeBorder(new Point(hud.Width / 2, hud.Height / 2)) == 0, "HUD center does not trigger resize");
+
+            hud.Width = 720;
+            hud.SetFontSizeMode(2);
+            Application.DoEvents();
+            Check(hud.Width == 720, "HUD accepts custom width resize");
+
+            hud.ApplyMonitorStatus(new ScriptOcrStatus { State = ScriptWatchState.Matched, OcrText = "我叫Perla", Match = mixedMatch });
+            Application.DoEvents();
+            int zhHeight = hud.Height;
+            Check(!hud.TranslationVisible && hud.Width == 720, "HUD hides translation on Chinese match while keeping width");
+            hud.ApplyMonitorStatus(new ScriptOcrStatus { State = ScriptWatchState.Matched, OcrText = "I'm Perla", Match = enMatch });
+            Application.DoEvents();
+            int enHeight = hud.Height;
+            Check(hud.TranslationVisible && enHeight > zhHeight && hud.Width == 720, "HUD expands for Chinese translation on English match while keeping width");
+
+            hud.SetFontSizeMode(1);
+            Application.DoEvents();
+
+            Check(!hud.HideFromCapture && !prefs.ScriptOverlayExcludeCapture, "floating HUD stays visible to screenshot tools by default");
+
+            // Test bilingual display toggle (shows both Zh and En even on Chinese OCR)
+            hud.SetBilingualMode(true);
+            hud.ApplyMonitorStatus(new ScriptOcrStatus { State = ScriptWatchState.Matched, OcrText = "我叫Perla", Match = mixedMatch });
+            Application.DoEvents();
+            int bilingualZhHeight = hud.Height;
+            Check(hud.BilingualDisplay && hud.TranslationVisible && bilingualZhHeight > zhHeight, "bilingual mode expands to show Zh+En even on Chinese OCR");
+            using (var img = new Bitmap(hud.Width, hud.Height)) {
+                hud.DrawToBitmap(img, new Rectangle(Point.Empty, hud.Size));
+                img.Save(Path.Combine(workDir, "hud-bilingual-zh.png"), ImageFormat.Png);
+            }
+
+            // Test focus mode: only Settings + Close visible, narrow width (<=260px), and multi-line auto-wrap
+            hud.SetFocusMode(true);
+            Application.DoEvents();
+            Check(hud.FocusMode && hud.VisibleTopBarControlCountForTest == 2 && hud.MinimumSize.Width <= 240, "focus mode simplifies toolbar and allows narrow subtitle width");
+            hud.Width = 250;
+            var shortLine = new ScriptLine { Ep = "第1集", Speaker = "Perla", Tag = "开口", Zh = "好的。", En = "Okay." };
+            hud.ApplyMonitorStatus(new ScriptOcrStatus {
+                State = ScriptWatchState.Matched, OcrText = "Okay.",
+                Match = new ScriptMatchResult { Line = shortLine, Score = 100.0, Mode = ScriptMatchMode.EnglishWithZh, OcrText = "Okay." }
+            });
+            Application.DoEvents();
+            int narrowShortHeight = hud.Height;
+
+            var longLine = new ScriptLine {
+                Ep = "第1集", Speaker = "Perla", Tag = "OS",
+                Zh = "这是一句需要在窄小专注模式下自动换行展示的完整中文台词对照测试内容，不能被截断。",
+                En = "This is a long bilingual subtitle line that must wrap cleanly across multiple rows inside narrow focus mode."
+            };
+            hud.ApplyMonitorStatus(new ScriptOcrStatus {
+                State = ScriptWatchState.Matched, OcrText = longLine.En,
+                Match = new ScriptMatchResult { Line = longLine, Score = 100.0, Mode = ScriptMatchMode.EnglishWithZh, OcrText = longLine.En }
+            });
+            Application.DoEvents();
+            int narrowLongHeight = hud.Height;
+            Check(hud.Width == 250 && narrowLongHeight > narrowShortHeight + 40, "narrow focus HUD auto-wraps long bilingual subtitle lines (" + narrowShortHeight + " -> " + narrowLongHeight + ")");
+            using (var img = new Bitmap(hud.Width, hud.Height)) {
+                hud.DrawToBitmap(img, new Rectangle(Point.Empty, hud.Size));
+                img.Save(Path.Combine(workDir, "hud-focus-bilingual.png"), ImageFormat.Png);
+            }
+
+            hud.SetFocusMode(false);
+            hud.SetBilingualMode(false);
+            Application.DoEvents();
+            Check(!hud.FocusMode && hud.VisibleTopBarControlCountForTest == 8 && hud.MinimumSize.Width >= 600, "exiting focus mode restores full toolbar and width constraints");
+
+            // Test independent full-episode preview window: visited marks, skipped-line gap detection, filter & persistence
+            hud.LoadParsedDocument(doc, "第2集", false, false);
+            hud.TogglePreviewWindow();
+            Application.DoEvents();
+            var pv = hud.PreviewWindow;
+            Check(pv.Visible && pv.SelectedEpisodeForTest == "第2集" && pv.FilteredCountForTest >= 4, "preview window opens and lists full episode lines");
+            var ep2Lines = doc.Lines.Where(l => l.Ep == "第2集").ToList();
+            hud.ApplyMonitorStatus(new ScriptOcrStatus { State = ScriptWatchState.Matched, OcrText = ep2Lines[0].Zh, Match = new ScriptMatchResult { Line = ep2Lines[0], Score = 100.0, Mode = ScriptMatchMode.ChineseOnly } });
+            hud.ApplyMonitorStatus(new ScriptOcrStatus { State = ScriptWatchState.Matched, OcrText = ep2Lines[2].Zh, Match = new ScriptMatchResult { Line = ep2Lines[2], Score = 100.0, Mode = ScriptMatchMode.ChineseOnly } });
+            Application.DoEvents();
+            Check(pv.VisitedCountForTest == 2 && pv.GapCountForTest == 1 && pv.ActiveLineIndexForTest == ep2Lines[2].LineIndex, "preview marks skipped middle line as gap (疑漏)");
+            using (var pvImg = new Bitmap(pv.Width, pv.Height)) {
+                pv.DrawToBitmap(pvImg, new Rectangle(Point.Empty, pv.Size));
+                pvImg.Save(Path.Combine(workDir, "hud-episode-preview.png"), ImageFormat.Png);
+            }
+            pv.SetOnlyUnmatched(true);
+            Application.DoEvents();
+            Check(pv.FilteredCountForTest < ep2Lines.Count && pv.FilteredCountForTest >= 2, "unmatched/gap filter hides already-matched prior lines while keeping active/gaps");
+            pv.SetOnlyUnmatched(false);
+            pv.SyncEpisode("第1集");
+            Check(pv.VisitedCountForTest == 0 && pv.GapCountForTest == 0, "an unvisited episode does not inherit another episode's counts");
+            var firstLine = doc.Lines.First(line => line.Ep == "第1集");
+            pv.ApplyMonitorStatus(new ScriptOcrStatus { State = ScriptWatchState.Matched, Match = new ScriptMatchResult { Line = firstLine } });
+            pv.SyncEpisode("全部集数");
+            Check(pv.VisitedCountForTest == 3 && pv.GapCountForTest == 1, "all-episode counts do not create gaps across episode boundaries");
+            pv.SyncEpisode("第1集");
+            pv.ClearVisitedMarks();
+            pv.SyncEpisode("第2集");
+            Check(pv.VisitedCountForTest == 2 && pv.GapCountForTest == 1, "clearing one episode preserves other episode marks");
+            hud.TogglePreviewWindow();
+            pv.ApplyMonitorStatus(new ScriptOcrStatus { State = ScriptWatchState.Matched, Match = new ScriptMatchResult { Line = ep2Lines[1] } });
+            hud.TogglePreviewWindow();
+            Check(pv.VisitedCountForTest == 3 && pv.GapCountForTest == 0, "hidden preview catches up when reopened");
+            pv.ClearVisitedMarks();
+            Check(pv.VisitedCountForTest == 0 && pv.GapCountForTest == 0, "clear visited marks resets gap tracking cleanly");
+            hud.TogglePreviewWindow();
+            Check(!pv.Visible, "preview window hides independently cleanly");
+            hud.LoadScriptFile(docxPath, "第1集", true);
+            Application.DoEvents();
+
+            hud.SetClickThrough(true);
+            Application.DoEvents();
+            Check(hud.ClickThrough, "click-through enabled");
+            hud.SetClickThrough(false);
+            Application.DoEvents();
+            Check(!hud.ClickThrough, "click-through disabled");
+
+            foreach (var palette in Palette.All) {
+                hud.Style(palette);
+                Application.DoEvents();
+                using (var img = new Bitmap(hud.Width, hud.Height)) {
+                    hud.DrawToBitmap(img, new Rectangle(Point.Empty, hud.Size));
+                    img.Save(Path.Combine(workDir, "hud-" + palette.Name + ".png"), ImageFormat.Png);
+                }
+            }
+            hud.HideOverlay();
+        }
+        var reloaded = Settings.Load();
+        Check(reloaded.ScriptOverlayFile == Path.GetFullPath(docxPath) && reloaded.ScriptOverlayEpisode == "第1集", "settings persisted script file and episode");
+        Check(reloaded.ScriptOverlayFontMode == 1 && reloaded.ScriptSearchDirs == suiteRoot, "settings persisted font mode and search dirs");
+        Check(!reloaded.ScriptOverlayBilingualMode && !reloaded.ScriptOverlayFocusMode && reloaded.ScriptOverlayFocusW == 250, "settings persisted focus width and toggles");
+        Check(reloaded.ScriptPreviewFollowMatch && reloaded.ScriptPreviewShowEnglish && reloaded.ScriptPreviewTopMost, "settings persisted episode preview defaults");
+        TestProjectIsolation(workDir);
+    }
+
+    static object Snapshot(string id, int episode) {
+        return Data.Map("connected", id.Length > 0, "projectId", id, "projectName", id.Length == 0 ? "" : "同名剧集",
+            "currentTimelineId", id + episode, "currentTimelineName", "第" + episode + "集", "timelines", new object[0],
+            "folders", new object[0], "presets", new object[0], "sync", Data.Map("state", "stopped", "rows", new object[0]));
+    }
+
+    static void TestProjectIsolation(string workDir) {
+        Settings.Folder = Path.Combine(workDir, "project-settings");
+        Settings.FilePath = Path.Combine(Settings.Folder, "设置.json");
+        using (var main = new MainForm(null, true)) {
+            Exception failure = null;
+            main.Shown += async (sender, args) => {
+                try { await CheckProjectChanges(main, workDir); }
+                catch (Exception error) { failure = error; }
+                finally { main.TestClose(); }
+            };
+            Application.Run(main);
+            if (failure != null) throw failure;
+        }
+    }
+
+    static async Task CheckProjectChanges(MainForm main, string workDir) {
+        string firstPath = Path.Combine(workDir, "first.txt");
+        string secondPath = Path.Combine(workDir, "second.txt");
+        File.WriteAllText(firstPath, "第1集\n林青：第一部开场。\n第2集\n林青：第一部结束。", Encoding.UTF8);
+        File.WriteAllText(secondPath, "第1集\n夏月：第二部开场。\n第2集\n夏月：第二部结束。", Encoding.UTF8);
+        main.Preferences.XingJiangProjectsRoot = workDir;
+        main.Preferences.ScriptOverlayFile = secondPath;
+        main.ApplySnapshot(Snapshot("A", 1));
+        using (var overlay = main.EnsureScriptOverlay(false)) {
+            Check(overlay.Document == null || overlay.Document.Lines.Count == 0, "connected project does not restore an unrelated global script");
+            overlay.LoadScriptFile(firstPath);
+            Check(Data.Text(main.Preferences.Project("A"), "scriptFile") == firstPath, "manual selection binds only to current project");
+            main.Preferences.Projects["B"] = Data.Map("scriptFile", secondPath, "scriptEpisode", "第1集");
+            main.ApplySnapshot(Snapshot("B", 2));
+            Check(overlay.Document.FilePath != firstPath && Data.Text(main.Preferences.Project("B"), "scriptFile") == secondPath, "project change cannot bind the old script through auto episode switching");
+            await main.ScriptMatchTask;
+            Check(overlay.Document.FilePath == secondPath && main.Preferences.ScriptOverlayEpisode == "第2集", "bound script loads with latest timeline episode");
+            Check(Data.Text(Settings.Load().Project("B"), "scriptEpisode") == "第2集", "current episode persists on the correct project");
+            main.ApplySnapshot(Snapshot("", 1));
+            main.ApplySnapshot(Snapshot("B", 1));
+            Check(main.Preferences.ScriptOverlayEpisode == "第1集", "reconnecting to the same project resynchronizes episode");
+            main.ApplySnapshot(Snapshot("C", 2));
+            Check(overlay.Document.Lines.Count == 0 && Data.Text(main.Preferences.Project("C"), "scriptFile") == "", "unbound project clears the previous script without acquiring a binding");
+            main.ApplySnapshot(Snapshot("A", 2));
+            Task deferred = main.ScriptMatchTask;
+            main.ApplySnapshot(Snapshot("C", 1));
+            await deferred;
+            Check(overlay.Document.Lines.Count == 0 && Data.Text(main.Preferences.Project("C"), "scriptFile") == "", "rapid switching discards a pending project load");
+            main.ApplySnapshot(Snapshot("B", 1));
+            overlay.LoadScriptFile(firstPath);
+            await main.ScriptMatchTask;
+            Check(overlay.Document.FilePath == firstPath, "a late automatic match cannot overwrite a manual import");
+            Check(Data.Text(Settings.Load().Project("B"), "scriptFile") == firstPath, "the manual choice replaces the saved binding");
+        }
+    }
+
+    static void ProbeOcrRuntimeIfRequested(string[] args, string workDir) {
+        if (!args.Contains("--test-ocr")) return;
+        string runtime = ScriptOcrMonitor.ResolveRuntime();
+        if (runtime == null) throw new Exception("OCR runtime not available for --test-ocr");
+        var lines = new[] {
+            new ScriptLine { Ep = "第1集", Speaker = "Javier", Tag = "电话音", Zh = "老大，怎么半天联系不上你？", ZhClean = "老大，怎么半天联系不上你？", En = "Boss, why couldn't I reach you?", EnClean = "Boss, why couldn't I reach you?" },
+            new ScriptLine { Ep = "第1集", Speaker = "Perla", Tag = "OS", Zh = "我叫Perla……", ZhClean = "我叫Perla……", En = "I'm Perla...", EnClean = "I'm Perla..." }
+        };
+        using (var ocr = new LocalOcr(runtime, Path.Combine(workDir, "ocr-logs"))) {
+            foreach (int model in new[] { 6, 5 }) {
+                using (var bmp = new Bitmap(760, 120, PixelFormat.Format32bppArgb)) {
+                    using (var g = Graphics.FromImage(bmp)) {
+                        g.Clear(Color.Black);
+                        using (var f = new Font("Microsoft YaHei UI", 26f, FontStyle.Bold))
+                        using (var br = new SolidBrush(Color.White)) {
+                            g.DrawString("Boss, why couldn't I reach you?", f, br, 24, 34);
+                        }
+                    }
+                    var words = ocr.RecognizeBitmapAsync(bmp, System.Threading.CancellationToken.None, model).GetAwaiter().GetResult();
+                    string joined = ScriptOcrMonitor.JoinOcrWords(words);
+                    var match = ScriptFuzzyMatcher.Match(joined, lines, "第1集");
+                    Console.WriteLine("OCR v{0} recognized=\"{1}\" -> matched={2} ({3:F1}%)", model, joined, match.Line == null ? "NONE" : match.Line.Zh, match.Score);
+                    Check(match.Mode == ScriptMatchMode.EnglishWithZh && match.Line == lines[0], "end-to-end offline OCR v" + model + " matched bilingual line");
+                }
+            }
+        }
+    }
+
+    [STAThread]
+    static int Main(string[] args) {
+        try {
+            Application.EnableVisualStyles();
+            Application.SetCompatibleTextRenderingDefault(false);
+            string workDir = Path.GetFullPath(args.Length > 0 && !args[0].StartsWith("--") ? args[0] : "work/script-parser-tests");
+            Directory.CreateDirectory(workDir);
+            TestScriptSuite(workDir);
+            ProbeOcrRuntimeIfRequested(args, workDir);
+            File.WriteAllText(Path.Combine(workDir, "result.txt"), "PASS " + checks + " script parser & HUD checks");
+            Console.WriteLine("PASS " + checks + " script parser & HUD checks");
+            return 0;
+        } catch (Exception error) {
+            Console.Error.WriteLine(error);
+            return 1;
+        }
+    }
+}

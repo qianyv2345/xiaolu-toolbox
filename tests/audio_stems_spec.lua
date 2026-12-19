@@ -3,7 +3,7 @@ local function check(value,message) checks=checks+1;assert(value,message) end
 local factory=dofile('src/connectors/resolve/audio_stems.lua')
 local core=dofile('src/connectors/resolve/core.lua')
 local function fixture(number)
-    local f={current=nil,active=true,page='deliver',clock=0,pageLog={},entries={},copies={},jobs={},writes={},files={},directories={},added=0,folder={name='original'},mutations=0}
+    local f={current=nil,active=true,page='deliver',clock=0,pageLog={},entries={},copies={},jobs={},writes={},files={},directories={},added=0,folder={name='original'},mutations=0,existing={},indexReads=0,switches=0,sameSwitches=0}
     local sourceFolder=f.folder;sourceFolder.GetName=function() return 'original' end
     sourceFolder.GetClipList=function() local clips={};for _,entry in ipairs(f.entries) do clips[#clips+1]=entry.timeline end;for _,copy in ipairs(f.copies) do if copy.folder==sourceFolder then clips[#clips+1]=copy end end;return clips end
     local function timeline(name,source)
@@ -49,11 +49,15 @@ local function fixture(number)
             if f.failMove then return false end
             items[1].folder=folder;return not f.falseAfterMove
         end}
-    local function timelines() local list={f.original};for _,e in ipairs(f.entries)do list[#list+1]=e.timeline end;for _,t in ipairs(f.copies)do list[#list+1]=t end;return list end
-    f.project={GetUniqueId=function() return 'fixture-project' end,GetTimelineCount=function() return #timelines() end,GetTimelineByIndex=function(_,i) return timelines()[i] end,
+    local function timelines() local list={f.original};for _,e in ipairs(f.entries)do list[#list+1]=e.timeline end;for _,t in ipairs(f.existing)do list[#list+1]=t end;for _,t in ipairs(f.copies)do list[#list+1]=t end;return list end
+    f.project={GetUniqueId=function() return 'fixture-project' end,GetTimelineCount=function() return #timelines() end,GetTimelineByIndex=function(_,i) f.indexReads=f.indexReads+1;return timelines()[i] end,
         GetMediaPool=function() return pool end,IsRenderingInProgress=function() return f.rendering or false end,
         GetCurrentTimeline=function() return f.current end,
-        SetCurrentTimeline=function(_,t) assert(f.active);if f.failRestore and t==f.original then return false end;f.current=t;if f.resetOnSwitch then f.format='mp4' end;return true end,
+        SetCurrentTimeline=function(_,t)
+            assert(f.active);if f.failRestore and t==f.original then return false end
+            f.switches=f.switches+1;if f.current==t then f.sameSwitches=f.sameSwitches+1 end
+            f.current=t;if f.resetOnSwitch then f.format='mp4' end;return true
+        end,
         GetRenderFormats=function() return f.noWav and {} or {Wave='wav'} end,
         GetRenderCodecs=function(_,format) assert(format=='wav','API needs format ID, not display label');return f.noPcm and {} or {['Linear PCM']='lpcm'} end,
         GetCurrentRenderFormatAndCodec=function() return {format=f.apiUnknown and 'unknown' or f.format or 'mp4',codec=f.format=='wav' and '' or 'H264'} end,
@@ -72,17 +76,35 @@ local function fixture(number)
             if f.projectSwitch then f.active=false end
             return job.JobId
         end,
-        GetRenderJobList=function() return f.hideJobs and {} or f.jobs end}
+        GetRenderJobList=function() return f.hideJobs and {} or f.jobs end,
+        StartRendering=function(_,ids)
+            assert(f.active and f.current==f.original and f.folder==sourceFolder,'restore context before starting render')
+            assert(type(ids)=='table' and #ids>0,'never start the whole queue')
+            assert(f.writes['C:\\reports\\分轨WAV_1\\结果.json'],'save a recoverable queue manifest before rendering')
+            assert(not f.startIds,'never replay a render start')
+            f.startIds=ids
+            if f.startThrows then error('lost render response') end
+            return not f.rejectStart
+        end}
     f.M={basename=function(name) return name:gsub('[<>]','_') end,json=function(value) return value end,
         render_presets=function() return f.missingPreset and {} or {'音频'} end,
         track_apply=function(...) f.sharedTrackCalls=(f.sharedTrackCalls or 0)+1;return core.track_apply(...) end,
+        start_render_batch=core.start_render_batch,
         sync_milliseconds=function() return f.clock end,wait_milliseconds=function(ms) f.clock=f.clock+ms end,
         exists=function(path) return path=='D:\\output' or f.files[path]~=nil or f.directories[path]==true,path=='D:\\output' or f.directories[path]==true end,
         job=function(_,prefix) if prefix=='XiaoluWavSettings_' then return 'C:\\cache\\settings' end;f.batchCount=(f.batchCount or 0)+1;return 'C:\\reports\\'..prefix..f.batchCount end,
         read_text=function(path) return assert(f.files[path],'missing preset export') end,
         delete_temp_file=function(path) assert(f.files[path]);f.files[path]=nil;f.deletedFiles=(f.deletedFiles or 0)+1 end,
         mkdir_new=function(path) if f.failDirectory then error('directory denied') end;assert(not f.directories[path]);f.directories[path]=true;return path end,
-        write_new=function(path,value) if f.failWrite then error('disk full') end;assert(not f.writes[path]);f.writes[path]=value end}
+        write_new=function(path,value)
+            if f.failWrite then error('disk full') end
+            if path:find('结果.json',1,true) then
+                if f.failManifest then return false,'exists' end
+                if f.beforeStart then f.beforeStart() end
+            end
+            assert(not f.writes[path]);f.writes[path]=value;return true
+        end,
+        write_atomic=function(path,value) assert(f.writes[path]);f.writes[path]=value end}
     f.resolve={GetCurrentPage=function() if f.pendingPage and f.clock>=f.pageDue then f.page=f.pendingPage;f.pendingPage=nil end;return f.page end,
         OpenPage=function(_,name)
             assert(f.active,'no cross-project page restore');f.pageLog[#f.pageLog+1]=name
@@ -106,7 +128,7 @@ local function fixture(number)
                 f.waitedAt=index;check(index==f.added,'retry preserves exact completed count')
                 if f.cancelAtRetry then f.cancelled=true elseif f.switchAtRetry then f.active=false else f.didRetry=true;f.files['C:\\cache\\retry']='retry' end
             end
-        end or nil)
+        end or nil,f.autoStart)
     end
     return f
 end
@@ -189,4 +211,38 @@ f=fixture();f.files['D:\\output\\对白\\第1集.wav']='existing';r=f.run();chec
 f=fixture();f.jobs={{JobId='existing',TargetDir='D:\\output\\对白',OutputFilename='第1集.wav'}};r=f.run();check(r.failed==1 and #f.copies==0 and #f.jobs==1,'existing same-path queued job prevents duplicate batch')
 f=fixture();r=f.run();check(r.output=='D:\\output' and r.report=='C:\\reports\\分轨WAV_1','audio root and diagnostic batch root are separate')
 for path in pairs(f.writes) do check(not path:find('D:\\output',1,true),'diagnostic files never enter selected audio output root') end
+check(not f.startIds and r.message:find('手动',1,true),'manual and legacy callers queue only')
+
+-- Same nine episodes as the slow second pass, plus existing project timelines.
+f=fixture(9);for i=1,30 do f.existing[i]={GetUniqueId=function() return 'old'..i end} end
+f.duplicateIntoTarget=true;f.autoActivateCopy=true;f.autoStart=true
+f.jobs[1]={JobId='unrelated'}
+r=f.run()
+check(r.failed==0 and r.added==27 and r.renderStarted and #f.startIds==27,'all 27 verified jobs start')
+for i,jobId in ipairs(f.startIds) do check(jobId=='job'..i,'only ordered current batch IDs start') end
+check(f.indexReads==0 and f.sameSwitches==0,'active stem copies do not enumerate all project timelines or reselect themselves')
+check(f.switches==37 and not f.moveCalls,'already filed active copies need only preflight, source activation and final restoration')
+check(r.results[27].timingMs.applyTracks~=nil and r.results[27].timingMs.verifyPreset~=nil,'queue report includes per-stage timings')
+f=fixture(2);f.autoStart=true;f.autoActivateCopy=true;r=f.run()
+check(r.renderStarted and f.moveCalls==6 and f.sameSwitches==0,'active copies outside the target bin are deactivated for moving')
+for _,case in ipairs({'partial','cancel','unverified','restore','manifest','gone','changedAudio','changedPath','existingFinal','cancelAtStart','switchedProject','busy','rejected','unknown'}) do
+    f=fixture();f.autoStart=true
+    if case=='partial' then f.failAdd=2
+    elseif case=='cancel' then f.cancelAfter=1
+    elseif case=='unverified' then f.badTarget=true
+    elseif case=='restore' then f.failRestore=true
+    elseif case=='manifest' then f.failManifest=true
+    elseif case=='gone' then f.beforeStart=function() table.remove(f.jobs,1) end
+    elseif case=='changedAudio' then f.beforeStart=function() f.jobs[1].IsExportVideo=true end
+    elseif case=='changedPath' then f.beforeStart=function() f.jobs[1].OutputFilename='changed.wav' end
+    elseif case=='existingFinal' then f.beforeStart=function() f.files['D:\\output\\对白\\第1集.wav']='existing' end
+    elseif case=='cancelAtStart' then f.beforeStart=function() f.cancelled=true end
+    elseif case=='switchedProject' then f.beforeStart=function() f.active=false end
+    elseif case=='busy' then f.beforeStart=function() f.rendering=true end
+    elseif case=='rejected' then f.rejectStart=true
+    elseif case=='unknown' then f.startThrows=true end
+    r=f.run()
+    check(not r.renderStarted and r.failed==1,'blocked or uncertain auto-start: '..case)
+    check((f.startIds~=nil)==(case=='rejected' or case=='unknown'),'only eligible batches reach the start API: '..case)
+end
 print('PASS '..checks..' audio stem checks')

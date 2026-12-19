@@ -104,9 +104,12 @@ namespace Xiaolu.Desktop {
             Data.Obj(monitoring)["rows"]=syncRows.Take(500).ToArray();UpdateSync(monitoring);var retained=syncGrid.Rows[0];
             Data.Obj(monitoring)["rows"]=syncRows;UpdateSync(monitoring);Check(syncGrid.Rows.Count==1000&&Object.ReferenceEquals(retained,syncGrid.Rows[0])&&syncGrid.Rows[999].Height==syncGrid.RowTemplate.Height,"growing synchronization list appends rows without replacing existing rows or changing height");
             Data.Obj(syncRows[0])["status"]="文件已修改";UpdateSync(monitoring);Check(Convert.ToString(syncGrid.Rows[0].Cells[3].Value)=="文件已修改","changed sync statuses replace stale table values");
+            Check(syncGrid.VirtualMode&&Object.ReferenceEquals(retained,syncGrid.Rows[0]),"status-only update retains the virtual sync row");
+            UpdateSync(Data.Map("state","running","rowsOmitted",true,"message","后台同步"));Check(syncGrid.RowCount==1000&&Convert.ToString(syncGrid.Rows[0].Cells[3].Value)=="文件已修改","background polls keep loaded details until a full refresh");
+            Data.Obj(monitoring)["rows"]=syncRows.Skip(990).ToArray();UpdateSync(monitoring);Check(syncGrid.RowCount==10&&Convert.ToString(syncGrid.Rows[9].Cells[1].Value)=="folder/999.mp4","a smaller sync snapshot replaces retained values and drops obsolete rows");
             UpdateSync(Data.Get(state,"sync"));UpdateStatus(state);Check(timer.Interval==1000&&syncGrid.Rows.Count==0,"idle synchronization restores one-second polling and clears rows");
             SetChecked(0,true);SetChecked(1,true);Check(Chosen().Count==2,"native checkbox selection");
-            Navigate("达芬奇");SelectResolveView("时间线");Check(FolderFilter.Parent is RoundedInputFrame&&Search.Parent is RoundedInputFrame,"rounded timeline inputs");CaptureWindow(this,Path.Combine(folder,"02-timelines.png"));
+            Navigate("达芬奇");SelectResolveView("时间线");Check(FolderFilter.Parent is RoundedInputFrame&&Search.Parent is RoundedInputFrame,"rounded timeline inputs");Check(scriptOverlayBtn!=null&&scriptOverlayBtn.Visible,"script overlay entry button visible");Check(scriptOverlayBtn.Parent!=null&&scriptOverlayBtn.Parent.Parent is SplitToolbarPanel,"script overlay button in top resolve toolbar");CheckScriptOverlayUi(folder);CaptureWindow(this,Path.Combine(folder,"02-timelines.png"));
             Check(TimelineGrid is RoundedGrid&&TimelineGrid.Region!=null&&!TimelineGrid.Region.IsVisible(0,0),"timeline grid actual rounded region");CheckComboPopup(FolderFilter);
             foreach(var p in Palette.All){CurrentPalette=p;ApplyTheme();CheckSoftCheckBoxPalette(p);Check(Descendants(this).OfType<CheckBox>().All(c=>c is SoftCheckBox&&((SoftCheckBox)c).Palette==p),"checkbox controls use shared theme");Check(Descendants(this).OfType<SoftCheckBox>().Where(c=>c.AutoSize).All(c=>c.Width>=c.GetPreferredSize(Size.Empty).Width),"automatic checkbox widths fit their complete labels");Check(TimelineGrid.DefaultCellStyle.BackColor==p.Surface,"theme grid colors");CheckComboPopup(FolderFilter);}
             CurrentPalette=Palette.Find("浅樱粉");ApplyTheme();CaptureWindow(this,Path.Combine(folder,"03-pink.png"));
@@ -193,7 +196,7 @@ namespace Xiaolu.Desktop {
                     foreach(var ctl in Descendants(pages["达芬奇"])){
                         if(!ctl.Visible||ctl.Parent==null||ctl.Parent is RoundedInputFrame||ctl.Parent is RoundedTextArea)continue;
                         if(ctl is SoftButton||ctl is RoundedInputFrame||ctl is StatusBadge){
-                            Check(ctl.Right<=ctl.Parent.ClientSize.Width+1,"no overflow in Resolve/"+view+": "+ctl.GetType().Name+" ("+ctl.Text+")");
+                            Check(ctl.Right<=ctl.Parent.ClientSize.Width+1&&ctl.Bottom<=ctl.Parent.ClientSize.Height+1,"no overflow in Resolve/"+view+": "+ctl.GetType().Name+" ("+ctl.Text+")");
                         }
                     }
                     CaptureWindow(this,Path.Combine(folder,"resolve-min-"+view+".png"));
@@ -303,6 +306,67 @@ namespace Xiaolu.Desktop {
             }
             foreach(var grid in Descendants(dialog).OfType<DataGridView>())Check(grid is RoundedGrid&&grid.Region!=null&&!grid.Region.IsVisible(0,0),"management grid rounded region");
             foreach(var combo in Descendants(dialog).OfType<ComboBox>())CheckComboPopup(combo);
+        }
+        void CheckScriptOverlayUi(string folder){
+            var hud=EnsureScriptOverlay(false);
+            var doc=ScriptParser.ParseLines(new[]{
+                "第1集",
+                "Perla（OS）：我叫Perla……",
+                "Perla （OS）: I'm Perla...",
+                "Javier：（电话音）老大，怎么半天联系不上你？",
+                "Javier: （电话音） Boss, why couldn't I reach you for so long?"
+            },"smoke-script.docx");
+            hud.LoadParsedDocument(doc,"第1集",false);
+            hud.ShowOverlay();Application.DoEvents();
+            Check(hud.Visible&&scriptOverlayBtn.Active&&scriptOverlayBtn.Navigation,"script overlay toggles active nav button");
+            Check(hud.HitTestResizeBorder(new Point(2,hud.Height/2))==10,"HUD left edge resize hit test");
+            Check(hud.HitTestResizeBorder(new Point(hud.Width-2,hud.Height/2))==11,"HUD right edge resize hit test");
+            Check(hud.HitTestResizeBorder(new Point(hud.Width-4,hud.Height-4))==17,"HUD bottom-right corner resize hit test");
+            int widened=hud.MinimumSize.Width+140;
+            hud.Width=widened;Application.DoEvents();
+            hud.ApplyMonitorStatus(new ScriptOcrStatus{State=ScriptWatchState.Matched,OcrText="我叫Perla",Match=ScriptFuzzyMatcher.Match("我叫Perla",doc.Lines,"第1集")});
+            Application.DoEvents();
+            int compactHeight=hud.Height;
+            Check(!hud.TranslationVisible&&hud.Width==widened,"Chinese OCR hides translation area while keeping custom width");
+            CaptureWindow(hud,Path.Combine(folder,"script-hud-zh.png"));
+            hud.ApplyMonitorStatus(new ScriptOcrStatus{State=ScriptWatchState.Matched,OcrText="I'm Perla",Match=ScriptFuzzyMatcher.Match("I'm Perla",doc.Lines,"第1集")});
+            Application.DoEvents();
+            int enHeight=hud.Height;
+            Check(hud.TranslationVisible&&hud.Height>compactHeight&&hud.Width==widened,"English OCR expands translation area while keeping custom width");
+            CaptureWindow(hud,Path.Combine(folder,"script-hud-en.png"));
+
+            // Bilingual mode + Focus mode (shrinkable to subtitle width + auto word-wrap)
+            hud.SetBilingualMode(true);
+            hud.ApplyMonitorStatus(new ScriptOcrStatus{State=ScriptWatchState.Matched,OcrText="老大，怎么半天联系不上你？",Match=ScriptFuzzyMatcher.Match("老大，怎么半天联系不上你？",doc.Lines,"第1集")});
+            Application.DoEvents();
+            Check(hud.BilingualDisplay&&hud.TranslationVisible&&hud.Height>enHeight,"bilingual mode displays both Zh and En even on Chinese OCR");
+            hud.SetFocusMode(true);
+            hud.Width=260;
+            hud.ApplyMonitorStatus(new ScriptOcrStatus{State=ScriptWatchState.Matched,OcrText="Boss, why couldn't I reach you for so long?",Match=ScriptFuzzyMatcher.Match("Boss, why couldn't I reach you for so long?",doc.Lines,"第1集")});
+            Application.DoEvents();
+            Check(hud.FocusMode&&hud.VisibleTopBarControlCountForTest==2&&hud.Width==260&&hud.Height>enHeight,"focus mode keeps only Settings/Close, allows 260px narrow width and wraps lines");
+            CaptureWindow(hud,Path.Combine(folder,"script-hud-focus.png"));
+            hud.SetFocusMode(false);
+            hud.SetBilingualMode(false);
+            Application.DoEvents();
+            Check(!hud.FocusMode&&hud.VisibleTopBarControlCountForTest==8&&hud.Width>=628,"exiting focus mode restores full toolbar");
+
+            // Full-episode floating preview window: gap detection + live status sync
+            hud.TogglePreviewWindow();
+            Application.DoEvents();
+            var pv=hud.PreviewWindow;
+            Check(pv.Visible&&pv.FilteredCountForTest>=2,"full-episode preview window opens and lists episode lines");
+            pv.ApplyMonitorStatus(new ScriptOcrStatus{State=ScriptWatchState.Matched,OcrText="Boss, why couldn't I reach you?",Match=ScriptFuzzyMatcher.Match("Boss, why couldn't I reach you?",doc.Lines,"第1集")});
+            Application.DoEvents();
+            Check(pv.VisitedCountForTest==1&&pv.ActiveLineIndexForTest==doc.Lines[1].LineIndex,"preview highlights matched line");
+            CaptureWindow(pv,Path.Combine(folder,"script-episode-preview.png"));
+            hud.TogglePreviewWindow();
+            Application.DoEvents();
+            Check(!pv.Visible,"full-episode preview window closes independently");
+
+            foreach(var p in Palette.All){hud.Style(p);Application.DoEvents();}
+            hud.HideOverlay();Application.DoEvents();
+            Check(!hud.Visible&&!scriptOverlayBtn.Active,"script overlay closes cleanly");
         }
         static System.Collections.Generic.IEnumerable<Control> Descendants(Control root){yield return root;foreach(Control child in root.Controls)foreach(var item in Descendants(child))yield return item;}
         internal async Task RunLiveReadOnlySmoke(string output){

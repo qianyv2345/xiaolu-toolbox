@@ -108,7 +108,7 @@ namespace Xiaolu.Desktop {
             audioMode.Items.Add(new FreezeOption("index","指定音轨编号"));
             audioMode.Items.Add(new FreezeOption("name","按轨道名称匹配"));
             audioMode.SelectedIndex=config.AudioMode=="first_free"?1:config.AudioMode=="index"?2:config.AudioMode=="name"?3:0;
-            Func<string> selectedAudioMode=()=>{var opt=audioMode.SelectedItem as FreezeOption;return opt!=null?opt.Value:"auto";};
+            Func<string> selectedAudioMode=()=>{var opt=audioMode.SelectedItem as FreezeOption;return opt!=null?opt.Value:FreezeTemplateConfig.DefaultAudioMode;};
             var refreshTracks=UI.Button("刷新音轨",null,96);refreshTracks.Name="FreezeRefreshTracks";
             addLeft(UI.FlexRow(new Control[]{UI.Label("音效轨模式",88),audioMode,refreshTracks},0,1,0),44);
 

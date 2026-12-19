@@ -14,8 +14,8 @@ parser.add_argument('--timeline-v6',type=Path,help='Source of the verified defau
 parser.set_defaults(recording=True,jianying=True)
 options=parser.parse_args()
 root=Path(__file__).resolve().parents[1];build=root/'work/independent-build';build.mkdir(parents=True,exist_ok=True)
-package_prefix='小鹿的妙妙工具箱_独立EXE_v7.0.1_'
-name=package_prefix+('整合版' if options.jianying else 'OBS试用版')
+package_prefix='小鹿的妙妙工具箱_独立EXE_v7.3.0_'
+name=package_prefix+('性能稳定增强版' if options.jianying else 'OBS试用版')
 if not options.recording:name=package_prefix+('剪映版' if options.jianying else '精简检查版')
 out=(options.output or root/'outputs/current'/name).resolve()
 runtime=(options.jianying_runtime or root/'outputs/jianying-runtime').resolve()
@@ -60,7 +60,13 @@ assets['xingjiang-portrait.xml']=root/'src/connectors/resolve/presets/星酱竖�
 assets['toolbox-logo.png']=root/'assets/toolbox-logo.png'
 assets['BatchMediaCopy.ps1']=root/'src/connectors/resolve/BatchMediaCopy.ps1';assets['toolbox-icon.ico']=root/'assets/toolbox-desktop.ico'
 compiler=r'C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe'
-cmd=[compiler,'/nologo','/target:winexe','/platform:x64','/optimize+','/reference:System.Windows.Forms.dll','/reference:System.Drawing.dll','/reference:System.Web.Extensions.dll','/reference:System.Management.dll','/reference:System.IO.Compression.dll','/reference:System.IO.Compression.FileSystem.dll',f'/out:{out/"小鹿的妙妙工具箱.exe"}',f'/win32icon:{assets["toolbox-icon.ico"]}']
+menu_helper=build/'SubtitleInsertMenu.exe'
+wpf=Path(compiler).parent/'WPF'
+subprocess.run([compiler,'/nologo','/target:exe','/platform:x64','/reference:System.Windows.Forms.dll','/reference:System.Drawing.dll',
+    *[f'/reference:{wpf/(lib+".dll")}' for lib in ('WindowsBase','UIAutomationClient','UIAutomationTypes')],
+    f'/out:{menu_helper}',str(root/'src/connectors/resolve/SubtitleInsertMenu.cs')],check=True)
+assets['SubtitleInsertMenu.exe']=menu_helper
+cmd=[compiler,'/nologo','/target:winexe','/platform:x64','/optimize+','/reference:System.Windows.Forms.dll','/reference:System.Drawing.dll','/reference:System.Web.Extensions.dll','/reference:System.Management.dll','/reference:System.IO.Compression.dll','/reference:System.IO.Compression.FileSystem.dll','/reference:System.Xml.dll',f'/out:{out/"小鹿的妙妙工具箱.exe"}',f'/win32icon:{assets["toolbox-icon.ico"]}']
 cmd+=[f'/resource:{path},Payload.{name}' for name,path in assets.items()]
 cmd += [f'/win32manifest:{root/"src/desktop/app.manifest"}']
 if options.recording:

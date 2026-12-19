@@ -40,8 +40,11 @@ p.AddRenderJob=function()
     return id
 end
 p.StartRendering=function(_,ids)
-    assert(#ids==8,'the two timelines and four formats should render exactly once')
-    for _,job in ipairs(jobs) do job.started=true end
+    for _,id in ipairs(ids) do
+        local job=assert(jobs[tonumber(id:match('^job%-(%d+)$'))])
+        assert(not job.started,'render job started twice')
+        job.started=true
+    end
     return true
 end
 p.IsRenderingInProgress=function()

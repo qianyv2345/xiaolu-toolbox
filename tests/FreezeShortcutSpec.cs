@@ -3,12 +3,15 @@ using System.Collections.Generic;
 using System.Drawing;
 using System.IO;
 using System.Linq;
+using System.Runtime.InteropServices;
+using System.Runtime.InteropServices.ComTypes;
 using System.Text;
 using System.Windows.Forms;
 using System.Threading;
 using System.Threading.Tasks;
 using Xiaolu.Desktop;
 using Xiaolu.Jianying;
+using ComIDataObject = System.Runtime.InteropServices.ComTypes.IDataObject;
 
 internal static class FreezeShortcutSpec {
     static int checks;static void Check(bool value,string message){checks++;if(!value)throw new Exception(message);}
@@ -84,8 +87,63 @@ internal static class FreezeShortcutSpec {
         Reject(()=>ResolveDurationRecovery.Run(()=>Task.FromResult((DesktopWindow)null),()=>{opens++;return Task.FromResult(0);},d=>Task.FromResult(0),()=>{throw new OperationCanceledException();},message=>{}).GetAwaiter().GetResult());
         Check(opens==0,"Esc/stop cancels before any reopen");
     }
+    [ComVisible(true)]
+    sealed class UnsafeClipboardFixture : ComIDataObject {
+        sealed class Enumerator : IEnumFORMATETC {
+            readonly FORMATETC[] items={
+                new FORMATETC{cfFormat=14,dwAspect=DVASPECT.DVASPECT_CONTENT,lindex=-1,tymed=TYMED.TYMED_ENHMF|TYMED.TYMED_ISTREAM},
+                new FORMATETC{cfFormat=unchecked((short)(ushort)DataFormats.GetFormat("StreamOnlyTestFormat").Id),dwAspect=DVASPECT.DVASPECT_CONTENT,lindex=-1,tymed=TYMED.TYMED_ISTREAM},
+                new FORMATETC{cfFormat=unchecked((short)(ushort)DataFormats.GetFormat("MismatchedTymedHandle").Id),dwAspect=DVASPECT.DVASPECT_CONTENT,lindex=-1,tymed=TYMED.TYMED_HGLOBAL|TYMED.TYMED_ISTREAM},
+                new FORMATETC{cfFormat=13,dwAspect=DVASPECT.DVASPECT_CONTENT,lindex=-1,tymed=TYMED.TYMED_HGLOBAL}
+            };
+            int index;
+            public void Clone(out IEnumFORMATETC newEnum){newEnum=new Enumerator();}
+            public int Next(int celt,FORMATETC[] rgelt,int[] pceltFetched){
+                if(index<items.Length&&celt>0){rgelt[0]=items[index++];if(pceltFetched!=null)pceltFetched[0]=1;return 0;}
+                if(pceltFetched!=null)pceltFetched[0]=0;return 1;
+            }
+            public int Reset(){index=0;return 0;}
+            public int Skip(int celt){index+=celt;return 0;}
+        }
+        public int DAdvise(ref FORMATETC pFormatetc,ADVF advf,IAdviseSink adviseSink,out int connection){connection=0;return unchecked((int)0x80004001);}
+        public void DUnadvise(int connection){}
+        public int EnumDAdvise(out IEnumSTATDATA enumAdvise){enumAdvise=null;return unchecked((int)0x80004001);}
+        public IEnumFORMATETC EnumFormatEtc(DATADIR direction){return new Enumerator();}
+        public int GetCanonicalFormatEtc(ref FORMATETC formatIn,out FORMATETC formatOut){formatOut=formatIn;return 0x40130;}
+        public void GetData(ref FORMATETC format,out STGMEDIUM medium){
+            if(format.cfFormat==13){medium=new STGMEDIUM{tymed=TYMED.TYMED_HGLOBAL,unionmember=Marshal.StringToHGlobalUni("安全保留")};return;}
+            // Non-IStream handle that crashes WinForms OleConverter.GetDataFromOleIStream.
+            medium=new STGMEDIUM{tymed=TYMED.TYMED_ENHMF,unionmember=new IntPtr(unchecked((int)0x8146283f))};
+        }
+        public void GetDataHere(ref FORMATETC format,ref STGMEDIUM medium){}
+        public int QueryGetData(ref FORMATETC format){return 0;}
+        public void SetData(ref FORMATETC formatIn,ref STGMEDIUM medium,bool release){}
+    }
+    static void CheckClipboardSnapshotSafety(){
+        Check(ManuscriptInput.SnapshotFromComDataObject(null)==null,"null COM data object returns null snapshot");
+        var safeFromBad=ManuscriptInput.SnapshotFromComDataObject(new UnsafeClipboardFixture());
+        Check(safeFromBad!=null&&Convert.ToString(safeFromBad.GetData(DataFormats.UnicodeText,false))=="安全保留","unsafe EnhancedMetafile/IStream handles do not crash and preserve valid text");
+        Check(!safeFromBad.GetDataPresent("MismatchedTymedHandle",false)&&!safeFromBad.GetDataPresent("StreamOnlyTestFormat",false),"mismatched tymed and stream-only formats are skipped safely");
+        var managed=new DataObject();
+        managed.SetText("你好世界");
+        managed.SetFileDropList(new System.Collections.Specialized.StringCollection{@"C:\test-clip\a.mp4"});
+        managed.SetData("CustomBytes",false,new MemoryStream(new byte[]{1,2,3,4}));
+        using(var bmp=new Bitmap(4,4)){
+            managed.SetImage(bmp);
+            var snap=ManuscriptInput.SnapshotFromComDataObject((ComIDataObject)managed);
+            Check(snap!=null,"managed DataObject snapshot created");
+            Check(Convert.ToString(snap.GetData(DataFormats.UnicodeText,false))=="你好世界","UnicodeText preserved");
+            var files=snap.GetData(DataFormats.FileDrop,false) as string[];
+            Check(files!=null&&files.Length==1&&files[0]==@"C:\test-clip\a.mp4","FileDrop preserved");
+            var custom=snap.GetData("CustomBytes",false) as MemoryStream;
+            Check(custom!=null&&custom.Length==4,"custom HGLOBAL stream preserved");
+            var snapBmp=snap.GetData(DataFormats.Bitmap,false) as Bitmap;
+            Check(snapBmp!=null&&snapBmp.Width==4&&snapBmp.Height==4,"GDI Bitmap cloned independently");
+        }
+    }
     [STAThread]static int Main(string[] args){try{
         Application.EnableVisualStyles();Application.SetCompatibleTextRenderingDefault(false);string folder=Path.GetFullPath("work/freeze-shortcut-tests");Directory.CreateDirectory(folder);
+        CheckClipboardSnapshotSafety();
         CheckDurationRecovery();CheckWorkspace(args.Contains("--observe-resolve"));
         Check(ResolveFreezeWorkflow.ClipboardOwnership(42,42,999,123)==0,"Resolve internal clipboard need not change Windows clipboard or owner");
         Check(ResolveFreezeWorkflow.ClipboardOwnership(42,43,123,123)==43,"changed Resolve system clipboard can be restored");Reject(()=>ResolveFreezeWorkflow.ClipboardOwnership(42,43,999,123));
@@ -129,7 +187,7 @@ internal static class FreezeShortcutSpec {
         File.WriteAllText(Settings.FilePath,"{\"theme\":\"浅樱粉\",\"freezeShortcut\":0,\"projects\":{\"legacy-proj\":{\"freezeSeconds\":4.0}}}",Encoding.UTF8);
         var legacyLoaded=Settings.Load();
         var legacyTpl=FreezeTemplateConfig.FromProject(legacyLoaded,"legacy-proj");
-        Check(!legacyTpl.Enabled&&legacyTpl.VideoTrack==1&&legacyTpl.AudioMode=="auto"&&legacyTpl.AudioTrackName=="END_SFX"&&legacyTpl.AudioAllowCreate,"legacy settings without template keys load safely with template disabled by default");
+        Check(!legacyTpl.Enabled&&legacyTpl.VideoTrack==1&&legacyTpl.AudioMode=="first_free"&&legacyTpl.AudioTrackName=="END_SFX"&&legacyTpl.AudioAllowCreate,"legacy settings without template keys load safely with template disabled by default");
         using(var owner=new MainForm(null,true)){
             owner.CurrentId="fixture-a";owner.CurrentName="隔离测试项目";
             var tplA=new FreezeTemplateConfig{Enabled=true,TimelineId="unique:tpl-1",TimelineName="定帧模板",AnchorKey="auto",VideoTrack=1,AudioMode="auto",AudioTrackName="END_SFX",AudioAllowCreate=true,DurationMode="template"};

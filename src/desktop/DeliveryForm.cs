@@ -85,9 +85,9 @@ namespace Xiaolu.Desktop {
             object prefs=Preferences.Project(project);
             string root=reportRoot??DeliveryReports.Root;
             var rows=LoadDeliveryItems(prefs);
-            var dialog=UI.Dialog(this,"达芬奇 · 一键交付",1080,740);
-            dialog.MinimumSize=new Size(800,610);
-            var layout=UI.Stack(dialog,46,0,46,46,46,52,64,50);
+            var dialog=UI.Dialog(this,"达芬奇 · 一键交付",1080,780);
+            dialog.MinimumSize=new Size(800,650);
+            var layout=UI.Stack(dialog,46,0,46,46,46,44,48,64,50);
             var dual=new SoftCheckBox{Name="DeliveryDual",Text="双地址交付",Checked=Data.Bool(prefs,"deliveryDual"),AutoSize=true};
             var matchFirst=UI.Button("匹配第一地址",null,142);matchFirst.Name="DeliveryMatchFirst";
             var matchSecond=UI.Button("匹配第二地址",null,142);matchSecond.Name="DeliveryMatchSecond";
@@ -98,12 +98,24 @@ namespace Xiaolu.Desktop {
             UI.Column(grid,"first","第一地址",230);UI.Column(grid,"second","第二地址",230);
             foreach(DataGridViewColumn col in grid.Columns)col.ReadOnly=col.Index!=0;
             foreach(var r in rows)grid.Rows.Add(r.enabled,r.Title,r.Render?r.preset:"—",r.first,r.second);
+            var savedMergeKeys=Data.Get(prefs,"deliveryMergeKeys")!=null?Data.Items(Data.Get(prefs,"deliveryMergeKeys")).Select(x=>Convert.ToString(x)).ToArray():null;
+            var initialMergeKeys=new HashSet<string>(DeliveryFolders.NormalizeMergeKeys(savedMergeKeys));
+            var mergeMode=new SoftCheckBox{Name="DeliveryMergeMode",Text="合并到同集文件夹",Checked=Data.Bool(prefs,"deliveryMerge"),AutoSize=true};
+            var mergeDrt=new SoftCheckBox{Name="DeliveryMergeDrt",Text="时间线 DRT",Checked=initialMergeKeys.Contains("drt"),AutoSize=true};
+            var mergeSrt=new SoftCheckBox{Name="DeliveryMergeSrt",Text="字幕 SRT",Checked=initialMergeKeys.Contains("srt"),AutoSize=true};
+            var mergeMedia=new SoftCheckBox{Name="DeliveryMergeMedia",Text="已用素材",Checked=initialMergeKeys.Contains("media"),AutoSize=true};
+            var mergeBoxes=new Dictionary<string,SoftCheckBox>{{"drt",mergeDrt},{"srt",mergeSrt},{"media",mergeMedia}};
+            Func<string,bool> isMerged=key=>mergeMode.Checked&&mergeBoxes.ContainsKey(key)&&mergeBoxes[key].Checked;
+            Func<string[]> activeMergeKeys=()=>DeliveryFolders.MergeableKeys.Where(k=>mergeBoxes[k].Checked).ToArray();
             grid.CellFormatting+=(s,e)=>{
                 if(e.RowIndex<0||(e.ColumnIndex!=3&&e.ColumnIndex!=4))return;
                 string full=Convert.ToString(e.Value);grid.Rows[e.RowIndex].Cells[e.ColumnIndex].ToolTipText=full;
                 try{
                     string name=Path.GetFileName(full.TrimEnd('\\','/'));
-                    if(!String.IsNullOrEmpty(name)){e.Value=name;e.FormattingApplied=true;}
+                    if(!String.IsNullOrEmpty(name)){
+                        e.Value=isMerged(rows[e.RowIndex].key)?name+@"\<集名>":name;
+                        e.FormattingApplied=true;
+                    }
                 }catch(ArgumentException){}
             };
             layout.Controls.Add(grid,0,1);
@@ -114,26 +126,34 @@ namespace Xiaolu.Desktop {
             var pickFirst=UI.Button("选择文件夹",null,130);var pickSecond=UI.Button("选择文件夹",null,130);
             layout.Controls.Add(UI.FlexRow(new Control[]{UI.Label("第一地址",90),first,pickFirst},0,100,0),0,3);
             var secondRow=UI.FlexRow(new Control[]{UI.Label("第二地址",90),second,pickSecond},0,100,0);layout.Controls.Add(secondRow,0,4);
+            layout.Controls.Add(UI.Row(mergeMode,mergeDrt,mergeSrt,mergeMedia),0,5);
             var track=UI.Number(Math.Max(1,Math.Min(Data.Number(prefs,"deliveryTrack",1),Math.Max(1,selected.Select(t=>t.Tracks).DefaultIfEmpty(1).Max()))),1,Math.Max(1,selected.Select(t=>t.Tracks).DefaultIfEmpty(1).Max()),72);
             var blank=UI.Combo(164,"去除空字幕占位","保留空字幕占位");blank.SelectedIndex=Data.Bool(prefs,"deliveryKeepBlank")?1:0;
             var quality=new SoftCheckBox{Text="渲染前质检",AutoSize=true,Checked=Data.Bool(prefs,"renderQualityCheck")};
-            layout.Controls.Add(UI.Row(UI.Label("字幕轨道",82),track,blank,quality),0,5);
+            layout.Controls.Add(UI.Row(UI.Label("字幕轨道",82),track,blank,quality),0,6);
             var message=new RoundedTextArea{Dock=DockStyle.Fill};message.Editor.ReadOnly=true;message.Editor.Name="DeliveryMessage";
-            message.Editor.Text="选择父文件夹可匹配各项，选中一行可修改完整路径。视频尺寸、字幕和混音使用该行的达芬奇预设。";layout.Controls.Add(message,0,6);
+            message.Editor.Text="选择父文件夹可匹配各项，选中一行可修改完整路径。开启「合并到同集文件夹」可自由组合时间线、字幕与素材放入同名子文件夹。";layout.Controls.Add(message,0,7);
             var start=UI.Button("开始交付",null,132,true);start.Name="DeliveryStart";
             var resume=UI.Button("继续已有交付",null,150);resume.Name="DeliveryResume";
             var reports=UI.Button("查看本地报告",(s,e)=>OpenFolder(root),142);
             var close=UI.Button("关闭",(s,e)=>dialog.Close(),106);
-            layout.Controls.Add(UI.Row(start,resume,reports,close),0,7);
+            layout.Controls.Add(UI.Row(start,resume,reports,close),0,8);
             bool editing=false,working=false,committing=false,submitted=false;
             bool? matchedSecond=null;
             Action selectionHint=()=>{
                 var chosen=rows.Where(r=>r.enabled).ToArray();
                 if(chosen.Length==0){message.Editor.Text="请勾选至少一项交付内容。";return;}
                 string hint=selected.Length==0?"请点「选择时间线」，勾选本次要交付的集数。":"本次交付 "+selected.Length+" 条时间线、"+chosen.Length+" 项内容。";
-                if(matchedSecond.HasValue){
+                if(dual.Checked){
+                    var missing=chosen.Where(r=>String.IsNullOrWhiteSpace(r.first)&&String.IsNullOrWhiteSpace(r.second)).Select(r=>r.Title).ToArray();
+                    hint+=missing.Length==0?"　各项将导出到已填写的地址。":"　待选择目录："+String.Join("、",missing)+"（每项至少一个地址）。";
+                }else if(matchedSecond.HasValue){
                     bool other=matchedSecond.Value;var missing=chosen.Where(r=>String.IsNullOrWhiteSpace(other?r.second:r.first)).Select(r=>r.Title).ToArray();
                     hint+="　"+(other?"第二地址":"第一地址")+(missing.Length==0?"已匹配所选项目。":"待选择目录："+String.Join("、",missing)+"。");
+                }
+                if(mergeMode.Checked){
+                    var mergedNames=chosen.Where(r=>isMerged(r.key)).Select(r=>r.Title).ToArray();
+                    if(mergedNames.Length>0)hint+="　合并模式（"+String.Join("+",mergedNames)+" → 同集文件夹）。";
                 }
                 message.Editor.Text=hint;
             };
@@ -147,7 +167,8 @@ namespace Xiaolu.Desktop {
                     bool free=!working&&activeDelivery=="";
                     targetCount.Text="已选 "+selected.Length+" 条时间线";
                     pickTargets.Enabled=free&&!submitted&&Timelines.Count>0;pickTargets.Primary=selected.Length==0;
-                    dual.Enabled=matchFirst.Enabled=grid.Enabled=first.Enabled=pickFirst.Enabled=quality.Enabled=free;
+                    dual.Enabled=matchFirst.Enabled=grid.Enabled=first.Enabled=pickFirst.Enabled=quality.Enabled=mergeMode.Enabled=free;
+                    foreach(var box in mergeBoxes.Values)box.Enabled=free&&mergeMode.Checked;
                     matchSecond.Enabled=secondRow.Enabled=free&&dual.Checked;grid.Columns["second"].Visible=dual.Checked;
                     secondRow.Visible=dual.Checked;layout.RowStyles[4].Height=dual.Checked?(int)Math.Round(46*dialog.DeviceDpi/96f):0;
                     preset.Enabled=free&&r.Render;presetLabel.Enabled=r.Render;
@@ -156,11 +177,35 @@ namespace Xiaolu.Desktop {
                     resume.Enabled=free||(activeDelivery!=""&&!pauseDelivery);
                     resume.Text=activeDelivery==""?"继续已有交付":"暂停跟进";
                     close.Enabled=!committing;close.Text=activeDelivery!=""?"后台继续":"关闭";
+                    grid.Invalidate();
                 }finally{editing=false;}
+            };
+            Action<string,bool,bool> syncMerged=(preferredKey,syncFirst,syncSecond)=>{
+                if(!mergeMode.Checked)return;
+                var targets=rows.Select((r,i)=>new{Row=r,Index=i}).Where(x=>isMerged(x.Row.key)).ToArray();
+                if(targets.Length<=1)return;
+                Func<bool,string> pickPath=other=>{
+                    if(!String.IsNullOrEmpty(preferredKey)){
+                        var hit=targets.FirstOrDefault(x=>x.Row.key==preferredKey);
+                        if(hit!=null)return other?hit.Row.second:hit.Row.first;
+                    }
+                    foreach(string k in new[]{"media","drt","srt"}){
+                        var hit=targets.FirstOrDefault(x=>x.Row.key==k);
+                        if(hit!=null){string v=other?hit.Row.second:hit.Row.first;if(!String.IsNullOrWhiteSpace(v))return v;}
+                    }
+                    return "";
+                };
+                string firstVal=syncFirst?pickPath(false):null;
+                string secondVal=syncSecond?pickPath(true):null;
+                foreach(var x in targets){
+                    if(syncFirst){x.Row.first=firstVal;grid.Rows[x.Index].Cells[3].Value=firstVal;}
+                    if(syncSecond){x.Row.second=secondVal;grid.Rows[x.Index].Cells[4].Value=secondVal;}
+                }
             };
             Action save=()=>{
                 var data=Data.Obj(Preferences.Project(project));
                 data["deliveryItems"]=rows.Select(DeliveryRowData).ToArray();data["deliveryDual"]=dual.Checked;
+                data["deliveryMerge"]=mergeMode.Checked;data["deliveryMergeKeys"]=activeMergeKeys();
                 data["deliveryTrack"]=(int)track.Value;data["deliveryKeepBlank"]=blank.SelectedIndex==1;
                 Preferences.Projects[project]=data;Preferences.Save();
             };
@@ -177,9 +222,22 @@ namespace Xiaolu.Desktop {
             grid.ColumnHeaderMouseClick+=(s,e)=>{if(e.ColumnIndex==0){bool enable=!rows.All(r=>r.enabled);foreach(DataGridViewRow row in grid.Rows)row.Cells[0].Value=enable;}};
             grid.CurrentCellChanged+=(s,e)=>{if(!editing)refresh();};
             dual.CheckedChanged+=(s,e)=>{matchedSecond=null;refresh();selectionHint();};
+            mergeMode.CheckedChanged+=(s,e)=>{if(editing)return;if(mergeMode.Checked&&activeMergeKeys().Length==0){mergeDrt.Checked=true;mergeMedia.Checked=true;}syncMerged(null,true,true);refresh();selectionHint();};
+            foreach(var kv in mergeBoxes){
+                string mKey=kv.Key;SoftCheckBox mBox=kv.Value;
+                mBox.CheckedChanged+=(s,e)=>{
+                    if(editing)return;
+                    if(mBox.Checked){
+                        int rIdx=Array.FindIndex(rows,r=>r.key==mKey);
+                        if(rIdx>=0&&!rows[rIdx].enabled){rows[rIdx].enabled=true;grid.Rows[rIdx].Cells[0].Value=true;}
+                        syncMerged(null,true,true);
+                    }
+                    refresh();selectionHint();
+                };
+            }
             preset.SelectedIndexChanged+=(s,e)=>{if(editing)return;var r=rows[index()];r.preset=preset.SelectedIndex<=0?"":preset.Text;grid.CurrentRow.Cells[2].Value=r.preset;};
-            first.TextChanged+=(s,e)=>{if(!editing){rows[index()].first=first.Text;grid.Rows[index()].Cells[3].Value=first.Text;selectionHint();}};
-            second.TextChanged+=(s,e)=>{if(!editing){rows[index()].second=second.Text;grid.Rows[index()].Cells[4].Value=second.Text;selectionHint();}};
+            first.TextChanged+=(s,e)=>{if(!editing){var r=rows[index()];r.first=first.Text;grid.Rows[index()].Cells[3].Value=first.Text;if(isMerged(r.key))syncMerged(r.key,true,false);selectionHint();}};
+            second.TextChanged+=(s,e)=>{if(!editing){var r=rows[index()];r.second=second.Text;grid.Rows[index()].Cells[4].Value=second.Text;if(isMerged(r.key))syncMerged(r.key,false,true);selectionHint();}};
             Func<bool,Task> pick=async other=>{
                 try{var field=other?second:first;string dir=await choose("选择"+rows[index()].Title+"的第"+(other?"二":"一")+"地址",field.Text);
                     if(dir!=null){field.Text=dir;Preferences.LastDirectory=dir;}}
@@ -201,6 +259,7 @@ namespace Xiaolu.Desktop {
                         var r=rows[i];if(!r.enabled)continue;string path=hits[r.key];if(other)r.second=path;else r.first=path;
                         grid.Rows[i].Cells[other?4:3].Value=path;
                     }
+                    if(mergeMode.Checked)syncMerged(null,!other,other);
                     Preferences.LastDirectory=dir;
                     matchedSecond=other;selectionHint();
                 }catch(Exception e){if(!dialog.IsDisposed)message.Editor.Text=e.Message;}
@@ -220,17 +279,18 @@ namespace Xiaolu.Desktop {
                     if(selected.Length==0&&!selectTargets())return;
                     grid.EndEdit();lockForm(true);message.Editor.Text="正在核对交付目录…";
                     var chosen=rows.Where(r=>r.enabled).ToArray();bool two=dual.Checked;
-                    await Task.Run(()=>DeliveryFolders.Validate(chosen,two,root));
+                    bool merge=mergeMode.Checked;string[] mKeys=activeMergeKeys();
+                    await Task.Run(()=>DeliveryFolders.Validate(chosen,two,root,merge,mKeys));
                     if(dialog.IsDisposed)return;
                     var targets=chosen.SelectMany(r=>two?new[]{r.first,r.second}:new[]{r.first});
                     if(!ConfirmDeliveryIfNeeded(dialog,targets,"确认开始交付")){message.Editor.Text="已取消交付。";return;}
                     CheckContext(project);save();
                     string[] ids=selected.Select(t=>t.Id).ToArray();
-                    job=DeliveryReports.NewJob(root,Data.Map("project",project,"projectName",CurrentName,"ids",ids,"dual",two,"items",chosen.Select(DeliveryRowData).ToArray()));
+                    job=DeliveryReports.NewJob(root,Data.Map("project",project,"projectName",CurrentName,"ids",ids,"dual",two,"merge",merge,"mergeKeys",mKeys,"items",chosen.Select(DeliveryRowData).ToArray()));
                     var localPrefs=Data.Obj(Preferences.Project(project));localPrefs["lastDeliveryJob"]=latest=job;Preferences.Projects[project]=localPrefs;Preferences.Save();
-                    var options=Data.Obj(Data.Map("track",(int)track.Value,"keepBlank",blank.SelectedIndex==1));
-                    foreach(var r in chosen.Where(r=>!r.Render)){options[r.key]=true;options[r.key+"Dir"]=r.first;}
-                    var configs=chosen.Where(r=>r.Render).Select(r=>Data.Map("target",r.first,"preset",r.preset)).ToArray();
+                    var options=Data.Obj(Data.Map("track",(int)track.Value,"keepBlank",blank.SelectedIndex==1,"drtInFolder",merge&&mKeys.Contains("drt"),"srtInFolder",merge&&mKeys.Contains("srt")));
+                    foreach(var r in chosen.Where(r=>!r.Render)){options[r.key]=true;options[r.key+"Dir"]=r.ExportDirectory(two);}
+                    var configs=chosen.Where(r=>r.Render).Select(r=>Data.Map("target",r.ExportDirectory(two),"preset",r.preset)).ToArray();
                     var args=Data.Obj(Data.Map("job",job,"options",options,"ids",ids,"configs",configs,"autoStart",true,"tempDir",Path.GetTempPath()));
                     if(quality.Checked&&configs.Length>0){args["qualityRules"]=QualityRules(project);args["audioRoles"]=Data.Get(Preferences.Project(project),"audioRoles");}
                     committing=true;refresh();message.Editor.Text="正在提交本次交付…";

@@ -218,8 +218,10 @@ namespace Xiaolu.Desktop {
         internal Form CreateExportDialog(Func<string,object,Task<object>> submit=null,Func<Form,string,string,string> directoryPicker=null,Func<string,ExportDirectoryMatchResult> matchDirectories=null){
             var selected=Chosen();string projectId=CurrentId;var dialog=UI.Dialog(this,"小鹿的妙妙工具箱 · 批量导出",1050,520);var layout=UI.Stack(dialog,48,52,52,52,52,0,52);
             var autoMatch=UI.Button("选择父文件夹自动匹配",null,224);autoMatch.Name="ExportAutoMatch";autoMatch.Icon=Icons.Folder;
-            layout.Controls.Add(UI.FlexRow(new Control[]{UI.Label("已勾选 "+selected.Count+" 条时间线",240),autoMatch},100,0),0,0);
-            var checks=new List<CheckBox>();var paths=new List<TextBox>();var pickButtons=new List<Button>();var saved=Preferences.Project(projectId);
+            var saved=Preferences.Project(projectId);
+            var mergeMode=new SoftCheckBox{Name="ExportMergeMode",Text="合并模式（按时间线建文件夹）",Checked=Data.Bool(saved,"exportMerge"),AutoSize=true};
+            layout.Controls.Add(UI.FlexRow(new Control[]{UI.Label("已勾选 "+selected.Count+" 条时间线",200),mergeMode,autoMatch},100,0,0),0,0);
+            var checks=new List<CheckBox>();var paths=new List<TextBox>();var pickButtons=new List<Button>();
             string[] keys={"drt","srt","media"},titles={"时间线 DRT","字幕 SRT","素材文件"};
             Func<string,string,bool,Task<string>> pickDirectory=async(title,preferred,useParent)=>directoryPicker==null?
                 await PathPicker.ChooseFolderAsync(dialog,title,preferred,Preferences.LastDirectory,useParent):
@@ -235,10 +237,36 @@ namespace Xiaolu.Desktop {
             var track=UI.Number(1,1,Math.Max(1,Timelines.Max(t=>t.Tracks)),90);var blank=UI.Combo(220,"去除空字幕占位","保留空字幕占位");layout.Controls.Add(UI.Row(UI.Label("字幕轨道",90),track,UI.Label("空字幕处理",110),blank),0,4);
             var message=new Label{Name="ExportMessage",Dock=DockStyle.Fill,Text="可点击右上角“选择父文件夹自动匹配”，一次匹配时间线、字幕与素材目录。",Padding=new Padding(0,12,0,0),UseMnemonic=false};layout.Controls.Add(message,0,5);
             var apply=UI.Button("导出勾选内容",null,240,true);apply.Name="ExportApply";var close=UI.Button("关闭",(s,e)=>dialog.Close());close.Name="ExportClose";var bar=new SoftProgressBar{Width=250,Visible=false,Margin=new Padding(8,5,8,0)};layout.Controls.Add(UI.Row(apply,bar,close),0,6);BindOperation(dialog,message,bar);
-            bool working=false,exporting=false;
+            bool working=false,exporting=false,syncingMerge=false;
+            Action<string> updateMergeHint=custom=>{
+                if(!String.IsNullOrEmpty(custom)){message.Text=custom;return;}
+                if(!mergeMode.Checked){message.Text="可点击右上角“选择父文件夹自动匹配”，一次匹配时间线、字幕与素材目录。";return;}
+                var active=Enumerable.Range(0,3).Where(i=>checks[i].Checked).Select(i=>titles[i]).ToArray();
+                message.Text=active.Length==0?"合并模式：请勾选要合并到同时间线文件夹的项目。":"合并模式：勾选的 "+String.Join(" + ",active)+" 将放入同一目录的「时间线名」子文件夹，修改任一目录自动同步。";
+            };
+            Action<int> syncMergedPaths=sourceIndex=>{
+                if(!mergeMode.Checked||syncingMerge)return;
+                syncingMerge=true;
+                try{
+                    string chosenPath=sourceIndex>=0?paths[sourceIndex].Text:null;
+                    if(chosenPath==null){
+                        foreach(int idx in new[]{2,0,1})if(checks[idx].Checked&&!String.IsNullOrWhiteSpace(paths[idx].Text)){chosenPath=paths[idx].Text;break;}
+                        if(chosenPath==null)chosenPath="";
+                    }
+                    for(int i=0;i<3;i++)if(checks[i].Checked&&paths[i].Text!=chosenPath)paths[i].Text=chosenPath;
+                }finally{syncingMerge=false;}
+            };
+            for(int i=0;i<3;i++){
+                int rowIndex=i;
+                checks[i].CheckedChanged+=(s,e)=>{if(checks[rowIndex].Checked&&mergeMode.Checked)syncMergedPaths(-1);updateMergeHint(null);};
+                paths[i].TextChanged+=(s,e)=>{if(mergeMode.Checked&&checks[rowIndex].Checked)syncMergedPaths(rowIndex);};
+            }
+            mergeMode.CheckedChanged+=(s,e)=>{if(mergeMode.Checked)syncMergedPaths(-1);updateMergeHint(null);};
+            if(mergeMode.Checked)syncMergedPaths(-1);
+            updateMergeHint(null);
             Action<bool> setWorking=value=>{
                 working=value;
-                apply.Enabled=autoMatch.Enabled=track.Enabled=blank.Enabled=!value;
+                apply.Enabled=autoMatch.Enabled=mergeMode.Enabled=track.Enabled=blank.Enabled=!value;
                 foreach(var check in checks)check.Enabled=!value;
                 foreach(var path in paths)path.Enabled=!value;
                 foreach(var button in pickButtons)button.Enabled=!value;
@@ -268,6 +296,7 @@ namespace Xiaolu.Desktop {
                             missNames.Add(titles[i]);
                         }
                     }
+                    if(mergeMode.Checked)syncMergedPaths(-1);
                     Preferences.LastDirectory=root;Preferences.Save();
                     if(missNames.Count==0)message.Text="已从“"+folderLabel+"”自动匹配全部 3 个输出目录。";
                     else message.Text="已匹配："+String.Join("、",hitNames)+"；未在“"+folderLabel+"”下找到"+String.Join("、",missNames)+"目录（非本目录旧路径已清空），请手动选择或取消勾选。";
@@ -276,7 +305,7 @@ namespace Xiaolu.Desktop {
             };
             apply.Click+=async(s,e)=>{if(working)return;try{CheckContext(projectId);
                 var checkedDirs=new List<string>();
-                var options=Data.Obj(Data.Map("track",(int)track.Value,"keepBlank",blank.SelectedIndex==1));
+                var options=Data.Obj(Data.Map("track",(int)track.Value,"keepBlank",blank.SelectedIndex==1,"drtInFolder",mergeMode.Checked,"srtInFolder",mergeMode.Checked));
                 for(int i=0;i<3;i++){
                     bool isChecked=checks[i].Checked;string raw=paths[i].Text.Trim();
                     if(isChecked){
@@ -300,6 +329,7 @@ namespace Xiaolu.Desktop {
                 message.Text="正在导出勾选内容…";
                 var preferences=Data.Obj(Preferences.Project(projectId));
                 foreach(string key in keys)preferences[key+"Dir"]=options[key+"Dir"];
+                preferences["exportMerge"]=mergeMode.Checked;
                 Preferences.Projects[projectId]=preferences;Preferences.Save();
                 var args=Data.Map("ids",selected.Select(t=>t.Id).ToArray(),"options",options);
                 var result=submit==null?await RunCommand("export",args,false):await submit(projectId,args);if(result!=null){exporting=false;dialog.Close();}

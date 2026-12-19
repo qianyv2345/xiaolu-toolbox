@@ -85,7 +85,7 @@ internal static class OneClickDeliverySpec {
                     var msg=Data.Parse(line.Substring(7));if(Data.Text(msg,"type")!="response"||Data.Text(msg,"id")!=id)continue;
                     if(!Data.Bool(msg,"ok"))throw new IOException(Data.Text(msg,"error"));
                     // An already validated secondary directory becomes unavailable during transfer.
-                    if(action=="deliver"&&Data.Items(Data.Get(args,"configs")).Length>0){
+                    if(action=="deliver"&&Data.Items(Data.Get(args,"configs")).Length==4){
                         Directory.Delete(b["720"],false);
                         string part=".xiaolu-"+Path.GetFileName(job).Split('_').Last()+".partial";
                         File.WriteAllText(Path.Combine(b["master"],part),"interrupted transfer");
@@ -167,17 +167,23 @@ internal static class OneClickDeliverySpec {
         Check(repeatBlocked&&Directory.GetFiles(ordinary,"*.srt").Length==1,"replaying the same native receipt never exports twice");
         string subset=Directory.CreateDirectory(Path.Combine(area,"subset")).FullName;
         string captions=Directory.CreateDirectory(Path.Combine(subset,"字幕")).FullName;
+        Folders(subset,"时间线","素材","成片","无字幕");
+        string partial=Path.Combine(area,"partial-second");
+        Folders(partial,"字幕","成片","无字幕");
         foreach(var t in owner.Timelines)t.Checked=false;
         object sent=null;
         using(var dialog=owner.CreateDeliveryDialog((action,args)=>{if(action=="deliver")sent=args;return submit(action,args);},
-            (f,title,old)=>subset,reportRoot)){
+            (f,title,old)=>title.Contains("第二")?partial:subset,reportRoot)){
             dialog.Show(owner);
             var grid=Field<DataGridView>(dialog,"DeliveryGrid");var message=Field<TextBox>(dialog,"DeliveryMessage");
             var start=Field<Button>(dialog,"DeliveryStart");Field<CheckBox>(dialog,"DeliveryDual").Checked=false;
             Field<Button>(dialog,"DeliveryMatchFirst").PerformClick();
             await Wait(()=>message.Text.Contains("待选择目录"),"missing selected directories are listed");
-            foreach(DataGridViewRow row in grid.Rows)row.Cells[0].Value=Convert.ToString(row.Cells[1].Value)=="字幕 SRT";
+            foreach(DataGridViewRow row in grid.Rows)row.Cells[0].Value=new[]{"完整成片","无字幕有音乐","字幕 SRT","时间线 DRT","已用素材"}.Contains(Convert.ToString(row.Cells[1].Value));
             Check(!message.Text.Contains("待选择目录")&&start.Enabled,"removing unneeded products clears stale warnings and allows selecting a timeline");
+            Field<CheckBox>(dialog,"DeliveryDual").Checked=true;
+            Field<Button>(dialog,"DeliveryMatchSecond").PerformClick();
+            await Wait(()=>start.Enabled&&message.Text.Contains("已填写"),"partial second address accepted");
             using(var timer=new Timer{Interval=30}){
                 timer.Tick+=(s,e)=>{
                     var picker=Application.OpenForms.Cast<Form>().FirstOrDefault(f=>f.Text=="选择交付时间线");
@@ -187,11 +193,40 @@ internal static class OneClickDeliverySpec {
                     Field<Button>(picker,"DeliveryUseTimelines").PerformClick();
                 };
                 timer.Start();start.PerformClick();
-                await Wait(()=>sent!=null&&File.Exists(Path.Combine(captions,"61.srt"))&&message.Text.Contains("交付完成"),"single selected SRT reaches its directory");
+                await Wait(()=>sent!=null&&message.Text.Contains("交付完成"),"mixed routes finish in one delivery");
             }
-            Check(Data.Items(Data.Get(sent,"ids")).Length==1&&Data.Items(Data.Get(sent,"configs")).Length==0&&
-                Data.Bool(Data.Get(sent,"options"),"srt")&&!Data.Bool(Data.Get(sent,"options"),"drt"),"only selected timeline and product sent to Resolve");
-            Check(Directory.GetFiles(subset,"*",SearchOption.AllDirectories).Length==1,"unchecked products and timelines create no outputs");
+            Check(Data.Items(Data.Get(sent,"ids")).Length==1&&Data.Items(Data.Get(sent,"configs")).Length==2&&
+                Data.Bool(Data.Get(sent,"options"),"srt")&&Data.Bool(Data.Get(sent,"options"),"drt"),"only selected timeline and products sent to Resolve");
+            foreach(string path in new[]{@"字幕\61.srt",@"成片\61.mp4",@"无字幕\61.mp4"})
+                Check(Same(Path.Combine(subset,path),Path.Combine(partial,path)),"both addresses receive "+path);
+            Check(File.Exists(Path.Combine(subset,"时间线","61.drt"))&&File.Exists(Path.Combine(subset,"素材","61","配乐.wav"))&&Directory.GetFileSystemEntries(partial).Length==3,"DRT and media exported only to first address");
+            dialog.Close();
+        }
+        string mergeFirst=Path.Combine(area,"merge-first"),mergeSecond=Path.Combine(area,"merge-second");
+        Folders(mergeFirst,"3-srt","5-工程打包");Folders(mergeSecond,"3-srt","5-工程打包");
+        owner.Timelines[0].Checked=true;owner.Timelines[1].Checked=false;
+        object mergeSent=null;
+        using(var dialog=owner.CreateDeliveryDialog((action,args)=>{if(action=="deliver")mergeSent=args;return submit(action,args);},
+            (f,title,old)=>title.Contains("第二")?mergeSecond:mergeFirst,reportRoot)){
+            dialog.Show(owner);
+            var grid=Field<DataGridView>(dialog,"DeliveryGrid");var message=Field<TextBox>(dialog,"DeliveryMessage");
+            var start=Field<Button>(dialog,"DeliveryStart");
+            foreach(DataGridViewRow row in grid.Rows)row.Cells[0].Value=new[]{"字幕 SRT","时间线 DRT","已用素材"}.Contains(Convert.ToString(row.Cells[1].Value));
+            Field<CheckBox>(dialog,"DeliveryDual").Checked=true;
+            Field<CheckBox>(dialog,"DeliveryMergeMode").Checked=true;
+            Field<CheckBox>(dialog,"DeliveryMergeDrt").Checked=true;
+            Field<CheckBox>(dialog,"DeliveryMergeSrt").Checked=false;
+            Field<CheckBox>(dialog,"DeliveryMergeMedia").Checked=true;
+            Field<Button>(dialog,"DeliveryMatchFirst").PerformClick();
+            await Wait(()=>!message.Text.Contains("正在匹配"),"merge first match completes");
+            Field<Button>(dialog,"DeliveryMatchSecond").PerformClick();
+            await Wait(()=>!message.Text.Contains("正在匹配")&&message.Text.Contains("合并模式"),"merge second match syncs 工程打包");
+            start.PerformClick();
+            await Wait(()=>mergeSent!=null&&message.Text.Contains("交付完成"),"merged dual-address delivery finishes");
+            Check(Data.Bool(Data.Get(mergeSent,"options"),"drtInFolder")&&!Data.Bool(Data.Get(mergeSent,"options"),"srtInFolder"),"drtInFolder enabled while srt stays flat");
+            Check(Same(Path.Combine(mergeFirst,"5-工程打包","61","61.drt"),Path.Combine(mergeSecond,"5-工程打包","61","61.drt")),"merged DRT lands inside timeline folder on both addresses");
+            Check(Same(Path.Combine(mergeFirst,"5-工程打包","61","配乐.wav"),Path.Combine(mergeSecond,"5-工程打包","61","配乐.wav")),"merged media lands alongside DRT on both addresses");
+            Check(Same(Path.Combine(mergeFirst,"3-srt","61.srt"),Path.Combine(mergeSecond,"3-srt","61.srt")),"unmerged SRT stays flat on both addresses");
             dialog.Close();
         }
         if(network.StartsWith(@"\\")){

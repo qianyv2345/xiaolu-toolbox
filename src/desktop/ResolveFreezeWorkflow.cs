@@ -85,7 +85,11 @@ namespace Xiaolu.Desktop {
             return clean+"\r\n"+(needsReview?"请检查片尾已经生成的副本；本次不会自动重试。":"尚未粘贴，本次未新增片段，可重新触发。");
         }
         async Task WaitStep(string action){var active=Stopwatch.StartNew();long paused=0;do{long before=active.ElapsedMilliseconds;await Ready();paused+=active.ElapsedMilliseconds-before;if(Data.Bool(await step(action),"ready"))return;await Task.Delay(180,token);}while(active.ElapsedMilliseconds-paused<12000);throw new TimeoutException(PendingMessage(action));}
-        static DataObject ClipboardSnapshot(){var source=Clipboard.GetDataObject();if(source==null)return null;var result=new DataObject();foreach(string format in source.GetFormats(false)){object value=source.GetData(format,false);var stream=value as MemoryStream;if(stream!=null)value=new MemoryStream(stream.ToArray());result.SetData(format,false,value);}return result;}
+        void RestoreClipboard(uint owned,bool captured,DataObject previous){
+            if(!captured||owned==0||GetClipboardSequenceNumber()!=owned)return;
+            try{if(previous==null)Clipboard.Clear();else Clipboard.SetDataObject(previous,true,5,50);}
+            catch{report("剪贴板恢复未完成；请核对片尾处理结果。");}
+        }
         internal static uint ClipboardOwnership(uint before,uint after,int ownerProcess,int resolveProcess){
             if(after==before)return 0;
             if(ownerProcess!=resolveProcess)throw new InvalidOperationException("复制期间系统剪贴板被其他程序修改，尚未粘贴。");
@@ -97,14 +101,14 @@ namespace Xiaolu.Desktop {
             foreach(string action in ResolveShortcuts.Actions)keys.Need(action);
             if(mode=="full")keys.Need("editSelectAll");
             workspace=ResolveWorkspaceWindows.Read(activate,true);window=workspace.Initial;
-            DataObject previous=null;uint owned=0;
+            DataObject previous=null;bool previousCaptured=false;uint owned=0;
             var ocr=prepared??new LocalOcr(LocalOcr.FindRuntime(),folder);
             Exception caught=null;
             try{
                 // Load OCR while the read checks and internal copy run. Await
                 // readiness before the first paste, so startup failure edits nothing.
                 var ocrReady=preparation??WarmOcr(ocr,token);
-                previous=ClipboardSnapshot();if(activate&&NativeDesktop.ProcessId(NativeDesktop.GetForegroundWindow())!=workspace.ProcessId){NativeDesktop.Activate(window.Handle);await Task.Delay(250,token);}await Ready();await WaitModifiersReleased(token);await Ready();
+                previousCaptured=ManuscriptInput.TrySnapshot(out previous);if(activate&&NativeDesktop.ProcessId(NativeDesktop.GetForegroundWindow())!=workspace.ProcessId){NativeDesktop.Activate(window.Handle);await Task.Delay(250,token);}await Ready();await WaitModifiersReleased(token);await Ready();
                 await Step("before_copy");report("正在复制你手动选中的视频片段");await Key("viewActiveWindowSelectionTimeline");uint before=GetClipboardSequenceNumber();await Key("editCopy");
                 // Resolve timeline copy uses its own clipboard and may leave the
                 // Windows sequence/owner unchanged. The pasted clip is verified
@@ -170,11 +174,11 @@ namespace Xiaolu.Desktop {
                 }
                 try{File.AppendAllText(Path.Combine(folder,"freeze-error.log"),DateTime.Now.ToString("O")+" "+caught+Environment.NewLine);}catch{}
                 ocr.Dispose();
-                try{if(owned!=0&&GetClipboardSequenceNumber()==owned){if(previous==null)Clipboard.Clear();else Clipboard.SetDataObject(previous,true,5,50);}}catch{report("剪贴板恢复未完成；请核对片尾处理结果。");}
+                RestoreClipboard(owned,previousCaptured,previous);
                 throw new InvalidOperationException(FormatFailure(caught.Message,NeedsReview,FreezeCompleted,TemplateCompleted,WrittenSummary,caught is OperationCanceledException),caught);
             }
             if(prepared==null)ocr.Dispose();
-            try{if(owned!=0&&GetClipboardSequenceNumber()==owned){if(previous==null)Clipboard.Clear();else Clipboard.SetDataObject(previous,true,5,50);}}catch{report("剪贴板恢复未完成；请核对片尾处理结果。");}
+            RestoreClipboard(owned,previousCaptured,previous);
         }
         static bool DurationTitle(string title){return title.IndexOf("时长",StringComparison.OrdinalIgnoreCase)>=0||title.IndexOf("Duration",StringComparison.OrdinalIgnoreCase)>=0;}
         internal static OcrWord DurationField(OcrFrame frame){

@@ -45,7 +45,47 @@ namespace Xiaolu.Desktop {
     internal sealed partial class MainForm {
         readonly List<string> syncSources=new List<string>();
         Dictionary<string,string> syncSourceTargets=new Dictionary<string,string>(StringComparer.OrdinalIgnoreCase);
-        void SetSyncSources(IEnumerable<string> paths){syncSources.Clear();syncSources.AddRange(paths);syncSource.Text=syncSources.Count>1?"已选择 "+syncSources.Count+" 个文件夹："+String.Join("；",syncSources):syncSources.FirstOrDefault()??"";}
+        struct SyncGridItem {
+            internal string Kind,Path,Target,Status;
+            internal string Value(int column){return column==0?Kind:column==1?Path:column==2?Target:Status;}
+            internal bool Update(object item){
+                string kind=Data.Text(item,"kind"),path=Data.Text(item,"path"),target=Data.Text(item,"target"),status=Data.Text(item,"status");
+                if(Kind==kind&&Path==path&&Target==target&&Status==status)return false;
+                Kind=kind;Path=path;Target=target;Status=status;
+                return true;
+            }
+        }
+        SyncGridItem[] syncGridItems=new SyncGridItem[0];
+        bool SyncGridVisible {get{return syncGrid.Visible&&WindowState!=FormWindowState.Minimized;}}
+        void InitializeSyncGrid(){
+            syncGrid.VirtualMode=true;
+            syncGrid.CellValueNeeded+=(sender,args)=>{
+                if(args.RowIndex>=0&&args.RowIndex<syncGridItems.Length)args.Value=syncGridItems[args.RowIndex].Value(args.ColumnIndex);
+            };
+            bool wasVisible=SyncGridVisible;
+            EventHandler checkVisibility=(sender,args)=>{
+                bool visible=SyncGridVisible;
+                if(visible&&!wasVisible)nextPollUtc=DateTime.MinValue;
+                wasVisible=visible;
+            };
+            syncGrid.VisibleChanged+=checkVisibility;
+            SizeChanged+=checkVisibility;
+        }
+        void UpdateSyncRows(object[] rows){
+            bool resized=rows.Length!=syncGridItems.Length;
+            if(resized)Array.Resize(ref syncGridItems,rows.Length);
+            int first=-1,last=-1;
+            for(int index=0;index<rows.Length;index++){
+                if(!syncGridItems[index].Update(rows[index]))continue;
+                if(first<0)first=index;
+                last=index;
+            }
+            if(resized)syncGrid.RowCount=rows.Length;
+            if(first<0||!SyncGridVisible)return;
+            if(first==last)syncGrid.InvalidateRow(first);
+            else syncGrid.Invalidate();
+        }
+        void SetSyncSources(IEnumerable<string> paths){if(syncSources.SequenceEqual(paths))return;syncSources.Clear();syncSources.AddRange(paths);syncSource.Text=syncSources.Count>1?"已选择 "+syncSources.Count+" 个文件夹："+String.Join("；",syncSources):syncSources.FirstOrDefault()??"";}
         void EditSyncSources(){
             if(syncState=="running"||busy)return;
             string project=CurrentId;

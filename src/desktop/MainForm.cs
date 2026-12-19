@@ -15,7 +15,7 @@ namespace Xiaolu.Desktop {
         internal readonly Settings Preferences;internal readonly ResolveBackend Backend;
         readonly TaskHistory taskHistory=new TaskHistory(Path.Combine(Settings.Folder,"任务记录.json"));
         internal readonly List<Timeline> Timelines=new List<Timeline>();internal readonly List<MediaFolder> Folders=new List<MediaFolder>();
-        internal string[] Presets=new string[0];internal string CurrentId="",CurrentName="";
+        internal string[] Presets=new string[0];internal string CurrentId="",CurrentName="",CurrentTimelineId="",CurrentTimelineName="";
         internal Palette CurrentPalette;internal DataGridView TimelineGrid;internal ComboBox FolderFilter;internal TextBox Search;
         readonly Dictionary<string,Panel> pages=new Dictionary<string,Panel>();readonly Dictionary<string,SoftButton> navigation=new Dictionary<string,SoftButton>();
         readonly Dictionary<string,Panel> resolvePages=new Dictionary<string,Panel>();readonly Dictionary<string,SoftButton> resolveTabs=new Dictionary<string,SoftButton>();PageHost resolveContent;
@@ -24,8 +24,12 @@ namespace Xiaolu.Desktop {
         PageHost content;bool navigationMotionForTest;Label projectLabel,statusLabel,selectionLabel,homeState;StatusBadge connectionBadge;SoftProgressBar progress;
         NotifyIcon tray;RoundedTrayMenu trayMenu;System.Windows.Forms.Timer timer;EventWaitHandle wake;
         bool busy,polling,exiting,testMode,dragging,dragValue,suppressFilterBuild;int sortColumn=2;bool descending;
+        ScriptOverlayForm scriptOverlayForm;SoftButton scriptOverlayBtn;ToolStripMenuItem scriptOverlayTrayToggle,scriptOverlayTrayLock,scriptOverlayTrayPreview;
+        volatile int scriptAutoMatchGen;string lastScriptAutoMatchKey="",scriptProjectId="";
+        internal Task ScriptMatchTask=Task.FromResult(0);
+        readonly ResolveReadinessGate resolveReadiness=new ResolveReadinessGate();DateTime nextPollUtc=DateTime.MinValue;int pollFailures;
         TextBox syncSource,xingJiangExeBox;ComboBox syncTarget;NumericUpDown syncInterval;SoftButton syncStart,syncStop,syncNow,syncBrowse;
-        DataGridView syncGrid;Label syncMessage;string syncState="stopped",syncStateMessage="未启动",syncPendingMessage="",lastSyncRows="";
+        DataGridView syncGrid;Label syncMessage;string syncState="stopped",syncStateMessage="未启动",syncPendingMessage="";
         internal MainForm(EventWaitHandle wakeEvent,bool test=false){
             wake=wakeEvent;testMode=test;Preferences=Settings.Load();CurrentPalette=Palette.Find(Preferences.Theme);Backend=new ResolveBackend(Preferences);
             Text=ToolboxName+" · "+Application.ProductVersion;Icon=Icon.ExtractAssociatedIcon(Application.ExecutablePath);Font=new Font("Microsoft YaHei UI",10);TopMost=Preferences.AlwaysOnTop;
@@ -41,7 +45,7 @@ namespace Xiaolu.Desktop {
             Backend.Disconnected+=message=>Dispatch(()=>{PauseSort("连接中断，轮询已暂停");SetConnectionState("连接已断开",BadgeTone.Danger);homeState.Text="达芬奇连接已断开";if(!exiting)SetStatus(message);});
             trayMenu=new RoundedTrayMenu();trayMenu.Items.Add("打开工具箱",null,(s,e)=>Restore());trayMenu.Items.Add("隐藏到托盘",null,(s,e)=>Hide());trayMenu.Items.Add("查看日志",null,(s,e)=>OpenLogs());trayMenu.Items.Add(new ToolStripSeparator());var exitItem=trayMenu.Items.Add("退出工具箱",null,async(s,e)=>await ExitAsync());exitItem.Tag="exit";exitItem.ForeColor=Color.FromArgb(222,66,87);
             tray=new NotifyIcon{Icon=Icon,Text=ToolboxName,ContextMenuStrip=trayMenu,Visible=!test};tray.DoubleClick+=(s,e)=>Restore();
-            ConfigureRecordingTray();ConfigureWindowTray();
+            ConfigureRecordingTray();ConfigureWindowTray();ConfigureScriptOverlayTray();
             if(!testMode){
                 XingJiangBridge=new XingJiangBridgeService();
                 XingJiangBridge.StartHttp(ImportXingJiangOutputsFromBridge,SubtitleReceiver().Receive);
@@ -51,7 +55,7 @@ namespace Xiaolu.Desktop {
             Shown+=async(s,e)=>{if(!testMode){StartReleaseChecks();await Task.WhenAll(CheckRelease(false),RefreshCatalog(false));if(!exiting&&Preferences.LoadWarning!="")SetStatus(Preferences.LoadWarning);}};
             FormClosed+=(s,e)=>{if(releaseTimer!=null)releaseTimer.Dispose();};
             FormClosing+=(s,e)=>{if(!exiting&&e.CloseReason!=CloseReason.WindowsShutDown){e.Cancel=true;Hide();}};
-            FormClosed+=(s,e)=>{windowManager.Dispose();DisposeWindowImages();if(notification!=null)notification.Close();if(XingJiangBridge!=null)XingJiangBridge.Dispose();captionPin.Dispose();statusTip.Dispose();StopJianyingBatch();if(jianyingWorkspace!=null)jianyingWorkspace.Dispose();DisposeRecording();timer.Stop();timer.Dispose();tray.Visible=false;tray.Dispose();trayMenu.Dispose();Backend.Dispose();};
+            FormClosed+=(s,e)=>{if(scriptOverlayForm!=null&&!scriptOverlayForm.IsDisposed)scriptOverlayForm.Dispose();windowManager.Dispose();DisposeWindowImages();if(notification!=null)notification.Close();if(XingJiangBridge!=null)XingJiangBridge.Dispose();captionPin.Dispose();statusTip.Dispose();StopJianyingBatch();if(jianyingWorkspace!=null)jianyingWorkspace.Dispose();DisposeRecording();timer.Stop();timer.Dispose();tray.Visible=false;tray.Dispose();trayMenu.Dispose();Backend.Dispose();};
         }
         internal event Action<object> OperationProgress;
         void Dispatch(Action action){if(!IsDisposed&&IsHandleCreated)try{BeginInvoke(action);}catch{}}
@@ -139,6 +143,9 @@ namespace Xiaolu.Desktop {
             var xj=UI.Button("星酱联动",(s,e)=>SelectResolveView("星酱联动"),120);xj.Icon=Icons.Export;
             timeline.Navigation=true;sync.Navigation=true;xj.Navigation=true;resolveTabs["时间线"]=timeline;resolveTabs["文件夹同步"]=sync;resolveTabs["星酱联动"]=xj;
             foreach(var tab in new[]{timeline,sync,xj}){tab.Margin=new Padding(0,0,8,4);bar.LeftBar.Controls.Add(tab);}
+            scriptOverlayBtn=UI.Button("剧本对照",(s,e)=>ToggleScriptOverlay(),120);scriptOverlayBtn.Name="OpenScriptOverlay";scriptOverlayBtn.Icon=Icons.Manage;scriptOverlayBtn.Navigation=true;scriptOverlayBtn.Margin=new Padding(0,0,8,4);
+            statusTip.SetToolTip(scriptOverlayBtn,"开启达芬奇硬字幕识别与剧本台词对照悬浮窗");
+            bar.LeftBar.Controls.Add(scriptOverlayBtn);
             var connect=UI.Button("连接达芬奇",async(s,e)=>await RefreshCatalog(true),126);connect.Icon=Icons.Refresh;connect.Margin=new Padding(0,0,8,4);
             var settingsMenu=new RoundedTrayMenu();
             settingsMenu.Items.Add("选择运行库",null,(s,e)=>ChooseRuntime());
@@ -241,6 +248,7 @@ namespace Xiaolu.Desktop {
             cardLayout.Controls.Add(UI.WrapRow(50,UI.Label("检查间隔（秒）",110),syncInterval,syncStart,syncNow,syncStop),0,2);
             layout.Controls.Add(syncCard,0,1);
             syncGrid=UI.Grid();UI.Column(syncGrid,"kind","类型",55);UI.Column(syncGrid,"path","相对路径",200);UI.Column(syncGrid,"target","媒体池位置",220);UI.Column(syncGrid,"state","状态",130);layout.Controls.Add(syncGrid,0,2);
+            InitializeSyncGrid();
             syncMessage=new Label{Text="未启动",Dock=DockStyle.Fill,Padding=new Padding(0,12,0,0),AutoEllipsis=true,UseMnemonic=false};layout.Controls.Add(syncMessage,0,3);
             UpdateSyncControls();
         }
@@ -267,16 +275,7 @@ namespace Xiaolu.Desktop {
             syncState=Data.Text(state,"state");string message=Data.Text(state,"message");syncStateMessage=String.IsNullOrEmpty(message)?"未启动":message;
             UpdateSyncControls();
             if(syncState=="running"){syncSourceTargets=SyncSources.ReadTargets(state,"mappings");SetSyncSources(SyncSources.Read(state,"sources","source"));syncInterval.Value=Math.Max(2,Math.Min(300,Data.Number(state,"interval",5)));string id=Data.Text(state,"targetId");for(int i=0;i<syncTarget.Items.Count;i++)if(((MediaFolder)syncTarget.Items[i]).Id==id)syncTarget.SelectedIndex=i;}
-            object[] rows=Data.Items(Data.Get(state,"rows"));string encoded=Data.Serialize(rows);if(encoded!=lastSyncRows){
-                bool append=rows.Length>=syncGrid.Rows.Count;
-                for(int index=0;append&&index<syncGrid.Rows.Count;index++)append=Convert.ToString(syncGrid.Rows[index].Tag)==Data.Serialize(rows[index]);
-                syncGrid.SuspendLayout();try{
-                    if(!append)syncGrid.Rows.Clear();
-                    var additions=new List<DataGridViewRow>();
-                    for(int index=syncGrid.Rows.Count;index<rows.Length;index++){var item=rows[index];var row=new DataGridViewRow{Height=syncGrid.RowTemplate.Height};row.CreateCells(syncGrid,Data.Text(item,"kind"),Data.Text(item,"path"),Data.Text(item,"target"),Data.Text(item,"status"));row.Tag=Data.Serialize(item);additions.Add(row);}
-                    if(additions.Count>0)syncGrid.Rows.AddRange(additions.ToArray());lastSyncRows=encoded;
-                }finally{syncGrid.ResumeLayout();}
-            }
+            if(!Data.Bool(state,"rowsOmitted"))UpdateSyncRows(Data.Items(Data.Get(state,"rows")));
         }
         void BuildSettings(){
             var layout=UI.Stack(Page("设置"),50,124,178,56,0);layout.Controls.Add(new Label{Text="设置",Dock=DockStyle.Fill,Font=new Font(Font.FontFamily,18,FontStyle.Bold)},0,0);
@@ -298,7 +297,7 @@ namespace Xiaolu.Desktop {
         void SetConnectionState(string text,BadgeTone tone){if(connectionBadge==null)return;if(connectionBadge.Text!=text)connectionBadge.Text=text;if(connectionBadge.Tone!=tone)connectionBadge.Tone=tone;}
         internal void ApplyTheme(){
             content.Finish();resolveContent.Finish();navigationRail.Palette=CurrentPalette;navigationRail.Finish();
-            CurrentPalette.Apply(this);if(trayMenu!=null)trayMenu.ApplyTheme(CurrentPalette);ApplyWindowTheme(CurrentPalette);UpdateCaptureFloatingTheme();UpdatePin();if(windowManager!=null&&windowManager.Options.Border)windowManager.Refresh();
+            CurrentPalette.Apply(this);if(trayMenu!=null)trayMenu.ApplyTheme(CurrentPalette);ApplyWindowTheme(CurrentPalette);UpdateCaptureFloatingTheme();if(scriptOverlayForm!=null&&!scriptOverlayForm.IsDisposed)scriptOverlayForm.Style(CurrentPalette);UpdatePin();if(windowManager!=null&&windowManager.Options.Border)windowManager.Refresh();
             homeState.ForeColor=CurrentPalette.Muted;statusLabel.ForeColor=CurrentPalette.Muted;
             foreach(string key in new[]{"BrandVersionTag","SettingsNote"}){var c=Controls.Find(key,true).FirstOrDefault();if(c!=null)c.ForeColor=CurrentPalette.Muted;}
             if(selectionLabel!=null)selectionLabel.ForeColor=CurrentPalette.Muted;
@@ -352,6 +351,7 @@ namespace Xiaolu.Desktop {
             if(polling){if(report)SetStatus("正在刷新连接，请稍候。");return;}
             polling=true;try{
                 var snapshot=await Backend.Call("snapshot","");ApplySnapshot(snapshot);
+                pollFailures=0;nextPollUtc=DateTime.UtcNow.AddMilliseconds(1000);
                 string replacement=Data.Text(snapshot,"renderOverwriteProgress");
                 if(replacement!="")SetStatus(replacement);
                 else if(report)SetStatus(CurrentId==""?"已连接达芬奇，请打开项目。":"时间线已刷新");
@@ -360,14 +360,44 @@ namespace Xiaolu.Desktop {
             finally{polling=false;}
         }
         async Task PollAsync(){
-            if(polling||busy||exiting||upgradeExitRequested)return;polling=true;
+            if(polling||busy||exiting||upgradeExitRequested)return;
+            if(DateTime.UtcNow<nextPollUtc)return;
+            polling=true;
             try{
-                var state=await Backend.Call("tick","");string id=Data.Text(state,"projectId"),replacement=Data.Text(state,"renderOverwriteProgress");
+                var readiness=await Task.Run(()=>resolveReadiness.EvaluateSystem());
+                if(busy||exiting||IsDisposed||upgradeExitRequested)return;
+                if(readiness.State==ResolveLaunchState.NotRunning){
+                    pollFailures=0;
+                    if(Backend.IsRunning)Backend.Reset("resolve process exited");
+                    if(CurrentId!=""){
+                        PauseSort("达芬奇已关闭，轮询已暂停");
+                        ApplySnapshot(Data.Map("connected",false,"projectId","","projectName","","timelines",new object[0],"folders",new object[0],"presets",new object[0],"sync",Data.Map("state","paused","message","达芬奇已关闭，重新打开原项目后自动恢复同步","rows",new object[0])));
+                    }
+                    SetConnectionState("未连接达芬奇",BadgeTone.Neutral);
+                    if(timer!=null&&timer.Interval!=1000)timer.Interval=1000;
+                    nextPollUtc=DateTime.UtcNow.AddMilliseconds(ResolveReadinessGate.NextPollDelayMs(readiness.State,false,false,false,false,false,0));
+                    return;
+                }
+                if(readiness.State==ResolveLaunchState.StartingOrManager||readiness.State==ResolveLaunchState.Settling){
+                    pollFailures=0;
+                    if(CurrentId=="")SetConnectionState("等待打开项目",BadgeTone.Neutral);
+                    if(timer!=null&&timer.Interval!=1000)timer.Interval=1000;
+                    nextPollUtc=DateTime.UtcNow.AddMilliseconds(ResolveReadinessGate.NextPollDelayMs(readiness.State,false,false,false,false,false,0));
+                    return;
+                }
+                var state=await Backend.Call("tick","",Data.Map("omitSyncRows",!SyncGridVisible));string id=Data.Text(state,"projectId"),replacement=Data.Text(state,"renderOverwriteProgress");
+                pollFailures=0;
                 if(id!=CurrentId){PauseSort("项目已切换，轮询已暂停");polling=false;await RefreshCatalog(false);if(id==CurrentId&&replacement!="")SetStatus(replacement);return;}
                 await PollSort(id);
+                UpdateCurrentTimelineFromState(state);
                 UpdateStatus(state);UpdateSync(Data.Get(state,"sync"));await HandleResolveTickForXingJiang(state);string exportProgress=Data.Text(state,"exportProgress");if(exportProgress!="")SetStatus(exportProgress);
                 if(replacement!="")SetStatus(replacement);
+                var syncObj=Data.Get(state,"sync");
+                bool checking=Data.Bool(syncObj,"checking"),syncRunning=Data.Text(syncObj,"state")=="running",rendering=Data.Bool(state,"rendering"),hasExport=Data.Text(state,"exportJob")!="";
+                nextPollUtc=Data.Bool(syncObj,"rowsOmitted")&&SyncGridVisible?DateTime.MinValue:DateTime.UtcNow.AddMilliseconds(ResolveReadinessGate.NextPollDelayMs(ResolveLaunchState.Ready,checking,syncRunning,rendering,hasExport,watchedBin!=null,0));
             }catch(Exception error){
+                pollFailures=Math.Min(pollFailures+1,10);
+                nextPollUtc=DateTime.UtcNow.AddMilliseconds(ResolveReadinessGate.NextPollDelayMs(ResolveLaunchState.Ready,false,false,false,false,false,pollFailures));
                 PauseSort("连接中断，轮询已暂停");
                 if(error is BackendCommandException){homeState.Text=error.Message;SetStatus("达芬奇暂时无法响应，稍后重试："+error.Message);return;}
                 Backend.Reset("poll failure: "+error.GetType().Name+": "+error.Message);if(CurrentId!="")ApplySnapshot(Data.Map("connected",false,"projectId","","projectName","","timelines",new object[0],"folders",new object[0],"presets",new object[0],"sync",Data.Map("state","paused","message","连接中断，等待重新连接后恢复本次自动同步","rows",new object[0])));
@@ -404,7 +434,7 @@ namespace Xiaolu.Desktop {
             if(targetFoldersChanged){syncTarget.Items.Clear();syncTarget.Items.AddRange(Folders.ToArray());}
             if(Folders.Count>0){int wantedTarget=Math.Max(0,Folders.FindIndex(f=>f.Id==target));if(syncTarget.SelectedIndex!=wantedTarget)syncTarget.SelectedIndex=wantedTarget;}
             if(changed){var saved=Preferences.Project(id);syncSourceTargets=SyncSources.ReadTargets(saved,"syncMappings");SetSyncSources(SyncSources.Read(saved,"syncSources","syncSource"));syncInterval.Value=Math.Max(2,Math.Min(300,Data.Number(saved,"syncInterval",5)));}
-            BuildTimelineRows();UpdateSync(Data.Get(state,"sync"));RefreshXingJiangTargetBins();SyncXingJiangContext();HandleSnapshotXingJiangPresets(state);UpdateStatus(state);
+            BuildTimelineRows();UpdateSync(Data.Get(state,"sync"));RefreshXingJiangTargetBins();SyncXingJiangContext();HandleSnapshotXingJiangPresets(state);UpdateStatus(state);UpdateCurrentTimelineFromState(state,changed);OnResolveProjectChangedForScriptOverlay();
         }
         void OpenFolder(string path){try{FolderLauncher.Open(path);}catch(Exception error){SetStatus("无法打开目录："+error.Message);}}
         void OpenLogs(){OpenFolder(ResolveBackend.Logs);}
@@ -417,6 +447,171 @@ namespace Xiaolu.Desktop {
                 if(activeDelivery!=""&&deliveryFollowTask!=null){pauseDelivery=true;await deliveryFollowTask;}
                 try{await Backend.Stop();}catch{}Close();}
             finally{exitInProgress=false;}
+        }
+        internal ScriptOverlayForm EnsureScriptOverlay(bool excludeCapture=true){
+            if(scriptOverlayForm==null||scriptOverlayForm.IsDisposed){
+                scriptOverlayForm=new ScriptOverlayForm(
+                    Preferences,
+                    CurrentPalette,
+                    Icon,
+                    excludeCapture&&!testMode,
+                    SyncScriptOverlayState,
+                    ()=>Restore(),
+                    ()=>AutoMatchScriptForCurrentProjectAsync(true),
+                    ()=>CurrentName,
+                    RecordScriptSelection,
+                    ()=>CurrentTimelineName,
+                    String.IsNullOrEmpty(CurrentId));
+                lastScriptAutoMatchKey="";
+                OnResolveProjectChangedForScriptOverlay();
+            }
+            return scriptOverlayForm;
+        }
+        internal void ToggleScriptOverlay(){
+            var form=EnsureScriptOverlay();
+            if(form.Visible){
+                form.HideOverlay();
+            }else{
+                form.ShowOverlay();
+                if(!testMode&&!String.IsNullOrWhiteSpace(CurrentTimelineName)){
+                    form.SyncEpisodeFromTimeline(CurrentTimelineName);
+                }
+                if(!testMode&&ScriptMatchTask.IsCompleted&&!String.IsNullOrWhiteSpace(CurrentName)&&(form.Document==null||form.Document.Lines.Count==0)){
+                    ScriptMatchTask=AutoMatchScriptForCurrentProjectAsync(false);
+                }
+            }
+            SyncScriptOverlayState();
+        }
+        void UpdateCurrentTimelineFromState(object state,bool projectChanged=false){
+            string nextId=Data.Text(state,"currentTimelineId");
+            string nextName=Data.Text(state,"currentTimelineName");
+            bool changed=!String.Equals(nextId,CurrentTimelineId,StringComparison.Ordinal)||!String.Equals(nextName,CurrentTimelineName,StringComparison.Ordinal);
+            CurrentTimelineId=nextId;CurrentTimelineName=nextName;
+            if(changed&&!projectChanged&&scriptProjectId==CurrentId&&scriptOverlayForm!=null&&!scriptOverlayForm.IsDisposed){
+                scriptOverlayForm.SyncEpisodeFromTimeline(CurrentTimelineName);
+            }
+        }
+        void OnResolveProjectChangedForScriptOverlay(){
+            if(scriptOverlayForm==null||scriptOverlayForm.IsDisposed)return;
+            string key=(CurrentId??"")+"|"+(CurrentName??"");
+            if(key==lastScriptAutoMatchKey)return;
+            lastScriptAutoMatchKey=key;
+            scriptAutoMatchGen++;
+            if(String.IsNullOrEmpty(CurrentId))return;
+            if(scriptProjectId!=CurrentId){
+                scriptProjectId=CurrentId;
+                scriptOverlayForm.ClearProjectScript();
+            }
+            if(String.IsNullOrWhiteSpace(CurrentName))return;
+            ScriptMatchTask=AutoMatchScriptForCurrentProjectAsync(false);
+        }
+        void RecordScriptSelection(string path,string episode,bool manual){
+            if(manual)scriptAutoMatchGen++;
+            if(String.IsNullOrEmpty(CurrentId)||scriptProjectId!=CurrentId)return;
+            if(!manual&&!String.Equals(Data.Text(Preferences.Project(CurrentId),"scriptFile"),path,StringComparison.OrdinalIgnoreCase))return;
+            BindProjectScript(CurrentId,path,episode);
+        }
+        void BindProjectScript(string projectId,string filePath,string episode){
+            if(String.IsNullOrWhiteSpace(projectId)||String.IsNullOrWhiteSpace(filePath))return;
+            var proj=Data.Obj(Preferences.Project(projectId));
+            proj["scriptFile"]=filePath;
+            proj["scriptEpisode"]=episode??"";
+            Preferences.Projects[projectId]=proj;
+        }
+        async Task AutoMatchScriptForCurrentProjectAsync(bool userInitiated){
+            string targetId=CurrentId??"";
+            string targetName=(CurrentName??"").Trim();
+            int gen=++scriptAutoMatchGen;
+            if(String.IsNullOrWhiteSpace(targetName)){
+                if(userInitiated&&scriptOverlayForm!=null&&!scriptOverlayForm.IsDisposed){
+                    scriptOverlayForm.ApplyMonitorStatus(new ScriptOcrStatus{State=ScriptWatchState.MissingScript,Message="请先在达芬奇打开项目，或直接拖入 .docx 剧本"});
+                }
+                return;
+            }
+            if(!userInitiated&&!String.IsNullOrEmpty(targetId)){
+                var saved=Data.Obj(Preferences.Project(targetId));
+                string boundFile=Data.Text(saved,"scriptFile");
+                string boundEp=Data.Text(saved,"scriptEpisode");
+                if(!String.IsNullOrWhiteSpace(boundFile)){
+                    if(scriptOverlayForm!=null&&!scriptOverlayForm.IsDisposed&&scriptOverlayForm.Document!=null&&String.Equals(scriptOverlayForm.Document.FilePath,boundFile,StringComparison.OrdinalIgnoreCase)){
+                        scriptOverlayForm.SyncEpisodeFromTimeline(CurrentTimelineName,true);
+                        return;
+                    }
+                    try{
+                        var boundDoc=await Task.Run(()=>ScriptParser.ParseFile(boundFile));
+                        if(IsDisposed||exiting||gen!=scriptAutoMatchGen||CurrentId!=targetId)return;
+                        if(boundDoc!=null&&boundDoc.Lines.Count>0){
+                            ApplyAutoMatchedDocument(boundDoc,boundEp);
+                            return;
+                        }
+                    }catch(IOException){}catch(UnauthorizedAccessException){}catch(Exception error){
+                        if(gen==scriptAutoMatchGen&&CurrentId==targetId)SetStatus("已绑定剧本读取失败："+error.Message);
+                    }
+                }
+            }
+            if(testMode||IsDisposed||exiting||gen!=scriptAutoMatchGen||CurrentId!=targetId)return;
+            if(userInitiated&&scriptOverlayForm!=null&&!scriptOverlayForm.IsDisposed){
+                scriptOverlayForm.ApplyMonitorStatus(new ScriptOcrStatus{State=ScriptWatchState.WaitingSubtitle,Message="正在本地扫描匹配「"+targetName+"」剧本…"});
+            }
+            var search=new Settings{ScriptSearchDirs=Preferences.ScriptSearchDirs,XingJiangProjectsRoot=Preferences.XingJiangProjectsRoot,ScriptOverlayFile=Preferences.ScriptOverlayFile};
+            ScriptAutoMatchResult matched=null;
+            try{
+                matched=await Task.Run(()=>ScriptAutoMatcher.FindAndParseBest(targetName,ScriptAutoMatcher.BuildSearchRoots(search),()=>gen!=scriptAutoMatchGen));
+            }catch{}
+            if(IsDisposed||exiting||gen!=scriptAutoMatchGen||CurrentId!=targetId)return;
+            if(matched!=null&&matched.Document!=null){
+                string loadedPath=scriptOverlayForm!=null&&!scriptOverlayForm.IsDisposed&&scriptOverlayForm.Document!=null?scriptOverlayForm.Document.FilePath:"";
+                if(!userInitiated&&!String.IsNullOrEmpty(loadedPath)&&String.Equals(loadedPath,matched.FilePath,StringComparison.OrdinalIgnoreCase)){
+                    return;
+                }
+                BindProjectScript(targetId,matched.FilePath,"");
+                ApplyAutoMatchedDocument(matched.Document,"");
+                if(userInitiated)SetStatus("已自动匹配剧本："+Path.GetFileName(matched.FilePath));
+            }else if(userInitiated||scriptOverlayForm.Document==null||scriptOverlayForm.Document.Lines.Count==0){
+                if(scriptOverlayForm!=null&&!scriptOverlayForm.IsDisposed){
+                    scriptOverlayForm.ApplyMonitorStatus(new ScriptOcrStatus{State=ScriptWatchState.MissingScript,Message="未在扫描目录找到「"+targetName+"」剧本，可在设置中添加目录或直接拖入"});
+                }
+                if(userInitiated)SetStatus("未找到与「"+targetName+"」匹配的本地剧本");
+            }
+        }
+        void ApplyAutoMatchedDocument(ScriptDocument doc,string episode){
+            if(doc==null||doc.Lines.Count==0)return;
+            if(scriptOverlayForm!=null&&!scriptOverlayForm.IsDisposed){
+                scriptOverlayForm.LoadParsedDocument(doc,episode??"",true,false);
+            }else{
+                Preferences.ScriptOverlayFile=doc.FilePath;
+                Preferences.ScriptOverlayEpisode=episode??"";
+                try{Preferences.Save();}catch{}
+            }
+        }
+        void ConfigureScriptOverlayTray(){
+            if(trayMenu==null)return;
+            scriptOverlayTrayToggle=new ToolStripMenuItem("打开剧本对照悬浮窗",null,(s,e)=>ToggleScriptOverlay());
+            scriptOverlayTrayPreview=new ToolStripMenuItem("打开全集台词预览",null,(s,e)=>EnsureScriptOverlay().TogglePreviewWindow());
+            scriptOverlayTrayLock=new ToolStripMenuItem("切换悬浮窗鼠标穿透",null,(s,e)=>{
+                if(scriptOverlayForm!=null&&!scriptOverlayForm.IsDisposed&&scriptOverlayForm.Visible){
+                    scriptOverlayForm.SetClickThrough(!scriptOverlayForm.ClickThrough);
+                }
+            }){Enabled=false};
+            trayMenu.Items.Insert(2,scriptOverlayTrayLock);
+            trayMenu.Items.Insert(2,scriptOverlayTrayPreview);
+            trayMenu.Items.Insert(2,scriptOverlayTrayToggle);
+            trayMenu.Opening+=(s,e)=>SyncScriptOverlayState();
+        }
+        void SyncScriptOverlayState(){
+            bool visible=scriptOverlayForm!=null&&!scriptOverlayForm.IsDisposed&&scriptOverlayForm.Visible;
+            bool pvVisible=scriptOverlayForm!=null&&!scriptOverlayForm.IsDisposed&&scriptOverlayForm.PreviewVisible;
+            if(scriptOverlayBtn!=null){
+                scriptOverlayBtn.Active=visible;
+                scriptOverlayBtn.Text=visible?"关闭对照":"剧本对照";
+                scriptOverlayBtn.Invalidate();
+            }
+            if(scriptOverlayTrayToggle!=null)scriptOverlayTrayToggle.Text=visible?"关闭剧本对照悬浮窗":"打开剧本对照悬浮窗";
+            if(scriptOverlayTrayPreview!=null)scriptOverlayTrayPreview.Text=pvVisible?"关闭全集台词预览":"打开全集台词预览";
+            if(scriptOverlayTrayLock!=null){
+                scriptOverlayTrayLock.Enabled=visible;
+                scriptOverlayTrayLock.Text=visible&&scriptOverlayForm.ClickThrough?"取消悬浮窗穿透":"开启悬浮窗鼠标穿透";
+            }
         }
         internal void TestClose(){exiting=true;Close();}
     }

@@ -7,11 +7,12 @@ return function(M,guard,chosen,progress)
         if a and b and tonumber(b)>0 then return tonumber(a)/tonumber(b) end
         return tonumber(s:match('^%s*([%d%.]+)'))
     end
+    local videoTypes={mp4=true,mov=true,mxf=true,avi=true,mkv=true,m4v=true,webm=true,mpg=true,mpeg=true,mts=true,m2ts=true,braw=true,r3d=true}
     local function exists(path,kind)
         assert(type(path)=='string' and path~='' and not path:find('%z'),'请选择素材文件')
         assert(path:match('^%a:[\\/]') or path:match('^\\\\'),'素材路径必须是绝对路径')
         local ext=(path:match('%.([^%.\\/]+)$') or ''):lower()
-        local types=kind=='image' and {png=true,jpg=true,jpeg=true,bmp=true,tif=true,tiff=true,exr=true} or {mp4=true,mov=true,mxf=true,avi=true,mkv=true,m4v=true,webm=true,mpg=true,mpeg=true,mts=true,m2ts=true,braw=true,r3d=true}
+        local types=kind=='image' and {png=true,jpg=true,jpeg=true,bmp=true,tif=true,tiff=true,exr=true} or videoTypes
         assert(types[ext],'不支持的素材类型：'..ext)
         local ok,isdir=M.exists(path);assert(ok and not isdir,'素材文件不存在：'..path)
     end
@@ -43,14 +44,20 @@ return function(M,guard,chosen,progress)
                 highest=track
                 if t:GetIsTrackEnabled('video',track) then
                     for _,item in ipairs(clips) do
-                        if item:GetClipEnabled() and (tonumber(item:GetFusionCompCount()) or 0)>0 then
+                        if item:GetClipEnabled() then
                             local src=item:GetMediaPoolItem()
                             local same
                             if src then
-                                local key=M.sync_key(src:GetClipProperty('File Path') or '')
+                                local path=src:GetClipProperty('File Path') or ''
+                                local ext=(path:match('%.([%w]+)$') or ''):lower()
+                                if videoTypes[ext] and item:GetStart()<=start and item:GetEnd()>=finish then
+                                    -- A full-length replacement picture covers marks on lower tracks.
+                                    intervals={}
+                                end
+                                local key=M.sync_key(path)
                                 same=key==sourceKey or family and key:match(carrierPattern)==family
                             else same=item:GetName()==title end
-                            if same then
+                            if same and (tonumber(item:GetFusionCompCount()) or 0)>0 then
                                 local first=math.max(start,item:GetStart())
                                 local last=math.min(finish,item:GetEnd())
                                 if last>first then intervals[#intervals+1]={start=first,finish=last} end
@@ -78,7 +85,11 @@ return function(M,guard,chosen,progress)
         local coverage=M.read_timeline_context(p,t,function()
             local highest=0
             local sourceKey=M.sync_key(mapping.path)
-            if kind=='fusion' then return fusion_coverage(t,mapping.title,sourceKey,start,finish) end
+            if kind=='fusion' then
+                local result=fusion_coverage(t,mapping.title,sourceKey,start,finish)
+                if mapping.afterVideo then result.gaps={{start=start,finish=finish}} end
+                return result
+            end
             for track=1,count do for _,item in ipairs(items(t,'video',track)) do
                 highest=track
                 if item:GetStart()==start then
@@ -236,7 +247,7 @@ return function(M,guard,chosen,progress)
             guard(req.projectId)
             local row={id=entry.timelineId,name=entry.name}
             local ok,out=pcall(function()
-                local mapping={id=entry.timelineId,path=args.carrier,title=title}
+                local mapping={id=entry.timelineId,path=args.carrier,title=title,afterVideo=args.afterVideo}
                 local planned=plan(p,mapping,'first',nil,'fusion',entry,{reserved={}})
                 if planned.track then
                     local width,height=resolution(p,entry.timeline)
@@ -263,10 +274,10 @@ return function(M,guard,chosen,progress)
             else row.message=clean(out) end
             rows[#rows+1]=row
         end
-        if ready>0 then
+        if ready>0 and not args.afterVideo then
             fusionPreviews[req.projectId]={token=req.id,rows=rows,targets=targets,source=args.timelineId,clipId=args.clipId,carrier=args.carrier,width=source.width,height=source.height,title=title}
         end
-        return {rows=rows,ready=ready,covered=covered,token=ready>0 and req.id or ''}
+        return {rows=rows,ready=ready,covered=covered,token=ready>0 and not args.afterVideo and req.id or ''}
     end
     function api.fusion_apply(req)
         local p=guard(req.projectId);local args=req.args

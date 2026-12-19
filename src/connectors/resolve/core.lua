@@ -366,19 +366,42 @@ function M.reserve(name,options)
     local base=M.basename(name)
     for i=1,10000 do
         local stem=base..(i==1 and '' or '__'..i)
-        local paths={}
+        local paths,folders,seenFolders={},{},{}
         local occupied=false
         for _,key in ipairs({'drt','srt','media'}) do
             if options[key] then
-                paths[key]=join(options[key..'Dir'],stem..(key=='media' and '' or '.'..key))
-                if M.exists(paths[key]) then occupied=true end
+                local inFolder=(key=='media') or (options[key..'InFolder']==true)
+                if inFolder then
+                    local folder=join(options[key..'Dir'],stem)
+                    local folderKey=M.sync_key(folder)
+                    if not seenFolders[folderKey] then
+                        seenFolders[folderKey]=true
+                        folders[#folders+1]=folder
+                    end
+                    paths[key]=key=='media' and folder or join(folder,stem..'.'..key)
+                    paths[key..'Folder']=folder
+                    if M.exists(folder) then occupied=true end
+                else
+                    paths[key]=join(options[key..'Dir'],stem..'.'..key)
+                    if M.exists(paths[key]) then occupied=true end
+                end
             end
         end
         if not occupied then
-            if options.media then
-                if win.CreateDirectoryW(winpath(paths.media),nil)~=0 then return stem,paths end
-                local code=tonumber(win.GetLastError()); assert(code==183,'创建素材文件夹失败，Windows '..code)
-            else return stem,paths end
+            local created={}
+            local conflict=false
+            for _,folder in ipairs(folders) do
+                if win.CreateDirectoryW(winpath(folder),nil)~=0 then
+                    created[#created+1]=folder
+                else
+                    local code=tonumber(win.GetLastError())
+                    for j=#created,1,-1 do pcall(function() win.RemoveDirectoryW(winpath(created[j])) end) end
+                    assert(code==183,'创建输出文件夹失败，Windows '..code)
+                    conflict=true
+                    break
+                end
+            end
+            if not conflict then return stem,paths end
         end
     end
     error('同名导出数量过多')
@@ -548,6 +571,12 @@ function M.prepare(timeline,options,resolve,job,index,entry)
         if not ok then
             plan.exports.srt={status='failed',path=paths.srt,message=tostring(data),mode=mode}
         elseif count==0 then
+            if options.srtInFolder and paths.srtFolder then
+                local sk=M.sync_key(paths.srtFolder)
+                local shared=(options.media and paths.mediaFolder and M.sync_key(paths.mediaFolder)==sk)
+                    or (options.drt and paths.drtFolder and M.sync_key(paths.drtFolder)==sk)
+                if not shared then pcall(function() win.RemoveDirectoryW(winpath(paths.srtFolder)) end) end
+            end
             plan.exports.srt={status='skipped',path='',message=reason=='no_subtitle_track'
                 and '时间线没有字幕轨，已跳过 SRT 导出'
                 or ('没有有效字幕，未生成 SRT；跳过 '..skipped..' 条空白占位'),skipped=skipped,kept=kept,count=0,mode=mode}
@@ -1003,7 +1032,7 @@ function M.render_validate(project,entries,configs)
         seen[key]=true
     end
 end
-function M.start_render_batch(project,results,expected,guard)
+function M.start_render_batch(project,results,expected,guard,verifyJob)
     assert(expected>0 and #results==expected,'本批任务数量未确认，不自动开始渲染')
     assert(not project:IsRenderingInProgress(),'已有渲染正在进行，本批任务已添加但未启动')
     local ids,seen={},{}
@@ -1013,6 +1042,7 @@ function M.start_render_batch(project,results,expected,guard)
     for _,result in ipairs(results) do
         local id=result.jobId
         assert(result.status=='ok' and type(id)=='string' and id~='' and not seen[id] and available[id],'新增任务未全部确认，本批任务未启动')
+        if verifyJob then verifyJob(result,available[id]) end
         check_render_size(available[id],result.expectedSize)
         local path=render_path(available[id].TargetDir,available[id].OutputFilename)
         if result.finalPath then
@@ -1292,10 +1322,17 @@ function M.track_apply(project,entries,kind,indices,enabled,onResult,check)
     assert(trackPrefix[kind] and #indices>0 and (type(enabled)=='boolean' or type(enabled)=='table'),'轨道参数无效')
     if type(enabled)=='table' then for _,index in ipairs(indices) do assert(type(enabled[index])=='boolean','轨道目标状态无效') end end
     assert(not project:IsRenderingInProgress(),'正在渲染，请在渲染结束后修改轨道')
-    local live={}
-    for i=1,project:GetTimelineCount() do local id=identity(project:GetTimelineByIndex(i)); if id then live[id]=true end end
-    for _,entry in ipairs(entries) do assert(entry.timelineId and live[entry.timelineId],'时间线已变更，请刷新列表') end
     local originalTimeline=project:GetCurrentTimeline()
+    -- The active timeline is already a live member of this project. WAV stems
+    -- edit one freshly activated copy at a time, even in projects with many copies.
+    local first=entries[1]
+    if #entries==1 and first.timelineId and identity(originalTimeline)==first.timelineId then
+        assert(identity(first.timeline)==first.timelineId,'时间线已变更，请刷新列表')
+    else
+        local live={}
+        for i=1,project:GetTimelineCount() do local id=identity(project:GetTimelineByIndex(i)); if id then live[id]=true end end
+        for _,entry in ipairs(entries) do assert(entry.timelineId and live[entry.timelineId],'时间线已变更，请刷新列表') end
+    end
     local results,totals={},{changed=0,unchanged=0,missing=0,failed=0}
     local completed,fatal=pcall(function()
         for _,entry in ipairs(entries) do
@@ -1457,17 +1494,18 @@ function M.load_render_directory(file)
     local ok,path=pcall(function() return M.read_text(file):gsub('[\r\n]+$','') end)
     if ok then return M.render_directory_initial(nil,path) end
 end
-function M.save_render_directory(file,path)
+function M.write_atomic(file,data)
     local tmp=file..'.tmp'
     local wt=winpath(tmp)
     local h=win.CreateFileW(wt,0x40000000,7,nil,2,0x80,nil)
-    assert(h~=invalid,'无法保存上次选择的目录')
+    assert(h~=invalid,'无法写入临时文件：'..tmp)
     local written=ffi.new('unsigned long[1]')
-    local ok=win.WriteFile(h,path,#path,written,nil)~=0 and tonumber(written[0])==#path
+    local ok=win.WriteFile(h,data,#data,written,nil)~=0 and tonumber(written[0])==#data
     local closed=win.CloseHandle(h)~=0
-    if not (ok and closed) then win.DeleteFileW(wt); error('目录记忆写入失败') end
-    if win.MoveFileExW(wt,winpath(file),1)==0 then win.DeleteFileW(wt); error('目录记忆保存失败') end
+    if not (ok and closed) then win.DeleteFileW(wt); error('文件写入失败：'..tmp) end
+    if win.MoveFileExW(wt,winpath(file),1)==0 then win.DeleteFileW(wt); error('文件替换失败：'..file) end
 end
+M.save_render_directory=M.write_atomic
 
 M.themes={
  {id='black',name='曜石黑',bg='#15171b',surface='#1e2127',alt='#242830',text='#eff2f7',muted='#9ba5b5',border='#363e4b',button='#292f39',hover='#354051',accent='#829ffb',onaccent='#111b36',selection='#384b75'},

@@ -281,7 +281,7 @@ return function(M)
     end
 
     function T.resolve_audio_target(t,cfg,audioStart,audioEnd)
-        local mode=tostring(cfg.audioMode or 'auto')
+        local mode=tostring(cfg.audioMode or 'first_free')
         local allowCreate=cfg.audioAllowCreate~=false
         local aCount=tonumber(t:GetTrackCount('audio')) or 0
         local tracks=T.list_audio_tracks(t,cfg.audioRoles)

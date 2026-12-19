@@ -1,4 +1,5 @@
 """Local OCR JSON-lines worker. It has no desktop input or network commands."""
+import base64
 import contextlib
 import hashlib
 import json
@@ -58,15 +59,24 @@ def main():
             request = json.loads(line)
             if request.get('action') == 'exit':
                 break
-            image = Path(request['image'])
-            if not image.is_file() or image.suffix.lower() not in ('.png', '.bmp', '.jpg', '.jpeg'):
-                raise ValueError('Expected an existing local image file')
+            if 'image_base64' in request and request['image_base64']:
+                import cv2
+                import numpy as np
+                raw = base64.b64decode(request['image_base64'])
+                target = cv2.imdecode(np.frombuffer(raw, np.uint8), cv2.IMREAD_COLOR)
+                if target is None:
+                    raise ValueError('Failed to decode base64 image')
+            else:
+                image = Path(request['image'])
+                if not image.is_file() or image.suffix.lower() not in ('.png', '.bmp', '.jpg', '.jpeg'):
+                    raise ValueError('Expected an existing local image file')
+                target = str(image)
             started = time.monotonic()
             with contextlib.redirect_stdout(sys.stderr):
                 version = request.get('model', 6)
                 if version not in engines:
                     engines[version] = load_engine(version)
-                result = engines[version](str(image), use_cls=False)
+                result = engines[version](target, use_cls=False)
             items = []
             if result.boxes is not None and result.txts is not None:
                 for box, text, score in zip(result.boxes, result.txts, result.scores):

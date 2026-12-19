@@ -32,12 +32,14 @@ namespace Xiaolu.Desktop {
         }
         void Failed(string text){errors.Add(text);detail.Add("待处理　"+text);}
         void FileReady(DeliveryItem route,string path){
-            string relative=DeliveryFiles.RelativeFile(path,route.first);
+            string relative=DeliveryFiles.RelativeFile(path,route.ExportDirectory(dual));
             var info=new FileInfo(path);
-            if(!info.Exists||info.Length==0)throw new IOException("第一地址缺少已完成文件或文件为空："+path);
-            firstFiles++;
-            detail.Add("第一地址　"+path);
-            if(!dual)return;
+            bool onlySecond=dual&&String.IsNullOrWhiteSpace(route.first);
+            string address=onlySecond?"第二地址":"第一地址";
+            if(!info.Exists||info.Length==0)throw new IOException(address+"缺少已完成文件或文件为空："+path);
+            if(onlySecond)secondFiles++;else firstFiles++;
+            detail.Add(address+"　"+path);
+            if(!route.CopyToSecond(dual))return;
             if(!Directory.Exists(route.second))throw new IOException("第二地址无法访问："+route.second);
             string target=Path.Combine(route.second,relative);
             progress("正在核对并复制到第二地址　"+relative);
@@ -65,7 +67,7 @@ namespace Xiaolu.Desktop {
                 }
                 if(!routes.ContainsKey("media"))continue;
                 var media=routes["media"];
-                if(dual&&Data.Text(entry,"folder")!=""){
+                if(media.CopyToSecond(dual)&&Data.Text(entry,"folder")!=""){
                     try{
                         string relative=DeliveryFiles.RelativeFile(Data.Text(entry,"folder"),media.first);
                         if(!Directory.Exists(media.second))throw new IOException("第二地址无法访问："+media.second);
@@ -124,7 +126,7 @@ namespace Xiaolu.Desktop {
                             string path=Data.Text(row,"outputPath");
                             if(!SameStamp(path,Data.Text(verified,id))){Failed("渲染文件在完成后已变更，请核对："+path);return;}
                             var route=routes.Values.Single(r=>r.Render&&r.preset==Data.Text(row,"preset")&&
-                                String.Equals(r.first,Data.Text(row,"target"),StringComparison.OrdinalIgnoreCase));
+                                String.Equals(r.ExportDirectory(dual),Data.Text(row,"target"),StringComparison.OrdinalIgnoreCase));
                             TryFile(route,path);
                         });
                     }

@@ -40,7 +40,8 @@ namespace Xiaolu.Jianying {
         internal Rectangle Area(double left,double top,double width,double height){return new Rectangle((int)(Bounds.Width*left),(int)(Bounds.Height*top),(int)(Bounds.Width*width),(int)(Bounds.Height*height));}
     }
     internal sealed class LocalOcr:IDisposable {
-        readonly string runtime;string sessionFolder;Process process;readonly JavaScriptSerializer json=new JavaScriptSerializer{MaxJsonLength=4*1024*1024};int counter;bool disposed;
+        readonly string runtime;string sessionFolder;Process process;readonly JavaScriptSerializer json=new JavaScriptSerializer{MaxJsonLength=16*1024*1024};int counter;bool disposed;
+        readonly SemaphoreSlim callGate=new SemaphoreSlim(1,1);
         byte[] lastPixels;IntPtr lastWindow;Rectangle lastBounds;bool lastBackground;
         readonly Dictionary<Tuple<Rectangle,int>,OcrWord[]> cachedRegions=new Dictionary<Tuple<Rectangle,int>,OcrWord[]>();
         internal LocalOcr(string directory,string session){runtime=directory;sessionFolder=session;}
@@ -171,11 +172,35 @@ namespace Xiaolu.Jianying {
             File.WriteAllText(Path.Combine(sessionFolder,"last-ocr.json"),json.Serialize(new{step=counter,model=model,items=words}),new UTF8Encoding(false));
             return new OcrFrame{Window=window,Bounds=bounds,Words=words,SnapshotFile=imagePath,Background=background};
         }
+        internal async Task<OcrWord[]> RecognizeBitmapAsync(Bitmap image,CancellationToken token,int model=6){
+            if(image==null)throw new ArgumentNullException("image");
+            if(model!=5&&model!=6)model=6;
+            await callGate.WaitAsync(token).ConfigureAwait(false);
+            try{
+                token.ThrowIfCancellationRequested();
+                await Start(token,model).ConfigureAwait(false);
+                string encoded;
+                using(var ms=new MemoryStream()){
+                    image.Save(ms,ImageFormat.Png);
+                    encoded=Convert.ToBase64String(ms.GetBuffer(),0,checked((int)ms.Length));
+                }
+                string payload=json.Serialize(new{image_base64=encoded,model=model})+"\n";
+                byte[] request=Encoding.UTF8.GetBytes(payload);
+                await process.StandardInput.BaseStream.WriteAsync(request,0,request.Length,token).ConfigureAwait(false);
+                await process.StandardInput.BaseStream.FlushAsync(token).ConfigureAwait(false);
+                var reply=json.Deserialize<OcrReply>(await Read(token).ConfigureAwait(false));
+                token.ThrowIfCancellationRequested();
+                if(reply==null||!reply.ok)throw new OcrSampleException("本地 OCR v"+model+" 读取失败："+(reply==null?"空响应":reply.error));
+                return reply.items??new OcrWord[0];
+            }finally{
+                callGate.Release();
+            }
+        }
         void StopWorker(){
             if(process==null)return;
             try{if(!process.HasExited){try{process.StandardInput.WriteLine("{\"action\":\"exit\"}");process.StandardInput.Flush();}catch{}if(!process.WaitForExit(200))process.Kill();}}
             catch(InvalidOperationException){}finally{process.Dispose();process=null;lastPixels=null;cachedRegions.Clear();}
         }
-        public void Dispose(){if(disposed)return;disposed=true;StopWorker();}
+        public void Dispose(){if(disposed)return;disposed=true;StopWorker();callGate.Dispose();}
     }
 }

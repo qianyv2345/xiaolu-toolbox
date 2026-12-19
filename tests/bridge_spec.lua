@@ -88,7 +88,14 @@ request('snapshot',{},function(r)
 end)
 request('snapshot',{},function(r)
     check(not r.ok and r.error:find('正在重新连接',1,true),'missing project manager retries without crashing')
+    local savedScriptapp,nilCalls=bmd.scriptapp,0
+    bmd.scriptapp=function() nilCalls=nilCalls+1;return nil end
     nextResolve={GetProjectManager=validManager}
+    _G._restoreScriptapp=function() bmd.scriptapp=savedScriptapp;return nilCalls end
+end)
+request('tick',{},function(r)
+    local nilCalls=_G._restoreScriptapp();_G._restoreScriptapp=nil
+    check(r.ok and r.data.connected==false and r.data.projectId=='' and nilCalls==1,'fresh nil scriptapp does not double-call Resolve IPC')
 end)
 request('snapshot',{},function(r) check(r.ok and imports==0 and #a.jobs==0 and t1.name=='0000','reconnection reads never mutate project') end)
 request('rename',{ids=ids,oldNames={'0000','10'},newNames={'293','294'},options={mode=3,sort=3,start=293,digits=0,prefix='',suffix=''}},function(r) check(r.ok and t1.name=='293' and t2.name=='294','rename') end)
@@ -164,7 +171,8 @@ request('export',{ids=ids,reportRoot=root,options={drt=false,srt=true,media=fals
 request('sync_start',{source=source,targetId='unique:'..a.root.id,interval=2},function(r)
     check(r.ok,'sync starts')
 end)
-for i=1,4 do request('tick',{},function(r) check(r.ok,'sync tick') end) end
+request('tick',{omitSyncRows=true},function(r) check(r.ok and r.data.sync.rowsOmitted and not r.data.sync.rows and r.data.sync.state=='running','background sync skips details but keeps monitoring') end)
+for i=1,3 do request('tick',{},function(r) check(r.ok,'sync tick') end) end
 request('tick',{},function(r)
     local count=0;for _,row in ipairs(r.data.sync.rows) do if row.kind=='素材' then count=count+1;check(row.status=='已同步','newly imported media displays synced') elseif row.kind=='文件夹' then check(row.status=='已新建','new folder displays created') end end
     check(count==3,'newly imported statuses verified')

@@ -118,7 +118,7 @@ namespace Xiaolu.Desktop {
             int[] v=m.Groups.Cast<Group>().Skip(1).Select(g=>Int32.Parse(g.Value,CultureInfo.InvariantCulture)).ToArray();
             return checked(((v[0]*60+v[1])*60+v[2])*1000+v[3]);
         }
-        static object[] Cues(string text){
+        internal static object[] Cues(string text){
             text=text.TrimStart('\ufeff').Replace("\r\n","\n").Replace('\r','\n').TrimEnd('\n');
             var cues=new List<object>();int prior=0;
             foreach(string block in Regex.Split(text,@"\n[ \t]*\n")){

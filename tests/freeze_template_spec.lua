@@ -740,7 +740,7 @@ do
     e.ep:add_clip('audio', 1, 0, 50, 'm-dlg1', 0, 'a1_early.mp4')
     e.ep:add_clip('audio', 2, 80, 20, 'm-dlg2', 0, 'a2_tail.mp4')
     e.ep.position = 40
-    local p36 = e.api.preview({ id = 'ff-a1', projectId = 'proj-1', args = { path = 'C:/tmp/t.otio', template = { enabled = true, timelineId = 'tpl-id', audioMode = 'first_free', audioAllowCreate = true } } })
+    local p36 = e.api.preview({ id = 'ff-a1', projectId = 'proj-1', args = { path = 'C:/tmp/t.otio', template = { enabled = true, timelineId = 'tpl-id', audioAllowCreate = true } } })
     check(p36.targetAudioTrack == 1 and not p36.willCreateAudioTrack, 'first_free picks A1 when A1 tail [92..176] is unoccupied')
 
     -- Now occupy A1 tail [90..100], lock A2 (even if A2 tail free), disable A3 -> must skip A1,A2,A3 and pick A4!

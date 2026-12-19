@@ -47,20 +47,21 @@ local function identity(obj)
     return ok and type(value)=='string' and value~='' and 'unique:'..value or ''
 end
 local function project()
+    local hadResolve=resolve~=nil
     local function manager()
         if not resolve then resolve=bmd.scriptapp('Resolve') end
         return resolve and resolve:GetProjectManager() or nil
     end
     local ok,pm=pcall(manager)
-    if not ok or not pm then
+    if (not ok or not pm) and hadResolve then
         -- Resolve can invalidate its Lua proxy while the desktop stays open.
-        -- Refresh only the read-side handle; never replay a mutating request.
+        -- Refresh only a previously cached read-side handle; never double-call fresh scriptapp().
         resolve=nil
         ok,pm=pcall(manager)
-        if not ok or (resolve and not pm) then
-            resolve=nil
-            error('达芬奇脚本连接暂时不可用，正在重新连接；请确认达芬奇已打开，外部脚本设为本地。',0)
-        end
+    end
+    if not ok or (resolve and not pm) then
+        resolve=nil
+        error('达芬奇脚本连接暂时不可用，正在重新连接；请确认达芬奇已打开，外部脚本设为本地。',0)
     end
     if not pm then return nil end
     local read,p=pcall(function() return pm:GetCurrentProject() end)
@@ -100,16 +101,21 @@ local function pause(s,message)
     s.state=s.desired and 'paused' or 'stopped';s.message=message
     if failed then s.desired=false;s.state='error';s.message='同步记录保存失败，请检查日志后重试' end
 end
-local function sync_status(s)
+local function sync_status(s,omitRows)
     if not s then return {state='stopped',message='未启动',source='',targetId='',interval=5,rows={}} end
-    if not s.children then return {state=s.state,checking=s.state=='running' and s.scan~=nil,message=s.message,source=s.source,sources={s.source},targetId=s.targetId,interval=s.interval,rows=s.rows or {},counts=s.counts or {}} end
+    if not s.children then return {state=s.state,checking=s.state=='running' and s.scan~=nil,message=s.message,source=s.source,sources={s.source},targetId=s.targetId,interval=s.interval,rows=not omitRows and (s.rows or {}) or nil,rowsOmitted=omitRows,counts=s.counts or {}} end
     local rows,sources,counts={},{},{imported=0,existing=0,updated=0,waiting=0,failed=0,removed=0}
     for _,child in ipairs(s.children) do
         sources[#sources+1]=child.source
         for key,value in pairs(child.counts or {}) do counts[key]=(counts[key] or 0)+value end
-        for index,row in ipairs(child.rows or {}) do if #rows<2000 then rows[#rows+1]={kind=row.kind,path=index==1 and row.kind=='文件夹' and row.path==child.rootName and child.rootName or child.rootName..' / '..row.path,target=row.target,status=row.status} end end
+        if not omitRows and #rows<2000 then
+            for index,row in ipairs(child.rows or {}) do
+                if #rows>=2000 then break end
+                rows[#rows+1]={kind=row.kind,path=index==1 and row.kind=='文件夹' and row.path==child.rootName and child.rootName or child.rootName..' / '..row.path,target=row.target,status=row.status}
+            end
+        end
     end
-    return {state=s.state,checking=s.state=='running' and s.scan~=nil,message=s.message,source=sources[1] or '',sources=sources,mappings=s.mappings or {},targetId=s.targetId,interval=s.interval,rows=rows,counts=counts}
+    return {state=s.state,checking=s.state=='running' and s.scan~=nil,message=s.message,source=sources[1] or '',sources=sources,mappings=s.mappings or {},targetId=s.targetId,interval=s.interval,rows=not omitRows and rows or nil,rowsOmitted=omitRows,counts=counts}
 end
 local function sync_step(p,s,immediate)
     guard(s.projectId)
@@ -328,7 +334,7 @@ local function render_watch_step(p,id,rendering)
     end
     return {},message
 end
-local function tick()
+local function tick(omitSyncRows)
     local _,exportWarning=export_active()
     local p=project();local id=p and p:GetUniqueId() or false
     if id~=activeId then
@@ -347,9 +353,14 @@ local function tick()
             else s.desired=false;pause(s,clean(err));s.state='error' end
         end
     end
-    local rendering=(p and p:IsRenderingInProgress()==true) or false
+    local okRender,isRendering=pcall(function() return p and p:IsRenderingInProgress()==true or false end)
+    local rendering=okRender and isRendering or false
     local xingJiangJobs,replacementMessage=render_watch_step(p,id,rendering)
-    local status={connected=resolve~=nil,projectId=id or '',projectName=p and p:GetName() or '',rendering=rendering,xingJiangRenderJobs=xingJiangJobs,sync=sync_status(s),paused=0,exportJob=exportJob or '',exportProgress=exportWarning or ''}
+    local okName,projectName=pcall(function() return p and p:GetName() or '' end)
+    local okTl,curTl=pcall(function() return p and p:GetCurrentTimeline() or nil end)
+    local okTlName,tlName=pcall(function() return okTl and curTl and curTl:GetName() or '' end)
+    local okTlId,tlId=pcall(function() return okTl and curTl and ('unique:'..curTl:GetUniqueId()) or '' end)
+    local status={connected=resolve~=nil,projectId=id or '',projectName=okName and projectName or '',currentTimelineId=okTlId and tlId or '',currentTimelineName=okTlName and tlName or '',rendering=rendering,xingJiangRenderJobs=xingJiangJobs,sync=sync_status(s,omitSyncRows),paused=0,exportJob=exportJob or '',exportProgress=exportWarning or ''}
     if replacementMessage and replacementMessage~='' then status.renderOverwriteProgress=replacementMessage;audit_emit('render_replacement',{message=replacementMessage}) end
     for _,session in pairs(sessions) do if session.desired and session.projectId~=id then status.paused=status.paused+1 end end
     if exportJob then local ok,text=pcall(M.read_progress,exportJob);if ok then status.exportProgress=text end end
@@ -547,7 +558,7 @@ local function execute(req)
         -- hotkey path. Preview and every editing step still guard this ID.
         local p=project();return {projectId=p and p:GetUniqueId() or '',projectName=p and p:GetName() or ''}
     end
-    if action=='tick' then return tick() end
+    if action=='tick' then return tick(a.omitSyncRows==true) end
     if action=='snapshot' then return snapshot() end
     if action=='exit' then for _,s in pairs(sessions) do s.desired=false;pause(s,'已停止') end;return {message='已退出'} end
     if action=='video_overlay_cancel' then return overlay.cancel(req) end
@@ -855,7 +866,7 @@ local function execute(req)
             return type(a.cancelFile)=='string' and a.cancelFile~='' and M.exists(a.cancelFile)
         end,resolve,a.tempDir,a.preset,a.reportRoot,a.retryFile,function(message,waiting,index)
             emit({type='progress',id=req.id,data={index=index,total=#entries*3,message=message,waitingForPageRetry=waiting}})
-        end)
+        end,a.autoStart==true)
     elseif action=='render' then
         return render_batch(req,p,entries,a,nil,a.acceptedOverwrites or {})
     elseif action=='deliver' then

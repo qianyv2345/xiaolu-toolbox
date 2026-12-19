@@ -11,14 +11,18 @@ namespace Xiaolu.Desktop {
             PrepareMediaFixture();
             int requests=0;
             using(var retry=CreateAudioStemsDialog(args=>{
-                Check(Data.Text(args,"preset")=="音频","named audio preset is passed to backend");requests++;return Task.FromResult(Data.Map("failed",1,"added",0,"copies",0,"output","","preflight",true,"message","请先核对音频预设。\n本次未创建副本、未添加渲染任务；调整后可直接重试。"));
+                Check(Data.Text(args,"preset")=="音频","named audio preset is passed to backend");
+                Check(Data.Bool(args,"autoStart")==(requests==0),"checked and unchecked render choices reach the backend");requests++;return Task.FromResult(Data.Map("failed",1,"added",0,"copies",0,"output","","preflight",true,"message","请先核对音频预设。\n本次未创建副本、未添加渲染任务；调整后可直接重试。"));
             })){
                 retry.Show(this);((TextBox)retry.Controls.Find("AudioStemsDirectory",true)[0]).Text=folder;
                 var apply=(Button)retry.Controls.Find("AudioStemsApply",true)[0];apply.PerformClick();Application.DoEvents();
                 var status=(RoundedTextArea)retry.Controls.Find("AudioStemsStatus",true)[0];
-                Check(requests==1&&apply.Enabled&&apply.Text=="添加分轨任务","safe preflight failure does not lock submission");
+                Check(requests==1&&apply.Enabled&&apply.Text=="添加并渲染","safe preflight failure does not lock submission");
                 Check(status.Editor.Text.Contains("未添加渲染任务")&&status.Editor.Text.Contains("\r\n")&&!status.Editor.Text.Contains("不要直接重复"),"safe preflight message has real line breaks and no uncertain-queue warning");
                 Check(!retry.Controls.Find("AudioStemsStop",true)[0].Enabled,"stop disabled after safe preflight return");
+                var autoStart=(CheckBox)retry.Controls.Find("AudioStemsAutoStart",true)[0];
+                Check(autoStart.Enabled&&autoStart.Checked,"auto-render is on by default and unlocked after preflight");
+                autoStart.Checked=false;Check(apply.Text=="添加分轨任务","manual mode labels queue-only action");
                 apply.PerformClick();Application.DoEvents();Check(requests==2,"safe preflight can be retried in the same window");retry.Close();
             }
             CheckAudioStemsRetry(folder);
@@ -45,6 +49,8 @@ namespace Xiaolu.Desktop {
                     CaptureWindow(dialog,Path.Combine(folder,"stems-"+palette.Name+".png"));
                     dialog.Size=dialog.MinimumSize;Application.DoEvents();
                     Check(grid.GetRowDisplayRectangle(2,false).Bottom<=grid.ClientSize.Height&&!grid.Controls.OfType<VScrollBar>().Any(scroll=>scroll.Visible),"all three categories fit without scrolling at minimum size");
+                    var autoStart=(SoftCheckBox)dialog.Controls.Find("AudioStemsAutoStart",true)[0];
+                    Check(autoStart.Visible&&autoStart.Checked&&autoStart.Width>=autoStart.GetPreferredSize(Size.Empty).Width&&autoStart.Right<=autoStart.Parent.ClientSize.Width,"full auto-render option fits minimum window");
                     foreach(var name in new[]{"AudioStemsApply","AudioStemsRetry","AudioStemsStop","AudioStemsClose","AudioStemsChoose","AudioStemsOrganize"}){
                         var button=dialog.Controls.Find(name,true)[0];Check(button.Visible&&button.Right<=button.Parent.ClientSize.Width&&button.Bottom<=button.Parent.ClientSize.Height,"minimum layout fits "+name);
                     }
@@ -61,7 +67,7 @@ namespace Xiaolu.Desktop {
                     dialog.Close();
                 }
             }
-            File.WriteAllText(Path.Combine(folder,"result.txt"),"PASS: five themes, fixed grouping, shared controls, invalid path, default/minimum layout; simulated fixture, no Resolve calls");
+            File.WriteAllText(Path.Combine(folder,"result.txt"),"PASS: available themes, fixed grouping, shared controls, invalid path, default/minimum layout; simulated fixture, no Resolve calls");
         }
         void CheckAudioStemsRetry(string folder){
             int submits=0;bool returned=false;string retryFile=null;
@@ -70,14 +76,16 @@ namespace Xiaolu.Desktop {
                 if(OperationProgress!=null)OperationProgress(Data.Map("index",14,"total",45,"message","模拟切页等待","waitingForPageRetry",true));
                 var watch=System.Diagnostics.Stopwatch.StartNew();while(!File.Exists(retryFile)&&watch.ElapsedMilliseconds<3000)await Task.Delay(20);
                 Check(File.Exists(retryFile),"retry button writes an out-of-band signal while submit is pending");returned=true;
-                return Data.Map("added",14,"copies",14,"output",folder,"message","模拟继续完成");
+                return Data.Map("added",45,"copies",45,"output",folder,"renderStarted",true,"message","已启动本批 45 个分轨任务的渲染。");
             })){
                 dialog.Show(this);((TextBox)dialog.Controls.Find("AudioStemsDirectory",true)[0]).Text=folder;
                 var retry=(Button)dialog.Controls.Find("AudioStemsRetry",true)[0];Check(!retry.Enabled,"retry starts disabled");
-                ((Button)dialog.Controls.Find("AudioStemsApply",true)[0]).PerformClick();Check(retry.Enabled,"page-wait progress enables retry");
+                var apply=(Button)dialog.Controls.Find("AudioStemsApply",true)[0];apply.PerformClick();Check(retry.Enabled,"page-wait progress enables retry");
+                Check(!dialog.Controls.Find("AudioStemsAutoStart",true)[0].Enabled,"render choice locked while submitting");
                 retry.PerformClick();Check(!retry.Enabled&&submits==1,"retry never resubmits the entire batch");
                 var wait=System.Diagnostics.Stopwatch.StartNew();while(!returned&&wait.ElapsedMilliseconds<4000){Application.DoEvents();System.Threading.Thread.Sleep(10);}Application.DoEvents();
-                Check(returned&&!retry.Enabled&&!File.Exists(retryFile),"completion disables retry and clears its signal");dialog.Close();
+                Check(returned&&!retry.Enabled&&!File.Exists(retryFile),"completion disables retry and clears its signal");
+                Check(!apply.Enabled&&apply.Text=="已启动本批渲染","confirmed start is visible and cannot resubmit");dialog.Close();
             }
         }
     }

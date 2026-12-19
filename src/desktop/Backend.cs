@@ -36,7 +36,15 @@ namespace Xiaolu.Desktop {
         internal bool XingJiangAutoPushRender=true,XingJiangAutoImportOutputs=true,XingJiangAutoStartBatch=false;
         internal bool FreezeTemplateEnabledDefault=false,FreezeAudioAllowCreateDefault=true;
         internal int FreezeVideoTrackDefault=1,FreezeAudioTrackIndexDefault=3;
-        internal string FreezeAudioTrackModeDefault="auto",FreezeAudioTrackNameDefault="END_SFX",FreezeDurationModeDefault="template";
+        internal string FreezeAudioTrackModeDefault=FreezeTemplateConfig.DefaultAudioMode,FreezeAudioTrackNameDefault="END_SFX",FreezeDurationModeDefault="template";
+        internal string ScriptOverlayFile="",ScriptOverlayEpisode="",ScriptSearchDirs="";
+        internal int ScriptOverlayOcrModel=6,ScriptOverlayOpacity=90,ScriptOverlayFontMode=1;
+        internal bool ScriptOverlayShowOcr=false,ScriptOverlayAutoEpisode=true,ScriptOverlayBilingualMode=false,ScriptOverlayFocusMode=false,ScriptOverlayExcludeCapture=false;
+        internal int ScriptOverlayRegionX=0,ScriptOverlayRegionY=0,ScriptOverlayRegionW=0,ScriptOverlayRegionH=0;
+        internal bool ScriptOverlayHasPos=false;
+        internal int ScriptOverlayWinX=0,ScriptOverlayWinY=0,ScriptOverlayWinW=0,ScriptOverlayWinH=0,ScriptOverlayFocusW=0;
+        internal bool ScriptPreviewHasPos=false,ScriptPreviewFollowMatch=true,ScriptPreviewShowEnglish=true,ScriptPreviewTopMost=true;
+        internal int ScriptPreviewWinX=0,ScriptPreviewWinY=0,ScriptPreviewWinW=0,ScriptPreviewWinH=0;
         internal Dictionary<string,object> Projects=new Dictionary<string,object>();
         internal static string Folder=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments),"小鹿的妙妙工具箱");
         internal static string FilePath=Path.Combine(Folder,"设置.json");
@@ -60,6 +68,35 @@ namespace Xiaolu.Desktop {
                     if(Data.Get(data,"freezeAudioTrackNameDefault")!=null)settings.FreezeAudioTrackNameDefault=Data.Text(data,"freezeAudioTrackNameDefault");
                     if(Data.Get(data,"freezeAudioAllowCreateDefault")!=null)settings.FreezeAudioAllowCreateDefault=Data.Bool(data,"freezeAudioAllowCreateDefault");
                     if(Data.Get(data,"freezeDurationModeDefault")!=null)settings.FreezeDurationModeDefault=FreezeTemplateConfig.NormalizeDurationMode(Data.Text(data,"freezeDurationModeDefault"));
+                    if(Data.Get(data,"scriptOverlayFile")!=null)settings.ScriptOverlayFile=Data.Text(data,"scriptOverlayFile");
+                    if(Data.Get(data,"scriptOverlayEpisode")!=null)settings.ScriptOverlayEpisode=Data.Text(data,"scriptOverlayEpisode");
+                    if(Data.Get(data,"scriptSearchDirs")!=null)settings.ScriptSearchDirs=Data.Text(data,"scriptSearchDirs");
+                    if(Data.Get(data,"scriptOverlayOcrModel")!=null)settings.ScriptOverlayOcrModel=Data.Number(data,"scriptOverlayOcrModel",6)==5?5:6;
+                    if(Data.Get(data,"scriptOverlayOpacity")!=null)settings.ScriptOverlayOpacity=Math.Max(70,Math.Min(95,Data.Number(data,"scriptOverlayOpacity",90)));
+                    if(Data.Get(data,"scriptOverlayFontMode")!=null)settings.ScriptOverlayFontMode=Math.Max(0,Math.Min(2,Data.Number(data,"scriptOverlayFontMode",1)));
+                    if(Data.Get(data,"scriptOverlayShowOcr")!=null)settings.ScriptOverlayShowOcr=Data.Bool(data,"scriptOverlayShowOcr");
+                    if(Data.Get(data,"scriptOverlayAutoEpisode")!=null)settings.ScriptOverlayAutoEpisode=Data.Bool(data,"scriptOverlayAutoEpisode");
+                    if(Data.Get(data,"scriptOverlayBilingualMode")!=null)settings.ScriptOverlayBilingualMode=Data.Bool(data,"scriptOverlayBilingualMode");
+                    if(Data.Get(data,"scriptOverlayFocusMode")!=null)settings.ScriptOverlayFocusMode=Data.Bool(data,"scriptOverlayFocusMode");
+                    if(Data.Get(data,"scriptOverlayExcludeCapture")!=null)settings.ScriptOverlayExcludeCapture=Data.Bool(data,"scriptOverlayExcludeCapture");
+                    if(Data.Get(data,"scriptOverlayRegionX")!=null)settings.ScriptOverlayRegionX=Data.Number(data,"scriptOverlayRegionX");
+                    if(Data.Get(data,"scriptOverlayRegionY")!=null)settings.ScriptOverlayRegionY=Data.Number(data,"scriptOverlayRegionY");
+                    if(Data.Get(data,"scriptOverlayRegionW")!=null)settings.ScriptOverlayRegionW=Data.Number(data,"scriptOverlayRegionW");
+                    if(Data.Get(data,"scriptOverlayRegionH")!=null)settings.ScriptOverlayRegionH=Data.Number(data,"scriptOverlayRegionH");
+                    if(Data.Get(data,"scriptOverlayHasPos")!=null)settings.ScriptOverlayHasPos=Data.Bool(data,"scriptOverlayHasPos");
+                    if(Data.Get(data,"scriptOverlayWinX")!=null)settings.ScriptOverlayWinX=Data.Number(data,"scriptOverlayWinX");
+                    if(Data.Get(data,"scriptOverlayWinY")!=null)settings.ScriptOverlayWinY=Data.Number(data,"scriptOverlayWinY");
+                    if(Data.Get(data,"scriptOverlayWinW")!=null)settings.ScriptOverlayWinW=Math.Max(0,Data.Number(data,"scriptOverlayWinW"));
+                    if(Data.Get(data,"scriptOverlayWinH")!=null)settings.ScriptOverlayWinH=Math.Max(0,Data.Number(data,"scriptOverlayWinH"));
+                    if(Data.Get(data,"scriptOverlayFocusW")!=null)settings.ScriptOverlayFocusW=Math.Max(0,Data.Number(data,"scriptOverlayFocusW"));
+                    if(Data.Get(data,"scriptPreviewHasPos")!=null)settings.ScriptPreviewHasPos=Data.Bool(data,"scriptPreviewHasPos");
+                    if(Data.Get(data,"scriptPreviewFollowMatch")!=null)settings.ScriptPreviewFollowMatch=Data.Bool(data,"scriptPreviewFollowMatch");
+                    if(Data.Get(data,"scriptPreviewShowEnglish")!=null)settings.ScriptPreviewShowEnglish=Data.Bool(data,"scriptPreviewShowEnglish");
+                    if(Data.Get(data,"scriptPreviewTopMost")!=null)settings.ScriptPreviewTopMost=Data.Bool(data,"scriptPreviewTopMost");
+                    if(Data.Get(data,"scriptPreviewWinX")!=null)settings.ScriptPreviewWinX=Data.Number(data,"scriptPreviewWinX");
+                    if(Data.Get(data,"scriptPreviewWinY")!=null)settings.ScriptPreviewWinY=Data.Number(data,"scriptPreviewWinY");
+                    if(Data.Get(data,"scriptPreviewWinW")!=null)settings.ScriptPreviewWinW=Math.Max(0,Data.Number(data,"scriptPreviewWinW"));
+                    if(Data.Get(data,"scriptPreviewWinH")!=null)settings.ScriptPreviewWinH=Math.Max(0,Data.Number(data,"scriptPreviewWinH"));
                 }else{
                     string previous=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"ResolveBatchExeTest","0.9.7","payload","BatchTimelineExport.theme.txt");
                     if(File.Exists(previous)){string key=File.ReadAllText(previous).Trim();string[] ids={"black","white","blue","pink","green"},names={"曜石黑","纯净白","雾霭蓝","浅樱粉","浅薄荷"};int number=Array.IndexOf(ids,key);if(number>=0)settings.Theme=names[number];}
@@ -70,7 +107,7 @@ namespace Xiaolu.Desktop {
             settings.baseline=Data.Obj(Data.Parse(Data.Serialize(settings.Values())));
             return settings;
         }
-        Dictionary<string,object> Values(){return Data.Obj(Data.Map("jianyingSource",JianyingSource,"jianyingManuscripts",JianyingManuscripts,"jianyingOutput",JianyingOutput,"windowManagement",WindowManagement,"theme",Theme,"alwaysOnTop",AlwaysOnTop,"importShortcut",ImportShortcut,"freezeShortcut",FreezeShortcut,"freezeConfigDirectory",FreezeConfigDirectory,"lastDirectory",LastDirectory,"runtime",RuntimePath,"projects",Projects,"xingJiangProjectsRoot",XingJiangProjectsRoot,"xingJiangTemplateDir",XingJiangTemplateDir,"xingJiangExePath",XingJiangExePath,"xingJiangTargetBin",XingJiangTargetBin,"xingJiangAutoPushRender",XingJiangAutoPushRender,"xingJiangAutoImportOutputs",XingJiangAutoImportOutputs,"xingJiangAutoStartBatch",XingJiangAutoStartBatch,"freezeTemplateEnabledDefault",FreezeTemplateEnabledDefault,"freezeVideoTrackDefault",FreezeVideoTrackDefault,"freezeAudioTrackModeDefault",FreezeAudioTrackModeDefault,"freezeAudioTrackIndexDefault",FreezeAudioTrackIndexDefault,"freezeAudioTrackNameDefault",FreezeAudioTrackNameDefault,"freezeAudioAllowCreateDefault",FreezeAudioAllowCreateDefault,"freezeDurationModeDefault",FreezeDurationModeDefault));}
+        Dictionary<string,object> Values(){return Data.Obj(Data.Map("jianyingSource",JianyingSource,"jianyingManuscripts",JianyingManuscripts,"jianyingOutput",JianyingOutput,"windowManagement",WindowManagement,"theme",Theme,"alwaysOnTop",AlwaysOnTop,"importShortcut",ImportShortcut,"freezeShortcut",FreezeShortcut,"freezeConfigDirectory",FreezeConfigDirectory,"lastDirectory",LastDirectory,"runtime",RuntimePath,"projects",Projects,"xingJiangProjectsRoot",XingJiangProjectsRoot,"xingJiangTemplateDir",XingJiangTemplateDir,"xingJiangExePath",XingJiangExePath,"xingJiangTargetBin",XingJiangTargetBin,"xingJiangAutoPushRender",XingJiangAutoPushRender,"xingJiangAutoImportOutputs",XingJiangAutoImportOutputs,"xingJiangAutoStartBatch",XingJiangAutoStartBatch,"freezeTemplateEnabledDefault",FreezeTemplateEnabledDefault,"freezeVideoTrackDefault",FreezeVideoTrackDefault,"freezeAudioTrackModeDefault",FreezeAudioTrackModeDefault,"freezeAudioTrackIndexDefault",FreezeAudioTrackIndexDefault,"freezeAudioTrackNameDefault",FreezeAudioTrackNameDefault,"freezeAudioAllowCreateDefault",FreezeAudioAllowCreateDefault,"freezeDurationModeDefault",FreezeDurationModeDefault,"scriptOverlayFile",ScriptOverlayFile,"scriptOverlayEpisode",ScriptOverlayEpisode,"scriptSearchDirs",ScriptSearchDirs,"scriptOverlayOcrModel",ScriptOverlayOcrModel,"scriptOverlayOpacity",ScriptOverlayOpacity,"scriptOverlayFontMode",ScriptOverlayFontMode,"scriptOverlayShowOcr",ScriptOverlayShowOcr,"scriptOverlayAutoEpisode",ScriptOverlayAutoEpisode,"scriptOverlayBilingualMode",ScriptOverlayBilingualMode,"scriptOverlayFocusMode",ScriptOverlayFocusMode,"scriptOverlayExcludeCapture",ScriptOverlayExcludeCapture,"scriptOverlayRegionX",ScriptOverlayRegionX,"scriptOverlayRegionY",ScriptOverlayRegionY,"scriptOverlayRegionW",ScriptOverlayRegionW,"scriptOverlayRegionH",ScriptOverlayRegionH,"scriptOverlayHasPos",ScriptOverlayHasPos,"scriptOverlayWinX",ScriptOverlayWinX,"scriptOverlayWinY",ScriptOverlayWinY,"scriptOverlayWinW",ScriptOverlayWinW,"scriptOverlayWinH",ScriptOverlayWinH,"scriptOverlayFocusW",ScriptOverlayFocusW,"scriptPreviewHasPos",ScriptPreviewHasPos,"scriptPreviewFollowMatch",ScriptPreviewFollowMatch,"scriptPreviewShowEnglish",ScriptPreviewShowEnglish,"scriptPreviewTopMost",ScriptPreviewTopMost,"scriptPreviewWinX",ScriptPreviewWinX,"scriptPreviewWinY",ScriptPreviewWinY,"scriptPreviewWinW",ScriptPreviewWinW,"scriptPreviewWinH",ScriptPreviewWinH));}
         internal object Project(string id){object value;return Projects.TryGetValue(id,out value)?value:Data.Map();}
     }
     internal sealed class BackendCommandException:InvalidOperationException {
@@ -86,7 +123,7 @@ namespace Xiaolu.Desktop {
         internal ResolveBackend(Settings preferences){settings=preferences;recovery=new SyncRecovery(Send,()=>generation,WriteLog);}
         internal static void Extract(){
             Directory.CreateDirectory(Payload);Directory.CreateDirectory(Logs);
-            foreach(string name in new[]{"bootstrap.lua","bridge.lua","core.lua","json.lua","video_overlay.lua","freeze_frame.lua","freeze_template.lua","audio_stems.lua","timeline_qc.lua","subtitle_jobs.lua","cut_handles.lua","bin_sort.lua","episode_duration.lua","episode_scene_cuts.lua","BatchMediaCopy.ps1","toolbox-icon.ico"}){
+            foreach(string name in new[]{"bootstrap.lua","bridge.lua","core.lua","json.lua","video_overlay.lua","freeze_frame.lua","freeze_template.lua","audio_stems.lua","timeline_qc.lua","subtitle_jobs.lua","cut_handles.lua","bin_sort.lua","episode_duration.lua","episode_scene_cuts.lua","BatchMediaCopy.ps1","SubtitleInsertMenu.exe","toolbox-icon.ico"}){
                 using(var input=Assembly.GetExecutingAssembly().GetManifestResourceStream("Payload."+name)){
                     if(input==null)throw new IOException("缺少程序组件："+name);
                     byte[] bytes;using(var ms=new MemoryStream()){input.CopyTo(ms);bytes=ms.ToArray();}
@@ -111,24 +148,31 @@ namespace Xiaolu.Desktop {
                 }
             }
         }
-        internal static string DetectRuntime(string configured){
+        static string PrepareRuntime(string configured){
             var candidates=new List<string>();if(!String.IsNullOrWhiteSpace(configured))candidates.Add(configured);
-            foreach(var process in Process.GetProcessesByName("Resolve")){try{candidates.Add(Path.Combine(Path.GetDirectoryName(process.MainModule.FileName),"fuscript.exe"));}catch{}finally{process.Dispose();}}
+            var livePids=new HashSet<int>(ResolveReadinessGate.FindLiveSystemProcessIds());
+            if(livePids.Count==0)throw new InvalidOperationException("达芬奇尚未启动，界面可以继续使用；启动达芬奇后将自动连接。");
+            var procs=Process.GetProcessesByName("Resolve");
+            foreach(var process in procs.OrderByDescending(p=>livePids.Contains(p.Id))){try{candidates.Add(Path.Combine(Path.GetDirectoryName(process.MainModule.FileName),"fuscript.exe"));}catch{}finally{process.Dispose();}}
             string lib=Environment.GetEnvironmentVariable("RESOLVE_SCRIPT_LIB");if(!String.IsNullOrEmpty(lib))candidates.Add(Path.Combine(Path.GetDirectoryName(lib),"fuscript.exe"));
             candidates.Add(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles),@"Blackmagic Design\DaVinci Resolve\fuscript.exe"));candidates.Add(@"D:\dfq\fuscript.exe");
-            return candidates.FirstOrDefault(File.Exists);
+            string runtime=candidates.FirstOrDefault(File.Exists);
+            if(runtime==null)throw new InvalidOperationException("未找到达芬奇脚本运行库，请在设置中选择 fuscript.exe。");
+            Extract();
+            return runtime;
         }
         void WriteLog(string line){
             if(line==null||logStem==null)return;line=DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss.fff")+" "+line;
             try{lock(logLock){LogFile=LogStore.Append(LogFile,logStem,line);if(DateTime.UtcNow>=nextCleanup){LogStore.Cleanup(new[]{Logs},LogFile,DateTime.Now);nextCleanup=DateTime.UtcNow.AddHours(1);}}}catch{}
         }
-        void Start(){
+        internal bool IsRunning { get { var child=worker; return child!=null&&!child.HasExited; } }
+        async Task StartAsync(){
             if(worker!=null&&!worker.HasExited)return;
             if(worker!=null){worker.Dispose();worker=null;}
             if(disposed)throw new ObjectDisposedException("ResolveBackend");
-            var processes=Process.GetProcessesByName("Resolve");bool running=processes.Length>0;foreach(var process in processes)process.Dispose();
-            if(!running)throw new InvalidOperationException("达芬奇尚未启动，界面可以继续使用；启动达芬奇后将自动连接。");
-            Extract();string runtime=DetectRuntime(settings.RuntimePath);if(runtime==null)throw new InvalidOperationException("未找到达芬奇脚本运行库，请在设置中选择 fuscript.exe。");
+            string configured=settings.RuntimePath;
+            string runtime=await Task.Run(()=>PrepareRuntime(configured));
+            if(disposed)throw new ObjectDisposedException("ResolveBackend");
             logStem=Path.Combine(Logs,"run-"+DateTime.Now.ToString("yyyyMMdd-HHmmss-fff"));LogFile=logStem+".txt";
             var info=new ProcessStartInfo(runtime,"-l lua \""+Path.Combine(Payload,"bootstrap.lua")+"\""){
                 UseShellExecute=false,CreateNoWindow=true,RedirectStandardInput=true,RedirectStandardOutput=true,RedirectStandardError=true,StandardOutputEncoding=Encoding.UTF8,StandardErrorEncoding=Encoding.UTF8,WorkingDirectory=Path.GetDirectoryName(runtime)};
@@ -172,7 +216,7 @@ namespace Xiaolu.Desktop {
                     Directory.CreateDirectory(DeliveryReports.Root);
                     Data.Obj(args)["reportRoot"]=DeliveryReports.Root;
                 }
-                Start();return await recovery.Execute(action,projectId??"",args??Data.Map());
+                await StartAsync();return await recovery.Execute(action,projectId??"",args??Data.Map());
             }finally{gate.Release();}
         }
         async Task<object> Send(string action,string projectId,object args){

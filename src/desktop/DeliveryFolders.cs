@@ -14,6 +14,8 @@ namespace Xiaolu.Desktop {
         public string second {get;set;}
         public string preset {get;set;}
         public bool enabled {get;set;}
+        internal string ExportDirectory(bool dual){return dual&&String.IsNullOrWhiteSpace(first)?second:first;}
+        internal bool CopyToSecond(bool dual){return dual&&!String.IsNullOrWhiteSpace(first)&&!String.IsNullOrWhiteSpace(second);}
         internal bool Render {get{return DeliveryFolders.IsRender(key);}}
         internal string Title {get{return DeliveryFolders.Titles[key];}}
         internal DeliveryItem(string kind){key=kind;first=second=preset="";enabled=true;}
@@ -24,6 +26,12 @@ namespace Xiaolu.Desktop {
 
     internal static class DeliveryFolders {
         internal static readonly string[] Keys={"master","720","clean","nomusic","srt","drt","media"};
+        internal static readonly string[] MergeableKeys={"drt","srt","media"};
+        internal static string[] NormalizeMergeKeys(IEnumerable<string> keys){
+            if(keys==null)return new[]{"drt","media"};
+            var set=new HashSet<string>(keys.Where(k=>MergeableKeys.Contains(k)));
+            return MergeableKeys.Where(set.Contains).ToArray();
+        }
         internal static readonly Dictionary<string,string> Titles=new Dictionary<string,string>{
             {"master","完整成片"},{"720","720p 压缩版"},{"clean","无字幕有音乐"},{"nomusic","无音乐版"},
             {"srt","字幕 SRT"},{"drt","时间线 DRT"},{"media","已用素材"}
@@ -48,7 +56,7 @@ namespace Xiaolu.Desktop {
                 return Has(value,"成片","正片","成品","完整版","最终版","有字幕有音乐","有字有音乐","有字有乐")?75:0;
             }
             if(Has(value,"成片","正片","有字幕","带字幕","有字有乐"))return 0;
-            if(key=="media"&&Has(value,"音乐音效打包","音乐音效包","音效音乐打包","音乐与音效打包","音乐及音效打包","bgm音效打包"))return 90;
+            if(key=="media"&&Has(value,"音乐音效打包","音乐音效包","音效音乐打包","音乐与音效打包","音乐及音效打包","bgm音效打包","工程打包","工程包","项目打包","工程文件"))return 90;
             if(key=="drt"&&(value=="timeline"||value=="timelines"||value=="时间轴"))return 90;
             if(key=="srt"&&(value=="subtitles"||value=="subtitle"))return 90;
             return ExportDirectoryMatcher.ScoreName(name,key);
@@ -104,7 +112,7 @@ namespace Xiaolu.Desktop {
             }
             return path;
         }
-        internal static void Validate(DeliveryItem[] rows,bool dual,string reportRoot){
+        internal static void Validate(DeliveryItem[] rows,bool dual,string reportRoot,bool merge=false,string[] mergeKeys=null){
             if(rows.Length==0)throw new IOException("请至少勾选一项交付内容。");
             var paths=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             var mirrors=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -112,9 +120,11 @@ namespace Xiaolu.Desktop {
             var renderSecond=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             foreach(var r in rows){
                 if(r.Render&&String.IsNullOrEmpty(r.preset))throw new IOException("请为“"+r.Title+"”选择达芬奇渲染预设。");
+                if(dual&&String.IsNullOrWhiteSpace(r.first)&&String.IsNullOrWhiteSpace(r.second))throw new IOException("请为“"+r.Title+"”至少选择一个交付地址。");
                 foreach(bool secondary in dual?new[]{false,true}:new[]{false}){
                     string label=r.Title+"的第"+(secondary?"二":"一")+"地址";
                     string path=secondary?r.second:r.first;
+                    if(dual&&String.IsNullOrWhiteSpace(path))continue;
                     if(String.IsNullOrWhiteSpace(path))throw new IOException("请选择"+label+"。");
                     path=Absolute(path);
                     if(!Directory.Exists(path))throw new IOException(label+"无法访问："+path);
@@ -125,6 +135,20 @@ namespace Xiaolu.Desktop {
                 }
             }
             if(paths.Overlaps(mirrors))throw new IOException("两个交付地址指向同一输出目录，请分别选择。");
+            if(merge){
+                var active=new HashSet<string>(NormalizeMergeKeys(mergeKeys));
+                var merged=rows.Where(r=>active.Contains(r.key)).ToArray();
+                if(merged.Length>1){
+                    string firstId=String.IsNullOrWhiteSpace(merged[0].first)?"":DirectoryKey(merged[0].first);
+                    string secondId=dual&&!String.IsNullOrWhiteSpace(merged[0].second)?DirectoryKey(merged[0].second):"";
+                    for(int i=1;i<merged.Length;i++){
+                        string curFirst=String.IsNullOrWhiteSpace(merged[i].first)?"":DirectoryKey(merged[i].first);
+                        string curSecond=dual&&!String.IsNullOrWhiteSpace(merged[i].second)?DirectoryKey(merged[i].second):"";
+                        if(!String.Equals(firstId,curFirst,StringComparison.OrdinalIgnoreCase)||!String.Equals(secondId,curSecond,StringComparison.OrdinalIgnoreCase))
+                            throw new IOException("合并模式下的勾选项目需要使用相同的交付地址，请重新选择任一项地址同步。");
+                    }
+                }
+            }
         }
     }
 }

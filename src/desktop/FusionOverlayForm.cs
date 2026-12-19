@@ -28,7 +28,20 @@ namespace Xiaolu.Desktop {
             return path;
         }
 
-        void BuildFusionOverlayPage(Form dialog,Panel page,List<Timeline> selected,string project,SoftButton mediaTab,SoftButton close){
+        async Task<object> ApplyFusionPlan(string project,string confirmed,Dictionary<string,Size> canvases){
+            string comp=null;
+            try{
+                string folder=Path.Combine(ResolveBackend.Root,"work");
+                Directory.CreateDirectory(folder);
+                comp=Path.Combine(folder,Guid.NewGuid().ToString("N")+".comp");
+                var carriers=canvases.ToDictionary(pair=>pair.Key,pair=>FusionCarrier(pair.Value.Width,pair.Value.Height));
+                return await Backend.Call("fusion_overlay_apply",project,Data.Map("token",confirmed,"compPath",comp,"carriers",carriers));
+            }finally{
+                try{if(comp!=null)File.Delete(comp);}catch(IOException){}catch(UnauthorizedAccessException){}
+            }
+        }
+
+        Func<bool,Task<object>> BuildFusionOverlayPage(Form dialog,Panel page,List<Timeline> selected,string project,SoftButton mediaTab,SoftButton close){
             var layout=UI.Stack(page,48,48,54,0,72,50);
             layout.Padding=Padding.Empty;
             var source=UI.Combo(370);
@@ -49,7 +62,7 @@ namespace Xiaolu.Desktop {
             var apply=UI.Button("铺满 AI 标记",null,158,true);
             var reload=UI.Button("读取标题",null,120);
             var status=new Label{Dock=DockStyle.Fill,Text="请选择已经放好 Fusion 标题的模板时间线。",AutoEllipsis=true};
-            var note=new Label{Dock=DockStyle.Fill,Text="支持静态 Text+ 标题。已铺满的时间线会跳过，有缺口时只补缺少的段落，保留已有标记。"};
+            var note=new Label{Dock=DockStyle.Fill,Text="选好静态 Text+ 模板后，回「视频／图片」勾选「同时铺 AI 标记」，即可随超清视频一起上轨。也可以在本页单独补标记。"};
             bool running=false;
             int width=0,height=0;
             string token="";
@@ -89,6 +102,13 @@ namespace Xiaolu.Desktop {
             source.SelectedIndexChanged+=async(s,e)=>await read();
             reload.Click+=async(s,e)=>await read();
             title.SelectedIndexChanged+=(s,e)=>reset();
+            Func<bool,Task<object>> plan=afterVideo=>{
+                var timeline=source.SelectedItem as Timeline;
+                var clip=title.SelectedItem as FusionTitleChoice;
+                if(timeline==null||clip==null)throw new InvalidOperationException("请先在「AI 标记」选择模板时间线和标题，再返回视频页。");
+                    return Backend.Call("fusion_overlay_preview",project,Data.Map("timelineId",timeline.Id,"clipId",clip.Id,
+                        "afterVideo",afterVideo,"ids",selected.Select(t=>t.Id).ToArray(),"width",width,"height",height,"carrier",FusionCarrier(width,height)));
+            };
             preview.Click+=async(s,e)=>{
                 var timeline=source.SelectedItem as Timeline;
                 var clip=title.SelectedItem as FusionTitleChoice;
@@ -97,8 +117,7 @@ namespace Xiaolu.Desktop {
                 try{
                     CheckContext(project);
                     status.Text="正在检查每集的分辨率、目标轨道和时长…";
-                    var result=await Backend.Call("fusion_overlay_preview",project,Data.Map("timelineId",timeline.Id,"clipId",clip.Id,
-                        "ids",selected.Select(t=>t.Id).ToArray(),"width",width,"height",height,"carrier",FusionCarrier(width,height)));
+                    var result=await plan(false);
                     foreach(var item in Data.Items(Data.Get(result,"rows"))){
                         var row=rows[Data.Text(item,"id")];
                         int track=Data.Number(item,"track");
@@ -124,16 +143,12 @@ namespace Xiaolu.Desktop {
             };
             apply.Click+=async(s,e)=>{
                 if(running||token=="")return;
-                string confirmed=token,comp=null;
+                string confirmed=token;
                 token="";running=true;update();
                 try{
                     CheckContext(project);
-                    string folder=Path.Combine(ResolveBackend.Root,"work");
-                    Directory.CreateDirectory(folder);
-                    comp=Path.Combine(folder,Guid.NewGuid().ToString("N")+".comp");
                     status.Text="正在铺满 AI 标记…";
-                    var carriers=targetCanvases.ToDictionary(pair=>pair.Key,pair=>FusionCarrier(pair.Value.Width,pair.Value.Height));
-                    var result=await Backend.Call("fusion_overlay_apply",project,Data.Map("token",confirmed,"compPath",comp,"carriers",carriers));
+                    var result=await ApplyFusionPlan(project,confirmed,targetCanvases);
                     var applied=Data.Items(Data.Get(result,"results")).ToArray();
                     var processed=new HashSet<string>(applied.Select(x=>Data.Text(x,"id")));
                     foreach(var item in applied)rows[Data.Text(item,"id")].Cells[2].Value=Data.Text(item,"message");
@@ -143,7 +158,6 @@ namespace Xiaolu.Desktop {
                     Notify("AI 标记",status.Text);
                 }catch(Exception error){status.Text=error.Message;}
                 finally{
-                    try{if(comp!=null&&File.Exists(comp))File.Delete(comp);}catch(IOException){}catch(UnauthorizedAccessException){}
                     running=false;update();
                 }
             };
@@ -158,6 +172,22 @@ namespace Xiaolu.Desktop {
             };
             dialog.FormClosing+=(s,e)=>{if(running)e.Cancel=true;};
             update();
+            return async previewOnly=>{
+                var value=await plan(previewOnly);
+                var plans=Data.Items(Data.Get(value,"rows"));
+                var blocked=plans.FirstOrDefault(x=>!Data.Bool(x,"covered")&&Data.Number(x,"track")==0);
+                if(blocked!=null)throw new InvalidOperationException(Data.Text(blocked,"name")+"："+Data.Text(blocked,"message"));
+                if(previewOnly||Data.Number(value,"ready")==0)return value;
+                var canvases=new Dictionary<string,Size>();
+                foreach(var row in plans.Where(x=>Data.Bool(x,"adjustCanvas"))){
+                    var size=new Size(Data.Number(row,"width"),Data.Number(row,"height"));
+                    canvases[size.Width+"x"+size.Height]=size;
+                }
+                var applied=await ApplyFusionPlan(project,Data.Text(value,"token"),canvases);
+                Data.Obj(applied)["results"]=Data.Items(Data.Get(applied,"results"))
+                    .Concat(plans.Where(x=>Data.Bool(x,"covered"))).ToArray();
+                return applied;
+            };
         }
     }
 }

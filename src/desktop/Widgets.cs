@@ -254,7 +254,7 @@ namespace Xiaolu.Desktop {
                         outer.RowStyles[outerRow].Height=sum;changed=true;
                     }
                 }
-                if(changed){table.PerformLayout();if(outer!=null)outer.PerformLayout();}
+                if(changed){table.PerformLayout();if(outer!=null)outer.PerformLayout();if(IsHandleCreated)BeginInvoke((Action)(()=>{if(!IsDisposed){table.PerformLayout();if(outer!=null&&!outer.IsDisposed)outer.PerformLayout();}}));}
             }finally{syncing=false;}
         }
     }

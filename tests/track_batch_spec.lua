@@ -53,4 +53,10 @@ indices,targets=M.track_switch_plan('1，2-3,2','')
 check(#indices==3 and targets[1]==true and targets[3]==true,'Chinese commas and deduplicated ranges accepted')
 indices,targets=M.track_switch_plan('','1-2')
 check(#indices==2 and targets[1]==false and targets[2]==false,'one empty group permits close-only rules')
+beforeEnumerated,beforeWrites=enumerated,writes
+local mismatched={timeline=entries[2].timeline,timelineId=entries[1].timelineId}
+check(not pcall(M.track_apply,project,{mismatched},'audio',{1},false),'active timeline ID cannot authorize writes to another proxy')
+check(writes==beforeWrites and enumerated==beforeEnumerated,'mismatched active entry stops before writes')
+result={M.track_apply(project,{entries[2]},'audio',{1},true)}
+check(result[2].unchanged==1 and enumerated-beforeEnumerated==15 and current==entries[1].timeline,'inactive single selection still validates membership and restores the previous timeline')
 print('PASS '..checks..' batched track checks')
