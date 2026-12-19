@@ -699,7 +699,7 @@ namespace Xiaolu.Desktop {
             return 0.0;
         }
 
-        static char TrailingSentencePunct(string text) {
+        internal static char TrailingSentencePunct(string text) {
             if (String.IsNullOrWhiteSpace(text)) return '\0';
             string s = text.Trim();
             for (int i = s.Length - 1; i >= 0; i--) {

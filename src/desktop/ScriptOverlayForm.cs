@@ -1128,7 +1128,7 @@ namespace Xiaolu.Desktop {
                             epCombo.SelectedItem = line.Ep;
                         monitor.SetAnchorLine(line.LineIndex);
                         ApplyMonitorStatus(new ScriptOcrStatus {
-                            State = ScriptWatchState.Matched,
+                            State = ScriptWatchState.Matched, ManualAnchor = true,
                             OcrText = !String.IsNullOrEmpty(line.En) ? line.En : line.Zh,
                             Match = new ScriptMatchResult {
                                 Line = line,
@@ -1164,6 +1164,8 @@ namespace Xiaolu.Desktop {
 
         internal void ApplyMonitorStatus(ScriptOcrStatus status) {
             if (IsDisposed || status == null) return;
+            if (status.State == ScriptWatchState.Matched && status.Match != null && scriptDoc != null &&
+                (previewForm == null || previewForm.IsDisposed)) EnsurePreviewForm();
             currentStatus = status;
             if (previewForm != null && !previewForm.IsDisposed) {
                 previewForm.ApplyMonitorStatus(status);
@@ -1464,15 +1466,14 @@ namespace Xiaolu.Desktop {
                         var line = st.Match.Line;
                         string speaker = String.IsNullOrEmpty(line.Speaker) ? "旁白" : line.Speaker;
                         string tag = String.IsNullOrEmpty(line.Tag) ? "开口" : line.Tag;
-                        string metaText = narrow
-                            ? ((int)Math.Round(st.Match.Score)) + "%"
-                            : ((String.IsNullOrEmpty(line.Ep) ? "" : line.Ep + " · ") + ((int)Math.Round(st.Match.Score)) + "%");
+                        string matchText = st.ManualAnchor ? "手动定位" : st.Proof != null ? st.Proof.Label : "已定位";
+                        string metaText = (narrow || String.IsNullOrEmpty(line.Ep) ? "" : line.Ep + " · ") + matchText;
                         if (owner.clickThrough) metaText = owner.hotkeyAvailable ? "穿透 · Alt+L" : "穿透";
 
                         Size metaSz = TextRenderer.MeasureText(g, metaText, hintFont, Size.Empty, TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix);
                         int metaW = Math.Min(owner.S(145), metaSz.Width + owner.S(4));
                         Rectangle metaRect = new Rectangle(Width - padX - metaW, rowY, metaW, rowH);
-                        TextRenderer.DrawText(g, metaText, hintFont, metaRect, p.Muted, TextFormatFlags.Right | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
+                        TextRenderer.DrawText(g, metaText, hintFont, metaRect, st.Proof != null && st.Proof.NeedsReview ? Color.FromArgb(253, 218, 120) : p.Muted, TextFormatFlags.Right | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
 
                         Size badgeTextSz = TextRenderer.MeasureText(g, tag, badgeFont, Size.Empty, TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix);
                         int dotSz = owner.S(7);

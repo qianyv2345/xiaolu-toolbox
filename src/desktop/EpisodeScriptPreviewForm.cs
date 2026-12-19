@@ -21,6 +21,12 @@ namespace Xiaolu.Desktop {
             internal int EpisodeSeq;
             internal int EpisodeTotal;
             internal bool IsVisited;
+            internal ScriptProof Proof;
+            internal ScriptMatchMode Language;
+            internal int DetailHeight;
+            internal string Missing { get { return Review ? Proof.MissingText : ""; } }
+            internal bool Review { get { return Proof != null && Proof.NeedsReview; } }
+            internal void ResetProof() { Proof = null; LayoutWidth = 0; }
             internal bool IsActive;
             internal bool IsGap;
             internal int ZhHeight;
@@ -55,6 +61,7 @@ namespace Xiaolu.Desktop {
         readonly Dictionary<string, List<PreviewEntry>> episodeEntries = new Dictionary<string, List<PreviewEntry>>(StringComparer.Ordinal);
         bool listDirty;
         int displayedVisited;
+        internal int ReviewCount { get; private set; }
         bool suppressingEpisodeChange;
         bool autoSizing;
         bool allowRealClose;
@@ -147,8 +154,8 @@ namespace Xiaolu.Desktop {
             tip.SetToolTip(btnBilingual, "在列表中同时显示英文原文，便于检查多句/漏句");
             btnBilingual.Click += (s, e) => SetShowEnglish(!showEnglish);
 
-            btnGapsOnly = new SoftButton { Text = "疑漏/未对", Margin = Padding.Empty };
-            tip.SetToolTip(btnGapsOnly, "仅看尚未匹配到及疑漏的台词");
+            btnGapsOnly = new SoftButton { Text = "待复核", Margin = Padding.Empty };
+            tip.SetToolTip(btnGapsOnly, "查看疑错、分段未核完、疑漏和未对台词，保留当前行");
             btnGapsOnly.Click += (s, e) => SetOnlyUnmatched(!onlyUnmatched);
 
             btnClearVisited = new SoftButton { Text = "清空已对", Margin = Padding.Empty };
@@ -287,6 +294,7 @@ namespace Xiaolu.Desktop {
             headerPanel.BackColor = hudPalette.Background;
             controlsPanel.BackColor = hudPalette.Background;
             bannerPanel.BackColor = hudPalette.Surface;
+            listPanel.EndSelection();
             listPanel.BackColor = hudPalette.Background;
             hudPalette.Apply(headerPanel);
             hudPalette.Apply(controlsPanel);
@@ -507,6 +515,7 @@ namespace Xiaolu.Desktop {
 
         internal void ClearVisitedMarks() {
             foreach (var entry in SelectedEntries()) {
+                entry.ResetProof();
                 visitedLineIndices.Remove(entry.Line.LineIndex);
                 if (entry.Line.LineIndex == activeLineIndex) activeLineIndex = -1;
             }
@@ -524,7 +533,7 @@ namespace Xiaolu.Desktop {
                 allEntries.Clear();
                 episodeEntries.Clear();
                 listPanel.ResetEntries();
-                displayedVisited = 0;
+                displayedVisited = ReviewCount = 0;
                 if (document != null) {
                     foreach (var line in document.Lines) {
                         string key = String.IsNullOrEmpty(line.Ep) ? "未分集" : line.Ep;
@@ -576,14 +585,29 @@ namespace Xiaolu.Desktop {
             lastStatus = status;
             if (status.State == ScriptWatchState.Matched && status.Match != null && status.Match.Line != null) {
                 int nextIdx = status.Match.Line.LineIndex;
-                bool isNew = activeLineIndex != nextIdx || !visitedLineIndices.Contains(nextIdx);
+                bool changed = false;
+                if (!status.ManualAnchor && nextIdx >= 0 && nextIdx < allEntries.Count &&
+                    ReferenceEquals(allEntries[nextIdx].Line, status.Match.Line)) {
+                    var entry = allEntries[nextIdx];
+                    var mode = status.Match.Mode;
+                    var proof = entry.Proof == null || entry.Language != mode
+                        ? new ScriptProof(entry.Line, mode == ScriptMatchMode.ChineseOnly) : entry.Proof;
+                    if (proof.Update(status.OcrText)) {
+                        entry.Language = mode;
+                        entry.Proof = proof;
+                        entry.LayoutWidth = 0;
+                        changed = true;
+                    }
+                    status.Proof = entry.Proof;
+                }
+                bool isNew = changed || activeLineIndex != nextIdx || !visitedLineIndices.Contains(nextIdx);
                 activeLineIndex = nextIdx;
                 visitedLineIndices.Add(nextIdx);
                 if (isNew) {
                     if (document != null && !String.IsNullOrEmpty(status.Match.Line.Ep) &&
                         SelectedEpisode != "全部集数" && SelectedEpisode != status.Match.Line.Ep) {
                         SyncEpisode(status.Match.Line.Ep);
-                    } else if (!Visible || listDirty || onlyUnmatched) {
+                    } else if (changed || !Visible || listDirty || onlyUnmatched) {
                         RebuildList(followMatch);
                     } else {
                         RefreshMarks();
@@ -627,7 +651,7 @@ namespace Xiaolu.Desktop {
 
         void RefreshMarks() {
             string episode = SelectedEpisode;
-            displayedVisited = 0;
+            displayedVisited = ReviewCount = 0;
             int gaps = 0;
             foreach (var pair in episodeEntries) {
                 if (episode != "全部集数" && episode != pair.Key) continue;
@@ -639,7 +663,8 @@ namespace Xiaolu.Desktop {
                     entry.IsActive = entry.Line.LineIndex == activeLineIndex;
                     entry.IsGap = false;
                     if (!entry.IsVisited) continue;
-                    displayedVisited++;
+                    if (entry.Review) ReviewCount++;
+                    else displayedVisited++;
                     if (last < 0) first = index;
                     last = index;
                 }
@@ -662,7 +687,7 @@ namespace Xiaolu.Desktop {
             if (onlyUnmatched || query.Length > 0) {
                 built = new List<PreviewEntry>();
                 foreach (var entry in selected) {
-                    if (onlyUnmatched && entry.IsVisited && !entry.IsActive) continue;
+                    if (onlyUnmatched && entry.IsVisited && !entry.Review && !entry.IsActive) continue;
                     var line = entry.Line;
                     if (query.Length > 0 && (line.Speaker ?? "").IndexOf(query, StringComparison.OrdinalIgnoreCase) < 0 &&
                         (line.Tag ?? "").IndexOf(query, StringComparison.OrdinalIgnoreCase) < 0 &&
@@ -693,19 +718,26 @@ namespace Xiaolu.Desktop {
         void ToggleVisitedEntry(PreviewEntry entry) {
             if (entry == null || entry.Line == null) return;
             int idx = entry.Line.LineIndex;
-            if (visitedLineIndices.Contains(idx)) visitedLineIndices.Remove(idx);
+            bool wasReviewed = entry.IsVisited && !entry.Review;
+            entry.ResetProof();
+            if (wasReviewed) visitedLineIndices.Remove(idx);
             else visitedLineIndices.Add(idx);
             RebuildList(false);
         }
 
-        void ShowEntryContextMenu(PreviewEntry entry, Point screenPt) {
+        void ShowEntryContextMenu(PreviewEntry entry, Point screenPt, string selection = "") {
             if (entry == null || entry.Line == null) return;
             selectedLineIndex = entry.Line.LineIndex;
             listPanel.Invalidate();
 
             rowMenu.Items.Clear();
+            if (selection.Length > 0)
+                rowMenu.Items.Add("复制选中文字", null, (s, e) => CopySafe(selection));
+            string missing = entry.Missing;
+            if (!String.IsNullOrEmpty(missing))
+                rowMenu.Items.Add("复制待补原文", null, (s, e) => CopySafe(missing));
             rowMenu.Items.Add("从本行继续匹配（设为当前锚点）", null, (s, e) => ActivateEntry(entry, true));
-            rowMenu.Items.Add(entry.IsVisited ? "取消「已对 ✓」标记" : "手动标记为「已对 ✓」", null, (s, e) => ToggleVisitedEntry(entry));
+            rowMenu.Items.Add(entry.IsVisited && !entry.Review ? "取消「已对 ✓」标记" : "手动标记为「已对 ✓」", null, (s, e) => ToggleVisitedEntry(entry));
             rowMenu.Items.Add(new ToolStripSeparator());
             if (!String.IsNullOrEmpty(entry.Line.Zh)) {
                 rowMenu.Items.Add("复制中文台词", null, (s, e) => CopySafe(entry.Line.Zh));
@@ -720,9 +752,15 @@ namespace Xiaolu.Desktop {
             rowMenu.Show(screenPt);
         }
 
-        static void CopySafe(string text) {
+        internal Action<string> WriteClipboard = Clipboard.SetText;
+
+        void CopySafe(string text) {
             if (String.IsNullOrEmpty(text)) return;
-            try { Clipboard.SetText(text); } catch { }
+            string message;
+            try { WriteClipboard(text); message = "已复制"; }
+            catch (ExternalException) { message = "剪贴板正忙，请重试"; }
+            Point point = listPanel.PointToClient(Cursor.Position);
+            tip.Show(message, listPanel, point.X + S(6), point.Y - S(30), 1000);
         }
 
         void AttachDragHandlers(Control surface) {
@@ -794,8 +832,9 @@ namespace Xiaolu.Desktop {
 
                     int left = padX + tSz.Width + owner.S(8);
                     int gapBadgeW = 0;
-                    if (gaps > 0 && maxRight - left > owner.S(90)) {
-                        string gText = "疑漏 " + gaps;
+                    if (gaps + owner.ReviewCount > 0 && maxRight - left > owner.S(90)) {
+                        string gText = (owner.ReviewCount > 0 ? "待核 " + owner.ReviewCount : "") +
+                            (gaps > 0 ? " 疑漏 " + gaps : "");
                         Size gSz = TextRenderer.MeasureText(g, gText, sf, Size.Empty, TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix);
                         gapBadgeW = gSz.Width + owner.S(12);
                         int bh = owner.S(20);
@@ -860,7 +899,7 @@ namespace Xiaolu.Desktop {
                 int dotSz = owner.S(7);
                 Color dotCol = p.Muted;
                 Color textCol = p.Muted;
-                string text = "对照模式 · OCR 命中自动标 ✓，中间跳漏行会提示「疑漏」";
+                string text = "点「待复核」查看疑错、分段、疑漏和未对台词";
 
                 var st = owner.lastStatus;
                 if (st != null && st.State == ScriptWatchState.Unmatched && !String.IsNullOrWhiteSpace(st.OcrText)) {
@@ -893,6 +932,73 @@ namespace Xiaolu.Desktop {
             int dragStartMouseY;
             int dragStartScrollY;
 
+            // Reuse one native read-only editor so drag selection and Ctrl+C work
+            // without creating a separate window for every line of the script.
+            readonly TextBox reader = new TextBox {
+                BorderStyle = BorderStyle.None, ReadOnly = true, Multiline = true,
+                WordWrap = true, TabStop = false, Visible = false, HideSelection = false
+            };
+            PreviewEntry reading;
+            Font readerFont;
+            [DllImport("user32.dll", EntryPoint = "SendMessageW")]
+            static extern IntPtr SendMouse(IntPtr hwnd, int msg, IntPtr buttons, IntPtr point);
+
+            internal void EndSelection() {
+                reader.Hide();
+                reading = null;
+            }
+
+            protected override void Dispose(bool disposing) {
+                if (disposing && readerFont != null) { readerFont.Dispose(); readerFont = null; }
+                base.Dispose(disposing);
+            }
+
+            Rectangle CopyBounds(PreviewEntry entry) {
+                return new Rectangle(owner.S(46), entry.TopY - scrollY + entry.Height - owner.S(32), owner.S(108), owner.S(24));
+            }
+
+            Rectangle TextBounds(PreviewEntry entry, Point pt, out string text, out bool zh) {
+                int y = entry.TopY - scrollY + owner.S(7) + owner.S(22) + owner.S(3);
+                int left = owner.S(46), width = ClientSize.Width - owner.S(20) - owner.S(12) - owner.S(46);
+                for (int i = 0; i < 2; i++) {
+                    int h = i == 0 ? entry.ZhHeight : entry.EnHeight;
+                    if (h == 0) continue;
+                    var bounds = new Rectangle(left, y, width, h + owner.S(3));
+                    if (bounds.Contains(pt)) {
+                        zh = i == 0;
+                        text = zh ? entry.Line.Zh : entry.Line.En;
+                        return bounds;
+                    }
+                    y += h + owner.S(4);
+                }
+                text = "";
+                zh = false;
+                return Rectangle.Empty;
+            }
+
+            void StartSelection(PreviewEntry entry, Point pt) {
+                string text;
+                bool zh;
+                var bounds = TextBounds(entry, pt, out text, out zh);
+                if (bounds.IsEmpty) return;
+                reading = entry;
+                var palette = owner.hudPalette;
+                reader.BackColor = entry.IsActive ? ModernUI.ColorLerp(palette.Surface, palette.Accent, 0.20f)
+                    : entry.IsGap ? ModernUI.ColorLerp(palette.Surface, Color.FromArgb(245, 158, 11), 0.10f)
+                    : ModernUI.ColorLerp(palette.Surface, palette.Line, 0.30f);
+                reader.ForeColor = zh ? Color.FromArgb(236, 242, 249) : Color.FromArgb(166, 192, 224);
+                var old = readerFont;
+                reader.Font = readerFont = new Font(owner.Font.FontFamily, zh ? 10f : 9f);
+                if (old != null) old.Dispose();
+                reader.Text = text;
+                reader.Bounds = bounds;
+                reader.Show();
+                reader.Focus();
+                Capture = false;
+                var local = reader.PointToClient(PointToScreen(pt));
+                SendMouse(reader.Handle, 0x0201, new IntPtr(1), new IntPtr((local.Y << 16) | (local.X & 65535)));
+            }
+
             internal IList<PreviewEntry> Entries { get { return entries; } }
             internal int GapCount { get; set; }
             internal int TotalEpisodeLines { get { return totalEpisodeLines; } }
@@ -902,6 +1008,23 @@ namespace Xiaolu.Desktop {
                 DoubleBuffered = true;
                 ResizeRedraw = true;
                 SetStyle(ControlStyles.Selectable, true);
+                Controls.Add(reader);
+                var readerMenu = new ContextMenuStrip();
+                reader.ContextMenuStrip = readerMenu;
+                reader.ContextMenuStrip.Opening += (s, e) => {
+                    e.Cancel = true;
+                    if (reading != null) owner.ShowEntryContextMenu(reading, Cursor.Position, reader.SelectedText);
+                };
+                reader.Disposed += (s, e) => readerMenu.Dispose();
+                reader.MouseWheel += (s, e) => { Focus(); OnMouseWheel(e); };
+                reader.KeyDown += (s, e) => {
+                    if (e.KeyCode == Keys.Escape) { Focus(); e.SuppressKeyPress = true; }
+                    if (e.Control && e.KeyCode == Keys.C && reader.SelectionLength > 0) {
+                        owner.CopySafe(reader.SelectedText);
+                        e.SuppressKeyPress = true;
+                    }
+                };
+                reader.LostFocus += (s, e) => EndSelection();
             }
 
             protected override void WndProc(ref Message m) {
@@ -913,6 +1036,7 @@ namespace Xiaolu.Desktop {
             }
 
             internal void ResetEntries() {
+                EndSelection();
                 entries.Clear();
                 GapCount = totalEpisodeLines = totalHeight = scrollY = 0;
             }
@@ -927,6 +1051,7 @@ namespace Xiaolu.Desktop {
             }
 
             internal void RemeasureAndClamp() {
+                EndSelection();
                 if (!owner.Visible || owner.listDirty) return;
                 int listW = Math.Max(owner.S(200), ClientSize.Width);
                 int scrollTrackW = owner.S(12);
@@ -954,8 +1079,9 @@ namespace Xiaolu.Desktop {
                             ? TextRenderer.MeasureText(g, line.En, enFont, proposed, WrapTextFlags).Height
                             : 0;
                         int gap = (entry.ZhHeight > 0 && entry.EnHeight > 0) ? bilingualGap : 0;
-                        int bodyH = entry.ZhHeight + gap + entry.EnHeight;
-                        entry.Height = top + headerH + Math.Max(minimum, bodyH) + bottom;
+                        entry.DetailHeight = entry.Review ? TextRenderer.MeasureText(g, entry.Proof.Detail, enFont, proposed, WrapTextFlags).Height : 0;
+                        int bodyH = entry.ZhHeight + gap + entry.EnHeight + (entry.Review ? bilingualGap + entry.DetailHeight : 0);
+                        entry.Height = top + headerH + Math.Max(minimum, bodyH) + bottom + (String.IsNullOrEmpty(entry.Missing) ? 0 : owner.S(30));
                         entry.LayoutWidth = textW;
                         entry.LayoutDpi = dpi;
                         entry.LayoutEnglish = owner.showEnglish;
@@ -969,6 +1095,7 @@ namespace Xiaolu.Desktop {
             }
 
             internal bool ScrollToLineIndex(int lineIndex) {
+                EndSelection();
                 foreach (var entry in entries) {
                     if (entry.Line.LineIndex != lineIndex) continue;
                     int viewH = Math.Max(1, ClientSize.Height);
@@ -1009,6 +1136,7 @@ namespace Xiaolu.Desktop {
             }
 
             protected override void OnMouseWheel(MouseEventArgs e) {
+                EndSelection();
                 base.OnMouseWheel(e);
                 int maxScroll = Math.Max(0, totalHeight - Math.Max(1, ClientSize.Height));
                 if (maxScroll == 0) return;
@@ -1045,12 +1173,23 @@ namespace Xiaolu.Desktop {
                     owner.ShowEntryContextMenu(hit, PointToScreen(e.Location));
                 } else if (e.Button == MouseButtons.Left) {
                     owner.ActivateEntry(hit, false);
+                    if (!String.IsNullOrEmpty(hit.Missing) && CopyBounds(hit).Contains(e.Location))
+                        owner.CopySafe(hit.Missing);
+                    else StartSelection(hit, e.Location);
                 }
             }
 
             protected override void OnMouseMove(MouseEventArgs e) {
                 base.OnMouseMove(e);
-                if (!draggingThumb) return;
+                if (!draggingThumb) {
+                    var hit = HitTestEntry(e.Location);
+                    string text;
+                    bool zh;
+                    Cursor = hit != null && !String.IsNullOrEmpty(hit.Missing) && CopyBounds(hit).Contains(e.Location)
+                        ? Cursors.Hand : hit != null && !TextBounds(hit, e.Location, out text, out zh).IsEmpty
+                        ? Cursors.IBeam : Cursors.Default;
+                    return;
+                }
                 int viewH = Math.Max(1, ClientSize.Height);
                 Rectangle thumb = ScrollThumbRect();
                 int trackSpan = Math.Max(1, viewH - owner.S(12) - thumb.Height);
@@ -1072,7 +1211,7 @@ namespace Xiaolu.Desktop {
                 base.OnMouseDoubleClick(e);
                 if (e.Button != MouseButtons.Left) return;
                 var hit = HitTestEntry(e.Location);
-                if (hit != null) owner.ActivateEntry(hit, true);
+                if (hit != null && e.Y < hit.TopY - scrollY + owner.S(32)) owner.ActivateEntry(hit, true);
             }
 
             protected override void OnPaint(PaintEventArgs e) {
@@ -1134,12 +1273,12 @@ namespace Xiaolu.Desktop {
                         // Ordinal + visited / gap indicator column
                         string seqText = "#" + entry.EpisodeSeq;
                         Rectangle numRect = new Rectangle(padX + owner.S(6), y + owner.S(8), owner.S(28), owner.S(18));
-                        Color numCol = entry.IsActive ? p.Accent : (entry.IsVisited ? Color.FromArgb(74, 222, 128) : (entry.IsGap ? Color.FromArgb(253, 218, 120) : p.Muted));
+                        Color numCol = entry.Review ? Color.FromArgb(253, 218, 120) : entry.IsActive ? p.Accent : (entry.IsVisited ? Color.FromArgb(74, 222, 128) : (entry.IsGap ? Color.FromArgb(253, 218, 120) : p.Muted));
                         TextRenderer.DrawText(g, seqText, numFont, numRect, numCol, TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix);
 
                         if (entry.IsVisited || entry.IsGap) {
-                            string markText = entry.IsVisited ? "✓" : "!";
-                            Color markCol = entry.IsVisited ? Color.FromArgb(74, 222, 128) : Color.FromArgb(251, 191, 36);
+                            string markText = entry.IsVisited && !entry.Review ? "✓" : "!";
+                            Color markCol = entry.IsVisited && !entry.Review ? Color.FromArgb(74, 222, 128) : Color.FromArgb(251, 191, 36);
                             Rectangle markRect = new Rectangle(padX + owner.S(6), numRect.Bottom + owner.S(2), owner.S(24), owner.S(18));
                             TextRenderer.DrawText(g, markText, spFont, markRect, markCol, TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix);
                         }
@@ -1151,6 +1290,7 @@ namespace Xiaolu.Desktop {
                         string tag = String.IsNullOrEmpty(entry.Line.Tag) ? "开口" : entry.Line.Tag;
 
                         string stateBadge = entry.IsActive ? "当前" : (entry.IsGap ? "疑漏" : (owner.SelectedEpisode == "全部集数" ? entry.Line.Ep : ""));
+                        if (entry.Proof != null) stateBadge = (stateBadge.Length > 0 ? stateBadge + " · " : "") + entry.Proof.Label;
                         int rightPillW = 0;
                         if (!String.IsNullOrEmpty(stateBadge)) {
                             Size sbSz = TextRenderer.MeasureText(g, stateBadge, badgeFont, Size.Empty, TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix);
@@ -1158,6 +1298,10 @@ namespace Xiaolu.Desktop {
                             Rectangle rPill = new Rectangle(cardRect.Right - owner.S(8) - rightPillW, headY + owner.S(2), rightPillW, owner.S(18));
                             Color rFill = entry.IsActive ? Color.FromArgb(60, p.Accent) : (entry.IsGap ? Color.FromArgb(52, 245, 158, 11) : Color.FromArgb(70, p.Line));
                             Color rFg = entry.IsActive ? Color.FromArgb(255, 220, 228) : (entry.IsGap ? Color.FromArgb(253, 218, 120) : p.Muted);
+                            if (entry.Review) {
+                                rFg = Color.FromArgb(253, 218, 120);
+                                rFill = Color.FromArgb(52, 245, 158, 11);
+                            }
                             using (var rp = RoundedTrayMenu.Shape(rPill, owner.S(9)))
                             using (var rb = new SolidBrush(rFill)) g.FillPath(rb, rp);
                             TextRenderer.DrawText(g, stateBadge, badgeFont, rPill, rFg, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix);
@@ -1190,6 +1334,17 @@ namespace Xiaolu.Desktop {
                         }
                         if (entry.EnHeight > 0) {
                             TextRenderer.DrawText(g, entry.Line.En, enFont, new Rectangle(innerLeft, ty, textW, entry.EnHeight + 2), Color.FromArgb(166, 192, 224), WrapTextFlags);
+                            ty += entry.EnHeight + owner.S(4);
+                        }
+                        if (!String.IsNullOrEmpty(entry.Missing)) {
+                            var button = CopyBounds(entry);
+                            using (var path = RoundedTrayMenu.Shape(button, owner.S(8)))
+                            using (var buttonFill = new SolidBrush(Color.FromArgb(50, 245, 158, 11))) g.FillPath(buttonFill, path);
+                            TextRenderer.DrawText(g, "复制待补原文", enFont, button, Color.FromArgb(253, 218, 120),
+                                TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine);
+                        }
+                        if (entry.Review) {
+                            TextRenderer.DrawText(g, entry.Proof.Detail, enFont, new Rectangle(innerLeft, ty, textW, entry.DetailHeight + 2), Color.FromArgb(253, 218, 120), WrapTextFlags);
                         }
                     }
                 }

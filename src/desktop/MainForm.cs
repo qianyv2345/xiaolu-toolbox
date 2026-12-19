@@ -30,9 +30,15 @@ namespace Xiaolu.Desktop {
         readonly ResolveReadinessGate resolveReadiness=new ResolveReadinessGate();DateTime nextPollUtc=DateTime.MinValue;int pollFailures;
         TextBox syncSource,xingJiangExeBox;ComboBox syncTarget;NumericUpDown syncInterval;SoftButton syncStart,syncStop,syncNow,syncBrowse;
         DataGridView syncGrid;Label syncMessage;string syncState="stopped",syncStateMessage="未启动",syncPendingMessage="";
+        static Icon LoadToolboxIcon(){
+            using(var data=typeof(MainForm).Assembly.GetManifestResourceStream("Payload.toolbox-icon.ico")){
+                if(data==null)return Icon.ExtractAssociatedIcon(Application.ExecutablePath);
+                using(var icon=new Icon(data,SystemInformation.IconSize))return (Icon)icon.Clone();
+            }
+        }
         internal MainForm(EventWaitHandle wakeEvent,bool test=false){
             wake=wakeEvent;testMode=test;Preferences=Settings.Load();CurrentPalette=Palette.Find(Preferences.Theme);Backend=new ResolveBackend(Preferences);
-            Text=ToolboxName+" · "+Application.ProductVersion;Icon=Icon.ExtractAssociatedIcon(Application.ExecutablePath);Font=new Font("Microsoft YaHei UI",10);TopMost=Preferences.AlwaysOnTop;
+            Text=ToolboxName+" · "+Application.ProductVersion;Icon=LoadToolboxIcon();Font=new Font("Microsoft YaHei UI",10);TopMost=Preferences.AlwaysOnTop;
             Size=new Size(1360,880);MinimumSize=new Size(1100,720);StartPosition=FormStartPosition.CenterScreen;AutoScaleMode=AutoScaleMode.Dpi;
             BuildShell();BuildHome();BuildResolveModule();BuildTimelines();BuildSync();BuildXingJiangSync();BuildJianying();BuildRecording();BuildSettings();BuildFileTools();InitializeImportHotkey();InitializeFreezeHotkey();BuildWindowManagement();SelectResolveView("时间线");Navigate("首页");ApplyTheme();
             captionPin=new CaptionPin(this,TogglePin);UpdatePin();

@@ -8,14 +8,18 @@ using System.Runtime.InteropServices;
 
 [assembly:AssemblyTitle("小鹿的妙妙工具箱")]
 [assembly:AssemblyProduct("小鹿的妙妙工具箱")]
-[assembly:AssemblyVersion("7.3.0.0")]
-[assembly:AssemblyInformationalVersion("7.3.0")]
+[assembly:AssemblyVersion("7.4.0.0")]
+[assembly:AssemblyInformationalVersion("7.4.0")]
 namespace Xiaolu.Desktop {
     internal static class Program {
         [DllImport("user32.dll")]static extern bool SetProcessDPIAware();
+        [DllImport("shell32.dll", CharSet=CharSet.Unicode, ExactSpelling=true)]
+        static extern int SetCurrentProcessExplicitAppUserModelID(string appId);
         [STAThread]static int Main(string[] args){
             try{
                 if(args.Length==3&&args[0]=="--subtitle-job")return SubtitleJobCommand.Run(args[1],args[2]);
+                // Keep the portable EXE grouped independently of its versioned path.
+                SetCurrentProcessExplicitAppUserModelID("Xiaolu.Toolbox.Desktop");
                 SetProcessDPIAware();Application.EnableVisualStyles();Application.SetCompatibleTextRenderingDefault(false);
                 if(args.Length==3&&args[0]=="--editing-qa")return EditingQa.Run(args[1],args[2]);
                 if(args.Length>1&&args[0]=="--workflow-self-test"){

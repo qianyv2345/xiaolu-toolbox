@@ -356,9 +356,15 @@ namespace Xiaolu.Desktop {
             Application.DoEvents();
             var pv=hud.PreviewWindow;
             Check(pv.Visible&&pv.FilteredCountForTest>=2,"full-episode preview window opens and lists episode lines");
+            Check(pv.VisitedCountForTest==2&&pv.ReviewCount==0,"hidden preview retains both completed lines");
+            pv.ClearVisitedMarks();
             pv.ApplyMonitorStatus(new ScriptOcrStatus{State=ScriptWatchState.Matched,OcrText="Boss, why couldn't I reach you?",Match=ScriptFuzzyMatcher.Match("Boss, why couldn't I reach you?",doc.Lines,"第1集")});
             Application.DoEvents();
-            Check(pv.VisitedCountForTest==1&&pv.ActiveLineIndexForTest==doc.Lines[1].LineIndex,"preview highlights matched line");
+            Check(pv.VisitedCountForTest==0&&pv.ReviewCount==1&&pv.ActiveLineIndexForTest==doc.Lines[1].LineIndex,"partial line stays active for review");
+            const string remaining="for so long?";
+            hud.ApplyMonitorStatus(new ScriptOcrStatus{State=ScriptWatchState.Matched,OcrText=remaining,Match=ScriptFuzzyMatcher.Match(remaining,doc.Lines,"第1集")});
+            Application.DoEvents();
+            Check(pv.VisitedCountForTest==1&&pv.ReviewCount==0&&pv.ActiveLineIndexForTest==doc.Lines[1].LineIndex,"second fragment completes the active line");
             CaptureWindow(pv,Path.Combine(folder,"script-episode-preview.png"));
             hud.TogglePreviewWindow();
             Application.DoEvents();

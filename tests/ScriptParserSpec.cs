@@ -12,6 +12,13 @@ using Xiaolu.Desktop;
 using Xiaolu.Jianying;
 
 internal static class ScriptParserSpec {
+    [System.Runtime.InteropServices.DllImport("user32.dll", EntryPoint = "SendMessageW")]
+    static extern IntPtr MouseMessage(IntPtr hwnd, int msg, IntPtr buttons, IntPtr point);
+
+    static void MouseAt(Control control, int msg, int x, int y) {
+        MouseMessage(control.Handle, msg, new IntPtr(msg == 0x202 ? 0 : 1), new IntPtr((y << 16) | x));
+    }
+
     static int checks;
     static void Check(bool condition, string message) {
         checks++;
@@ -205,6 +212,55 @@ internal static class ScriptParserSpec {
         Check(flySeq1.Line.LineIndex == 921 && flySeq2.Line.LineIndex == 921, "sequential playback 'Go on, Diego.' -> 'Fly.' stays anchored on line 921");
         var noCold = ScriptFuzzyMatcher.Match("No.", flyLines, "第59集");
         Check(noCold.Line != null && noCold.Line.LineIndex == 922, "2-letter standalone clause 'No.' matches cleanly");
+
+        var realtor = new ScriptLine { Ep = "第29集", En = "I heard you’re a real estate agent. I happen to be looking to buy a place, so I wanted to ask you about it." };
+        foreach (string prefix29 in new[] { "theard", "Iheard", "lheard", "1heard" }) {
+            var proof29 = new ScriptProof(realtor, false);
+            proof29.Update("I heard you're a real estate agent.");
+            proof29.Update("I happen to be looking to buy a place, so I wanted to ask you about it.");
+            string read29 = prefix29 + " you're a real estate agent.";
+            var located29 = ScriptFuzzyMatcher.Match(read29, new[] { realtor }, realtor.Ep);
+            Check(located29.Line == realtor, "locate joined prefix " + prefix29);
+            proof29.Update(read29);
+            Check(!proof29.NeedsReview && proof29.Percent == 100, "joined prefix on replay " + proof29.Detail);
+            var cold29 = new ScriptProof(realtor, false);
+            cold29.Update(read29);
+            Check(cold29.Label == "分段 7/24" && !cold29.Different, "first pass " + cold29.Label);
+        }
+        foreach (string wrong in new[] { "I hear you're a real estate agent.", "I heard you're a fake estate agent.",
+            "theard you're the real estate agent.", "I theard you're a real estate agent." }) {
+            var wrongProof = new ScriptProof(realtor, false);
+            wrongProof.Update(wrong);
+            Check(wrongProof.Different, "real word difference retained: " + wrong);
+        }
+        const string victorTail = "He said you’d crossed him and told us to teach you a lesson. He wanted us to... knock your teeth out and bring them back so he could string them into a necklace.";
+        var victor = new ScriptLine { Ep = "第27集", En = "It was Victor! It was Victor. " + victorTail };
+        var repeatProof = new ScriptProof(victor, false);
+        var repeatGate = new ScriptOcrMonitor.SubtitleDebounce();
+        foreach (var fragment in new[] { "It was Victor!", "It was Victor.", victorTail }) {
+            Check(repeatGate.ShouldEmit(fragment), "different subtitle punctuation reaches proof");
+            var hit = ScriptFuzzyMatcher.Match(fragment, new[] { victor }, victor.Ep);
+            Check(hit.Line == victor, "repeated sentence locates script line");
+            repeatProof.Update(fragment);
+        }
+        Check(!repeatProof.NeedsReview && repeatProof.Percent == 100 && repeatProof.MissingText == "",
+            "both Victor clauses counted: " + repeatProof.Label + " " + repeatProof.Detail);
+        var reverseVictor = new ScriptProof(victor, false);
+        reverseVictor.Update("It was Victor.");
+        reverseVictor.Update(victorTail);
+        Check(reverseVictor.MissingText == "It was Victor!", "period alone leaves exclamation pending");
+        reverseVictor.Update("IT WAS VICTOR.");
+        Check(reverseVictor.MissingText == "It was Victor!", "replay does not consume missing clause");
+        reverseVictor.Update("It was Victor！");
+        Check(!reverseVictor.NeedsReview, "reverse order and full-width punctuation");
+        var zhRepeat = new ScriptProof(new ScriptLine { Zh = "是维克多！是维克多。" }, true);
+        zhRepeat.Update("是维克多！");
+        zhRepeat.Update("是维克多。");
+        Check(!zhRepeat.NeedsReview, "repeated Chinese sentence");
+        var flat = new byte[760 * 120 * 4];
+        var mark = new byte[flat.Length];
+        for (int i = 0; i < 10; i++) for (int c = 0; c < 3; c++) mark[(i * 760 + 300) * 4 + c] = 255;
+        Check(ScriptOcrMonitor.ComputeFrameDiff(flat, mark).HasChanged, "punctuation-only high contrast change reaches OCR");
 
         // Test pixel debounce
         using (var bmpA = new Bitmap(64, 32, PixelFormat.Format32bppArgb))
@@ -442,6 +498,120 @@ internal static class ScriptParserSpec {
             Check(pv.VisitedCountForTest == 3 && pv.GapCountForTest == 0, "hidden preview catches up when reopened");
             pv.ClearVisitedMarks();
             Check(pv.VisitedCountForTest == 0 && pv.GapCountForTest == 0, "clear visited marks resets gap tracking cleanly");
+            const string prefix = "Why does it feel like Alex has been acting";
+            const string suffix = "differently toward me lately?";
+            var sample = new ScriptDocument();
+            sample.Episodes.Add("第27集");
+            var alex = new ScriptLine { Ep = "第27集", Speaker = "卡米拉", Tag = "OS",
+                Zh = "为什么总感觉，艾利克斯最近对我的态度，发生着微妙的变化。", En = prefix + " " + suffix };
+            sample.Lines.Add(alex);
+            sample.Lines.Add(new ScriptLine { Ep = alex.Ep, LineIndex = 1, En = "Where are you going?", Zh = "你去哪儿？" });
+            hud.LoadParsedDocument(sample, alex.Ep, false, false);
+            Func<string, ScriptOcrStatus> feed = text => {
+                var hit = ScriptFuzzyMatcher.Match(text, sample.Lines, alex.Ep, pv.ActiveLineIndexForTest);
+                Check(hit.Line != null, "located " + text);
+                var status = new ScriptOcrStatus { State = ScriptWatchState.Matched, OcrText = text, Match = hit };
+                hud.ApplyMonitorStatus(status);
+                return status;
+            };
+            var first = feed(prefix).Proof;
+            Check(first.Partial && !first.Different && first.Detail.Contains("9/13") && pv.ReviewCount == 1, "prefix is pending");
+            feed(prefix);
+            Check(first.Partial && pv.VisitedCountForTest == 0, "duplicate frame does not finish a line");
+            feed(suffix);
+            Check(!first.NeedsReview && first.Percent == 100 && pv.VisitedCountForTest == 1, "split subtitle completes");
+            pv.ClearVisitedMarks();
+            var reverse = feed(suffix).Proof;
+            Check(reverse.Partial && reverse.Detail.Contains("4/13"), "suffix alone stays pending");
+            feed(prefix.Replace("Alex", "Alice"));
+            Check(reverse.Different && !reverse.Partial && reverse.Percent == 92 && reverse.Detail.Contains("alice"), "single wrong word in reverse order");
+            feed(suffix);
+            feed(sample.Lines[1].En);
+            pv.SetOnlyUnmatched(true);
+            Check(pv.ReviewCount == 1 && pv.FilteredCountForTest == 2 && pv.VisitedCountForTest == 1, "retain prior mismatch under filter");
+            pv.Size = pv.MinimumSize;
+            Application.DoEvents();
+            foreach (var palette in Palette.All) {
+                pv.Style(palette);
+                pv.Refresh();
+                Application.DoEvents();
+                using (var shot = new Bitmap(pv.Width, pv.Height)) {
+                    pv.DrawToBitmap(shot, new Rectangle(Point.Empty, pv.Size));
+                    shot.Save(Path.Combine(workDir, "proof-" + palette.Name + ".png"), ImageFormat.Png);
+                    if (Environment.GetEnvironmentVariable("XIAOLU_PROOF_WINDOW_TEST") == "1") {
+                        pv.Activate();
+                        pv.Refresh();
+                        Application.DoEvents();
+                        System.Threading.Thread.Sleep(130);
+                        using (var g = Graphics.FromImage(shot)) g.CopyFromScreen(pv.Location, Point.Empty, pv.Size);
+                        shot.Save(Path.Combine(workDir, "proof-live-" + palette.Name + ".png"), ImageFormat.Png);
+                    }
+                }
+            }
+            feed(prefix);
+            Check(pv.ReviewCount == 0 && pv.VisitedCountForTest == 2, "corrected fragment clears mismatch");
+            feed(alex.En.Replace("has ", ""));
+            Check(reverse.Detail.Contains("疑漏「has」"), "missing word");
+            feed(alex.En.Replace("been", "really been"));
+            Check(reverse.Detail.Contains("多出「really」"), "extra word");
+            feed(alex.En.ToUpperInvariant().Replace("?", "!"));
+            Check(!reverse.NeedsReview, "ignore punctuation and case");
+            pv.ClearVisitedMarks();
+            alex.En = "Take down that chick first! She’s in the way!";
+            alex.Zh = "（嚣张）先把这个碍事的小妞拿下！";
+            alex.Speaker = "打手1";
+            var part = feed("Take down that chick first!").Proof;
+            Check(part.MissingText == "She’s in the way!" && part.Detail.Contains(part.MissingText), "original case, punctuation and contraction");
+            var panel = pv.Controls.Cast<Control>().Single(c => c.GetType().Name == "PreviewListPanel");
+            var reader = panel.Controls.OfType<TextBox>().Single();
+            string copied = null;
+            pv.WriteClipboard = value => copied = value;
+            foreach (var palette in Palette.All) {
+                pv.Style(palette);
+                pv.Refresh();
+                Application.DoEvents();
+                if (Environment.GetEnvironmentVariable("XIAOLU_PROOF_WINDOW_TEST") == "1") {
+                    pv.Activate();
+                    System.Threading.Thread.Sleep(100);
+                    using (var shot = new Bitmap(pv.Width, pv.Height)) {
+                        using (var g = Graphics.FromImage(shot)) g.CopyFromScreen(pv.Location, Point.Empty, pv.Size);
+                        shot.Save(Path.Combine(workDir, "copy-live-" + palette.Name + ".png"), ImageFormat.Png);
+                    }
+                }
+            }
+            int scale = pv.DeviceDpi;
+            for (int y = 35 * scale / 96; y < panel.Height && copied == null; y += 4) {
+                MouseAt(panel, 0x200, 60 * scale / 96, y);
+                if (panel.Cursor != Cursors.Hand) continue;
+                MouseAt(panel, 0x201, 60 * scale / 96, y);
+                MouseAt(panel, 0x202, 60 * scale / 96, y);
+            }
+            Check(copied == part.MissingText, "one click copies missing script text only");
+            foreach (string original in new[] { alex.Zh, alex.En }) {
+                for (int y = 39 * scale / 96; y < panel.Height; y += 4) {
+                    MouseAt(panel, 0x201, 48 * scale / 96, y);
+                    if (reader.Visible && reader.Text == original) break;
+                    if (reader.Visible) MouseAt(reader, 0x202, 2, 2);
+                }
+                Check(reader.Visible && reader.ReadOnly && reader.Text == original, "selectable source text");
+                MouseAt(reader, 0x200, 80, 5);
+                MouseAt(reader, 0x202, 80, 5);
+                Check(reader.SelectionLength > 0 && original.Contains(reader.SelectedText), "native drag selects text");
+                var args = new KeyEventArgs(Keys.Control | Keys.C);
+                typeof(Control).GetMethod("OnKeyDown", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)
+                    .Invoke(reader, new object[] { args });
+                Check(copied == reader.SelectedText && args.Handled, "Ctrl+C routes selection to clipboard");
+                panel.Focus();
+            }
+            var zhProof = new ScriptProof(new ScriptLine { Zh = "走吧！快点。" }, true);
+            zhProof.Update("走吧");
+            Check(zhProof.MissingText == "快点。", "Chinese punctuation retained");
+            var gapProof = new ScriptProof(new ScriptLine { En = "I really want to go home." }, false);
+            gapProof.Update("I want to go home.");
+            Check(gapProof.MissingText == "really", "copy internal omission");
+            pv.SetOnlyUnmatched(false);
+            pv.ClearVisitedMarks();
+            Check(pv.ReviewCount == 0 && pv.VisitedCountForTest == 0, "reset proof state");
             hud.TogglePreviewWindow();
             Check(!pv.Visible, "preview window hides independently cleanly");
             hud.LoadScriptFile(docxPath, "第1集", true);
@@ -539,6 +709,21 @@ internal static class ScriptParserSpec {
         };
         using (var ocr = new LocalOcr(runtime, Path.Combine(workDir, "ocr-logs"))) {
             foreach (int model in new[] { 6, 5 }) {
+                var punctuationProof = new ScriptProof(new ScriptLine { En = "It was Victor! It was Victor." }, false);
+                foreach (string caption in new[] { "It was Victor!", "It was Victor." }) {
+                    using (var bmp = new Bitmap(620, 112, PixelFormat.Format32bppArgb)) {
+                        using (var g = Graphics.FromImage(bmp))
+                        using (var f = new Font("Arial", 32f, FontStyle.Bold)) {
+                            g.Clear(Color.Black);
+                            g.DrawString(caption, f, Brushes.White, 32, 23);
+                        }
+                        var words = ocr.RecognizeBitmapAsync(bmp, System.Threading.CancellationToken.None, model).GetAwaiter().GetResult();
+                        string read = ScriptOcrMonitor.JoinOcrWords(words);
+                        punctuationProof.Update(read);
+                        Console.WriteLine("OCR v{0} {1} => {2} ({3})", model, caption, read, punctuationProof.Label);
+                    }
+                }
+                Check(!punctuationProof.NeedsReview && punctuationProof.Percent == 100, "OCR distinguishes repeated Victor clauses v" + model);
                 using (var bmp = new Bitmap(760, 120, PixelFormat.Format32bppArgb)) {
                     using (var g = Graphics.FromImage(bmp)) {
                         g.Clear(Color.Black);

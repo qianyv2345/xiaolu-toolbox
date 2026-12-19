@@ -34,6 +34,8 @@ namespace Xiaolu.Desktop {
     internal sealed class ScriptOcrStatus {
         internal ScriptWatchState State;
         internal ScriptMatchResult Match;
+        internal ScriptProof Proof;
+        internal bool ManualAnchor;
         internal string OcrText = "";
         internal string Message = "";
         internal long ElapsedMs;
@@ -311,7 +313,7 @@ namespace Xiaolu.Desktop {
                 return new FrameDiffResult { MeanDiff = 255.0, ChangedRatio = 1.0, HasChanged = true };
             }
             long totalDiff = 0;
-            int changedPixels = 0;
+            int changedPixels = 0, highContrastPixels = 0;
             int pixelCount = current.Length / 4;
             for (int i = 0; i <= current.Length - 4; i += 4) {
                 int db = Math.Abs(current[i] - previous[i]);
@@ -319,13 +321,15 @@ namespace Xiaolu.Desktop {
                 int dr = Math.Abs(current[i + 2] - previous[i + 2]);
                 totalDiff += db + dg + dr;
                 if (db > 18 || dg > 18 || dr > 18) changedPixels++;
+                // A punctuation change can be much smaller than 0.2% of the crop.
+                if (db + dg + dr >= 300) highContrastPixels++;
             }
             double mean = totalDiff / (pixelCount * 3.0);
             double ratio = (double)changedPixels / pixelCount;
             return new FrameDiffResult {
                 MeanDiff = mean,
                 ChangedRatio = ratio,
-                HasChanged = mean >= 1.5 || ratio >= 0.002
+                HasChanged = mean >= 1.5 || ratio >= 0.002 || highContrastPixels >= 6
             };
         }
 
