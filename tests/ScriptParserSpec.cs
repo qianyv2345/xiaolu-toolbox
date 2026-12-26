@@ -233,6 +233,27 @@ internal static class ScriptParserSpec {
             wrongProof.Update(wrong);
             Check(wrongProof.Different, "real word difference retained: " + wrong);
         }
+        const string outfits = "Two outfits a season is enough?";
+        const string ending46 = "People will think I'm abusing you!";
+        var line46 = new ScriptLine { Ep = "第46集", En = "(exclaiming) Enough?! " + outfits + " " + ending46 };
+        line46.EnClean = ScriptParser.CleanForMatch(line46.En);
+        var proof46 = new ScriptProof(line46, false);
+        proof46.Update(outfits);
+        proof46.Update(ending46);
+        Check(proof46.MissingText == "Enough?!", "do not count a sentence ending as a separate caption");
+        proof46.Update("Enough?");
+        Check(!proof46.NeedsReview && proof46.Percent == 100, "episode 46 replay: " + proof46.Label + " " + proof46.Detail);
+        var forward46 = new ScriptProof(line46, false);
+        forward46.Update("Enough?");
+        Check(forward46.MissingText == outfits + " " + ending46, "standalone clause takes priority over sentence suffix");
+        forward46.Update("ENOUGH?!");
+        Check(forward46.Label == "分段 1/13", "punctuation changes do not count the same caption twice");
+        forward46.Update(outfits);
+        forward46.Update(ending46);
+        Check(!forward46.NeedsReview, "episode 46 forward playback");
+        var lastClause = new ScriptProof(new ScriptLine { En = "Is that enough? Enough?!" }, false);
+        lastClause.Update("Enough?");
+        Check(lastClause.MissingText == "Is that enough?", "independent sentence can also occur last");
         const string victorTail = "He said you’d crossed him and told us to teach you a lesson. He wanted us to... knock your teeth out and bring them back so he could string them into a necklace.";
         var victor = new ScriptLine { Ep = "第27集", En = "It was Victor! It was Victor. " + victorTail };
         var repeatProof = new ScriptProof(victor, false);
@@ -310,6 +331,7 @@ internal static class ScriptParserSpec {
             new OcrWord { text = "Boss,", x = 60, y = 40, width = 60, height = 20, score = 0.95 },
             new OcrWord { text = "second line", x = 60, y = 75, width = 100, height = 20, score = 0.92 }
         };
+        Check(ScriptOcrMonitor.JoinOcrWords(words,"\n")=="Boss, why?\nsecond line","OCR layout preserves visual rows");
         Check(ScriptOcrMonitor.JoinOcrWords(words) == "Boss, why? second line", "OCR word ordering & line joining");
 
         // Test multi-monitor ScreenRegionPicker mask creation & physical bounds
@@ -461,7 +483,7 @@ internal static class ScriptParserSpec {
             hud.SetFocusMode(false);
             hud.SetBilingualMode(false);
             Application.DoEvents();
-            Check(!hud.FocusMode && hud.VisibleTopBarControlCountForTest == 8 && hud.MinimumSize.Width >= 600, "exiting focus mode restores full toolbar and width constraints");
+            Check(!hud.FocusMode && hud.VisibleTopBarControlCountForTest == 9 && hud.MinimumSize.Width >= 600, "exiting focus mode restores full toolbar and width constraints");
 
             // Test independent full-episode preview window: visited marks, skipped-line gap detection, filter & persistence
             hud.LoadParsedDocument(doc, "第2集", false, false);
@@ -470,6 +492,14 @@ internal static class ScriptParserSpec {
             var pv = hud.PreviewWindow;
             Check(pv.Visible && pv.SelectedEpisodeForTest == "第2集" && pv.FilteredCountForTest >= 4, "preview window opens and lists full episode lines");
             var ep2Lines = doc.Lines.Where(l => l.Ep == "第2集").ToList();
+            foreach(int n in new[]{0,2}) {
+                var live=ScriptTextInput.Match(ep2Lines[n].Zh,ep2Lines,n,true);
+                hud.ApplyMonitorStatus(live);
+            }
+            Check(hud.TranslationVisible && pv.GapCountForTest==0,"native seek shows Chinese without inferring missing dialogue");
+            hud.ApplyMonitorStatus(ScriptTextInput.Match("",ep2Lines,-1,true));
+            Check(!hud.TranslationVisible && pv.ActiveLineIndexForTest==-1,"native gap clears both windows");
+            pv.ClearVisitedMarks();
             hud.ApplyMonitorStatus(new ScriptOcrStatus { State = ScriptWatchState.Matched, OcrText = ep2Lines[0].Zh, Match = new ScriptMatchResult { Line = ep2Lines[0], Score = 100.0, Mode = ScriptMatchMode.ChineseOnly } });
             hud.ApplyMonitorStatus(new ScriptOcrStatus { State = ScriptWatchState.Matched, OcrText = ep2Lines[2].Zh, Match = new ScriptMatchResult { Line = ep2Lines[2], Score = 100.0, Mode = ScriptMatchMode.ChineseOnly } });
             Application.DoEvents();
@@ -612,6 +642,18 @@ internal static class ScriptParserSpec {
             pv.SetOnlyUnmatched(false);
             pv.ClearVisitedMarks();
             Check(pv.ReviewCount == 0 && pv.VisitedCountForTest == 0, "reset proof state");
+            var repeated=new ScriptDocument();
+            repeated.Episodes.Add(alex.Ep);
+            repeated.Lines.Add(new ScriptLine{Ep=alex.Ep,En="Wait! Wait!"});
+            hud.LoadParsedDocument(repeated,alex.Ep,false,false);
+            foreach(int f in new[]{20,20,10}){
+                var hit=ScriptTextInput.Match("Wait!",repeated.Lines,0,true);
+                hit.Cue=new SubtitleCue{Id="clip"+f,First=f,Last=f+5,Text="Wait!"};
+                hud.ApplyMonitorStatus(hit);
+                Check(hit.Proof.Partial==(f==20),"native proof keyed by clip and time");
+            }
+            pv.ReconcileNativeProofs(alex.Ep,new SubtitleCue[0]);
+            Check(pv.VisitedCountForTest==0,"deleted evidence cannot turn into a reviewed line");
             hud.TogglePreviewWindow();
             Check(!pv.Visible, "preview window hides independently cleanly");
             hud.LoadScriptFile(docxPath, "第1集", true);
@@ -742,6 +784,58 @@ internal static class ScriptParserSpec {
         }
     }
 
+    static void TestSubtitleAudit() {
+        var layout=new CaptionLayout("I'd've\u2028known!");
+        Check(layout.Lengths.SequenceEqual(new[]{6,6})&&layout.Total==12,"Resolve L SEP counts excluding line breaks");
+        Check(new CaptionLayout("A B\r\n你好。\rC\nD\u2029e\u0301😀").Lengths.SequenceEqual(new[]{3,3,1,1,2}),"spaces punctuation CRLF and text elements");
+        Check(new CaptionLayout("a\n\nb").Lengths.SequenceEqual(new[]{1,0,1}),"empty middle line");
+        var raw="Hello\u2028world!";
+        var one=new ScriptLine{En="Hello world."};
+        var item=new SubtitleCue{Text=raw,Time="01:00:00:00"};
+        var finding=SubtitleAudit.Compare(new[]{one},new[]{item}).Single();
+        Check(finding.Kind=="完全匹配"&&finding.Actual=="Hello\nworld!"&&item.Text==raw,"raw separator retained for identity only");
+        Check(finding.CaptionDetails.Contains("2 行 · 11 字符")&&finding.CaptionDetails.Contains("第 2 行（6 字符）")&&!finding.CaptionDetails.Contains("\u2028"),"selected caption details");
+        var lines=new[]{"Hello world.","Yes.","Yes.","I like tea.","Please stay here.","Go now.","Stop."}
+            .Select((s,i)=>new ScriptLine{En=s,LineIndex=i}).ToArray();
+        var cues=new[]{"Hello","world!","Yes.","Yes.","I lake tea.","Go now. Stop.","Extra."}
+            .Select((s,i)=>new SubtitleCue{Id="id"+i,First=2*i,Last=2*i+1,Time="t"+i,Text=s}).ToArray();
+        var rows=SubtitleAudit.Compare(lines,cues);
+        Check(rows[0].Segments.Length==2&&rows[0].Segments.All(c=>new CaptionLayout(c.Text).Lengths.Length==1),"split cues keep independent line counts");
+        Check(rows[4].Segments.Length==0&&rows[4].CaptionDetails=="","missing line never counts adjacent cue");
+        Check(rows.Count==8&&rows.Count(x=>x.Kind=="分段匹配")==3,"split and merged cues");
+        Check(rows[1].Cue==cues[2]&&rows[2].Cue==cues[3],"separate identical utterances");
+        Check(rows[3].Kind=="错词"&&rows[3].Detail.Contains("like → lake"),"wrong English word");
+        Check(rows[4].Kind=="整句缺失"&&rows[4].Missing==lines[4].En&&rows[4].Cue==cues[5],"missing utterance near next cue");
+        Check(rows.Last().Kind=="多余字幕","extra cue");
+        var line=new ScriptLine{En="I really like tea.",Zh="我喜欢茶。"};
+        var cue=new SubtitleCue{Text="I like tea!\n我喜换茶。"};
+        var both=SubtitleAudit.Compare(new[]{line},new[]{cue});
+        Check(both.Any(x=>x.Missing=="really")&&both.Any(x=>x.Detail.Contains("欢 → 换")),"bilingual channels");
+        cue.Text="I really like hot tea";
+        Check(SubtitleAudit.Compare(new[]{line},new[]{cue})[0].Kind=="多词","insertion");
+        cue.Text="Completely unrelated";
+        Check(SubtitleAudit.Compare(new[]{line},new[]{cue})[0].Kind.Contains("低置信度"),"uncertain pair");
+        cue.Text="I really like tea.\n我喜欢茶。";
+        var dual=ScriptTextInput.Match(cue.Text,new[]{line},-1,true);
+        Check(dual.Match.Line==line&&dual.OcrText==cue.Text&&dual.Match.OcrText==cue.Text,"native bilingual raw payload");
+        var display=SubtitleAuditRow.Build(rows,lines);
+        Check(display.Count==cues.Length+1,"one row per cue plus missing dialogue");
+        Check(display[0].Position=="第 1 句 · 1/2"&&display[1].Position=="第 1 句 · 2/2"&&display[1].Cue==cues[1],"split rows retain individual seek targets");
+        Check(display[5].MissingLine&&display[5].Missing==lines[4].En&&display[5].Cue==cues[5],"missing line keeps its copy and seek targets");
+        Check(display[6].Findings.Count==2&&display[6].Result=="合并匹配"&&display[6].Original==lines[5].En+Environment.NewLine+lines[6].En,"merged cue shows both script lines once");
+        Check(display.Count(r=>r.Review)==3&&display.Last().Position=="—","review filtering on displayed rows");
+        var previous=rows[3].Detail;
+        cues[4].Text="I like tea.";
+        Check(SubtitleAudit.Compare(lines,cues)[3].Kind=="完全匹配"&&rows[3].Detail==previous,"recheck updated text independently");
+        cues[4].First++;
+        Check(SubtitleAudit.Compare(lines,cues)[3].Cue.First==9,"moved caption");
+        Check(SubtitleAudit.Compare(lines,cues.Take(6).ToArray()).All(r=>r.Kind!="多余字幕"),"deleted extra cue");
+        var native=new ScriptProof(line,false);
+        Check(native.Update("Ireally like tea.",true)&&native.NeedsReview,"native does not split joined pronoun");
+        Check(ScriptTextInput.Match("",lines,-1,true).Match==null,"empty frame clears display");
+        Check(ScriptTextInput.Match("Yes.",lines,2,true).Match.Line==lines[2],"sequence anchor follows repeat");
+    }
+
     [STAThread]
     static int Main(string[] args) {
         try {
@@ -750,6 +844,7 @@ internal static class ScriptParserSpec {
             string workDir = Path.GetFullPath(args.Length > 0 && !args[0].StartsWith("--") ? args[0] : "work/script-parser-tests");
             Directory.CreateDirectory(workDir);
             TestScriptSuite(workDir);
+            TestSubtitleAudit();
             ProbeOcrRuntimeIfRequested(args, workDir);
             File.WriteAllText(Path.Combine(workDir, "result.txt"), "PASS " + checks + " script parser & HUD checks");
             Console.WriteLine("PASS " + checks + " script parser & HUD checks");

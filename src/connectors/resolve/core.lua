@@ -277,7 +277,7 @@ function M.source_file(item)
     return source
 end
 function M.media(timeline)
-    local files,issues={},{}
+    local files,issues,nested={},{},false
     for _,kind in ipairs({'video','audio'}) do
         for track=1,timeline:GetTrackCount(kind) do
             for _,item in ipairs(M.resolve_items(timeline:GetItemListInTrack(kind,track))) do
@@ -286,12 +286,13 @@ function M.media(timeline)
                 if ok and path then
                     files[#files+1]={source=path,clip=name,track=kind..' '..track}
                 else
+                    if ok and reason and reason:find('没有可复制的源路径',1,true) then nested=true end
                     issues[#issues+1]={clip=name,track=kind..' '..track,reason=ok and reason or tostring(path),severity=ok and 'review' or 'error'}
                 end
             end
         end
     end
-    return {name=timeline:GetName(),files=files,issues=issues}
+    return {name=timeline:GetName(),files=files,issues=issues,nested=nested}
 end
 
 pcall(ffi.cdef, [[
@@ -386,6 +387,9 @@ function M.reserve(name,options)
                     if M.exists(paths[key]) then occupied=true end
                 end
             end
+        end
+        if options.exactDeliveryNames and (occupied or i>1) then
+            error('交付文件已存在或目录发生变化，已停止自动编号，请核对后重试：'..base)
         end
         if not occupied then
             local created={}
@@ -589,10 +593,46 @@ function M.prepare(timeline,options,resolve,job,index,entry)
     end
     if options.media then
         local ok,media=pcall(M.media,timeline)
-        if ok then plan.files=media.files; plan.issues=media.issues
+        if ok then
+            plan.files=media.files; plan.issues=media.issues
+            if options.delivery and media.nested then
+                local drt=plan.exports.drt
+                if drt and drt.status=='ok' then plan.nestedDrt=drt.path
+                else
+                    local path=join(job,'nested_'..index..'.drt')
+                    local exported,reason=pcall(function() assert(timeline:Export(path,resolve.EXPORT_DRT),'临时 DRT 导出失败') end)
+                    if exported then plan.nestedDrt=path;plan.temporaryDrt=true
+                    else plan.issues[#plan.issues+1]={severity='error',clip=plan.name,track='',reason='无法核查复合素材：'..tostring(reason)} end
+                end
+            end
         else plan.issues={{clip=timeline:GetName(),track='',reason='素材清单读取失败：'..tostring(media),severity='error'}} end
     end
     return plan
+end
+-- A DRT may contain paths from before a relink. Only trust current pool
+-- locations, never open an arbitrary path taken from the archived XML.
+function M.delivery_pool(project,plans)
+    local needed=false
+    for _,plan in ipairs(plans) do if plan.nestedDrt then needed=true end end
+    if not needed then return end
+    local result={}
+    local function walk(folder)
+        for _,clip in ipairs(M.resolve_items(folder:GetClipList())) do
+            local ok=pcall(function()
+                local props=clip:GetClipProperty() or {}
+                local path=props['File Path']
+                if type(path)~='string' or path=='' then return end
+                local ext=path:lower():match('%.([^.]+)$') or ''
+                if path:match('%[%d+%-%d+%]') or path:match('%%0?%d*d') or path:find('##',1,true)
+                   or (stillTypes[ext] and (tonumber(props.Frames) or 0)>1) then return end
+                local id=identity(clip)
+                if id then result[#result+1]={id=id:gsub('^%w+:',''),source=path} end
+            end)
+        end
+        for _,sub in ipairs(M.resolve_items(folder:GetSubFolderList())) do walk(sub) end
+    end
+    walk(project:GetMediaPool():GetRootFolder())
+    return result
 end
 function M.start_worker(plans,options,job)
     assert(scriptdir,'无法定位复制组件，请重新安装完整工具包')
@@ -601,7 +641,7 @@ function M.start_worker(plans,options,job)
     local manifest=join(job,'任务.json')
     local encoded=os.getenv('XIAOLU_APP_EXE_UTF8') or ''
     local notifyExecutable=encoded~='' and not encoded:find('[^%x]') and #encoded%2==0 and encoded:gsub('%x%x',function(byte) return string.char(tonumber(byte,16)) end) or nil
-    local data={schema=3,notifyExecutable=notifyExecutable,output=options.media and options.mediaDir or '',copyMedia=options.media,timelines=plans}
+    local data={schema=3,notifyExecutable=notifyExecutable,output=options.media and options.mediaDir or '',copyMedia=options.media,timelines=plans,delivery=options.delivery,pool=options.deliveryPool}
     assert(M.write_new(manifest,M.json(data)))
     assert(M.write_new(join(job,'进度.txt'),'时间线和字幕处理完毕，正在启动素材复制及结果汇总…'))
     local args='-NoProfile -ExecutionPolicy Bypass -File "'..helper..'" -Manifest "'..manifest..'"'
@@ -816,15 +856,43 @@ local function current_render_extension(project)
         end
     end
 end
-local function load_render_preset(project,preset,timelineId,check,cancelled)
-    if project:LoadRenderPreset(preset)==true then return end
-    -- Resolve can reject the first load after a timeline switch. No job exists at this step.
-    M.wait_milliseconds(250)
+local function render_call(name,fn)
+    if not M.sync_trace then return fn() end
+    local started=M.sync_milliseconds()
+    M.sync_trace('render_call_begin',{api=name})
+    local ok,value=pcall(fn)
+    M.sync_trace('render_call_end',{api=name,elapsedMs=M.sync_milliseconds()-started,ok=ok and value~=nil and value~=false})
+    if not ok then error(value,0) end
+    return value
+end
+-- Sleep in the external worker. Recheck live state after every settling gap.
+local function render_ready(project,timelineId,check,cancelled,ms)
+    M.wait_milliseconds(ms)
     if check then check() end
     assert(not cancelled or not cancelled(),'渲染任务已取消')
-    assert(timelineId and identity(project:GetCurrentTimeline())==timelineId,'目标时间线已变化')
-    assert(not project:IsRenderingInProgress(),'已有渲染正在进行')
-    assert(project:LoadRenderPreset(preset)==true,'无法加载渲染预设：'..preset)
+    assert(project:IsRenderingInProgress()==false,'正在渲染或无法确认渲染状态')
+    if timelineId then assert(identity(project:GetCurrentTimeline())==timelineId,'目标时间线已变化') end
+end
+local function load_render_preset(project,preset,timelineId,check,cancelled)
+    local function load() return project:LoadRenderPreset(preset) end
+    if render_call('LoadRenderPreset',load)==true then return end
+    -- Resolve can reject the first load after a timeline switch. No job exists at this step.
+    render_ready(project,timelineId,check,cancelled,250)
+    assert(timelineId,'目标时间线已变化')
+    assert(render_call('LoadRenderPreset',load)==true,'无法加载渲染预设：'..preset)
+end
+local function confirm_render_job(project,id,check)
+    -- Only retry the read. A missing/late reply never authorizes a second add.
+    for _,delay in ipairs({100,200,400}) do
+        M.wait_milliseconds(delay)
+        if check then check() end
+        local list=render_call('GetRenderJobList',function() return project:GetRenderJobList() end)
+        if type(list)=='table' then
+            for _,job in pairs(list) do
+                if type(job)=='table' and (job.JobId==id or job.JobID==id or job.jobId==id) then return list end
+            end
+        end
+    end
 end
 local function review_render_outputs(project,entries,configs,accepted,check,cancelled)
     local approvals,approved,conflicts,seen,formats={},{},{},{},{}
@@ -838,7 +906,9 @@ local function review_render_outputs(project,entries,configs,accepted,check,canc
         if cancelled and cancelled() then return nil,{} end
         if config.target and config.target~='' then
             if formats[config.preset]==nil then
-                load_render_preset(project,config.preset,identity(project:GetCurrentTimeline()),check,cancelled)
+                local current=identity(project:GetCurrentTimeline())
+                load_render_preset(project,config.preset,current,check,cancelled)
+                render_ready(project,current,check,cancelled,100)
                 local ok,mode=pcall(function() return project:GetCurrentRenderMode() end)
                 formats[config.preset]={ext=current_render_extension(project),single=ok and tonumber(mode)==1}
             end
@@ -880,7 +950,10 @@ local function restore_render_timeline(project,original,check)
         if check then check() end
         local originalId=identity(original)
         if not originalId or identity(project:GetCurrentTimeline())~=originalId then
-            assert(project:SetCurrentTimeline(original)==true,'无法恢复原来的当前时间线')
+            assert(project:IsRenderingInProgress()==false,'正在渲染或无法确认渲染状态')
+            assert(render_call('SetCurrentTimeline',function() return project:SetCurrentTimeline(original) end)==true,'无法恢复原来的当前时间线')
+            M.wait_milliseconds(160)
+            if check then check() end
             if originalId then assert(identity(project:GetCurrentTimeline())==originalId,'原时间线选择未恢复') end
         end
     end)
@@ -918,13 +991,14 @@ function M.queue_render(project,entries,preset,target,onResult,context)
             local outputName=context.overwrites and (entry.outputName or M.basename(entry.name)) or entry.name
             local added,message=pcall(function()
                 assert(not project:IsRenderingInProgress(),'正在渲染，请等待渲染结束后再添加任务')
-                local targetId=identity(entry.timeline)
-                if not targetId or identity(project:GetCurrentTimeline())~=targetId then
+                local targetId=assert(identity(entry.timeline),'无法确认目标时间线，请刷新列表')
+                if identity(project:GetCurrentTimeline())~=targetId then
                     assert(not context.currentOnly,'当前时间线已改变，本次任务已停止')
-                    assert(project:SetCurrentTimeline(entry.timeline)==true,'无法切换到该时间线')
+                    assert(render_call('SetCurrentTimeline',function() return project:SetCurrentTimeline(entry.timeline) end)==true,'无法切换到该时间线')
+                    render_ready(project,targetId,context.check,context.cancelled,160)
                 end
-                if targetId then assert(identity(project:GetCurrentTimeline())==targetId,'目标时间线尚未激活') end
                 load_render_preset(project,preset,targetId,context.check,context.cancelled)
+                render_ready(project,targetId,context.check,context.cancelled,100)
                 if target and target~='' then
                     local ext=current_render_extension(project)
                     if context.requireOutput then
@@ -951,11 +1025,12 @@ function M.queue_render(project,entries,preset,target,onResult,context)
                     settings.FormatWidth=context.size.width;settings.FormatHeight=context.size.height
                     result.expectedSize=context.size
                 end
-                assert(project:SetRenderSettings(settings)==true,'达芬奇未接受渲染目录、文件名或范围：'..tostring(settings.TargetDir or preset))
-                local id=project:AddRenderJob()
+                assert(render_call('SetRenderSettings',function() return project:SetRenderSettings(settings) end)==true,'达芬奇未接受渲染目录、文件名或范围：'..tostring(settings.TargetDir or preset))
+                render_ready(project,targetId,context.check,context.cancelled,80)
+                local id=render_call('AddRenderJob',function() return project:AddRenderJob() end)
                 assert(type(id)=='string' and id~='','添加渲染任务失败，请检查预设和输出目录')
                 result.jobId=id
-                local verified,list=pcall(function() return project:GetRenderJobList() end)
+                local verified,list=pcall(confirm_render_job,project,id,context.check)
                 assert(verified and type(list)=='table','任务已添加，但无法读取队列确认；任务 ID：'..id)
                 outputs.index=render_outputs(list)
                 for _,job in pairs(list) do
@@ -1054,7 +1129,7 @@ function M.start_render_batch(project,results,expected,guard,verifyJob)
     end
     -- Always supply explicit IDs; calling without IDs would render old queued jobs too.
     if guard then guard() end
-    assert(project:StartRendering(ids)==true,'达芬奇未接受开始渲染；任务已保留在队列中，请在达芬奇中检查后启动')
+    assert(render_call('StartRendering',function() return project:StartRendering(ids) end)==true,'达芬奇未接受开始渲染；任务已保留在队列中，请在达芬奇中检查后启动')
     return true
 end
 function M.queue_configs(project,entries,configs,onResult,check,cancelled,resolve,tempRoot,acceptedOverwrites,replacementRoot,projectId)
@@ -1585,6 +1660,31 @@ local function sameFolder(a,b)
     if not a or not b then return false end
     local first,second=identity(a),identity(b)
     return first and second and first==second or a==b
+end
+-- Cache only stable IDs. Reacquire proxies from the live root on every scan.
+function M.find_media_folder(project,wanted,route)
+    assert(type(wanted)=='string' and wanted~='','请重新选择目标文件夹')
+    local root=assert(project:GetMediaPool():GetRootFolder(),'无法读取媒体池文件夹')
+    local function walk(folder,path,ids,hint)
+        local id=identity(folder)
+        if hint and hint[#ids+1]~=id then return end
+        ids[#ids+1]=id or false
+        if id==wanted then return {folder=folder,path=path,folderId=id,route=ids} end
+        local nextId=hint and hint[#ids+1]
+        if not hint or nextId then
+            for _,child in ipairs(M.resolve_items(folder:GetSubFolderList())) do
+                if not hint or identity(child)==nextId then
+                    local found=walk(child,path..' / '..child:GetName(),ids,hint)
+                    if found then return found end
+                end
+            end
+        end
+        ids[#ids]=nil
+    end
+    local name=root:GetName()
+    local found=route and walk(root,name,{},route)
+    if found then return found,true end
+    return assert(walk(root,name,{},nil) or false,'目标文件夹不存在，请重新选择'),false
 end
 function M.media_folders(project)
     local result={}

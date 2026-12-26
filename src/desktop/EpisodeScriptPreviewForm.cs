@@ -20,13 +20,25 @@ namespace Xiaolu.Desktop {
             internal ScriptLine Line;
             internal int EpisodeSeq;
             internal int EpisodeTotal;
-            internal bool IsVisited;
+            internal bool IsVisited, Native;
             internal ScriptProof Proof;
             internal ScriptMatchMode Language;
             internal int DetailHeight;
             internal string Missing { get { return Review ? Proof.MissingText : ""; } }
             internal bool Review { get { return Proof != null && Proof.NeedsReview; } }
-            internal void ResetProof() { Proof = null; LayoutWidth = 0; }
+            Dictionary<string,SubtitleCue> fragments;
+            internal void ResetProof() { Proof = null; fragments=null; LayoutWidth = 0; }
+            internal bool HasStaleCue(HashSet<string> keys) {
+                return Native && fragments!=null && fragments.Keys.Any(k=>!keys.Contains(k));
+            }
+            internal string Evidence(ScriptOcrStatus status) {
+                if(!status.Native||status.Cue==null)return status.OcrText;
+                if(fragments==null)fragments=new Dictionary<string,SubtitleCue>();
+                fragments[status.Cue.Key]=status.Cue;
+                bool zh=status.Match.Mode==ScriptMatchMode.ChineseOnly;
+                return String.Join(" ",fragments.Values.OrderBy(c=>c.First)
+                    .Select(c=>SubtitleAudit.Channel(c.Text,zh)));
+            }
             internal bool IsActive;
             internal bool IsGap;
             internal int ZhHeight;
@@ -47,7 +59,7 @@ namespace Xiaolu.Desktop {
         readonly LiveBannerPanel bannerPanel;
         readonly PreviewListPanel listPanel;
 
-        readonly SoftButton btnLocate, btnPin, btnClose;
+        readonly SoftButton btnLocate, btnPin, btnClose, btnAudit;
         readonly SoftComboBox epCombo;
         readonly RoundedInputFrame epFrame, searchFrame;
         readonly TextBox searchBox;
@@ -115,7 +127,7 @@ namespace Xiaolu.Desktop {
 
             headerPanel = new HeaderStripPanel(this) { Dock = DockStyle.Top };
             btnLocate = new SoftButton { Text = "定位", Icon = Icons.Screen, Margin = Padding.Empty };
-            tip.SetToolTip(btnLocate, "滚动定位到当前 OCR 命中的台词");
+            tip.SetToolTip(btnLocate, "滚动定位到当前字幕命中的台词");
             btnLocate.Click += (s, e) => ScrollToActiveLine(true);
 
             btnPin = new SoftButton { Text = "置顶", Icon = Icons.Check, Margin = Padding.Empty };
@@ -146,8 +158,12 @@ namespace Xiaolu.Desktop {
             tip.SetToolTip(btnClearSearch, "清空搜索关键词");
             btnClearSearch.Click += (s, e) => searchBox.Text = "";
 
+            btnAudit=new SoftButton{Text="核对本集",Primary=true,Margin=Padding.Empty};
+            btnAudit.Click+=(s,e)=>{if(AuditEpisode!=null)AuditEpisode(SelectedEpisode);};
+            tip.SetToolTip(btnAudit,"核对所选集数与当前字幕轨的文字");
+
             btnFollow = new SoftButton { Text = "跟随当前", Margin = Padding.Empty };
-            tip.SetToolTip(btnFollow, "OCR 命中台词时自动滚动到该句位置");
+            tip.SetToolTip(btnFollow, "字幕命中台词时自动滚动到该句位置");
             btnFollow.Click += (s, e) => SetFollowMatch(!followMatch);
 
             btnBilingual = new SoftButton { Text = "中英对照", Margin = Padding.Empty };
@@ -163,7 +179,7 @@ namespace Xiaolu.Desktop {
             btnClearVisited.Click += (s, e) => ClearVisitedMarks();
 
             controlsPanel.Controls.AddRange(new Control[] {
-                epFrame, searchFrame, btnClearSearch, btnFollow, btnBilingual, btnGapsOnly, btnClearVisited
+                epFrame, searchFrame, btnClearSearch, btnAudit, btnFollow, btnBilingual, btnGapsOnly, btnClearVisited
             });
 
             bannerPanel = new LiveBannerPanel(this) { Dock = DockStyle.Top };
@@ -326,6 +342,7 @@ namespace Xiaolu.Desktop {
                 uiSmallFont = new Font(Font.FontFamily, 9f);
                 uiSmallFontScale = ScaleFactor;
                 btnLocate.Font = uiSmallFont;
+                btnAudit.Font = uiSmallFont;
                 btnPin.Font = uiSmallFont;
                 epCombo.Font = uiSmallFont;
                 searchBox.Font = uiSmallFont;
@@ -348,7 +365,8 @@ namespace Xiaolu.Desktop {
             epFrame.SetBounds(padX, r1y, epW, rh);
             int clearW = btnClearSearch.Visible ? S(28) + S(4) : 0;
             int searchX = epFrame.Right + S(6);
-            int searchW = Math.Max(S(90), w - padX - searchX - clearW);
+            btnAudit.SetBounds(w-padX-S(84),r1y,S(84),rh);
+            int searchW = Math.Max(S(90), btnAudit.Left-S(6)-searchX-clearW);
             searchFrame.SetBounds(searchX, r1y, searchW, rh);
             if (btnClearSearch.Visible) {
                 btnClearSearch.SetBounds(searchFrame.Right + S(4), r1y, S(28), rh);
@@ -580,9 +598,27 @@ namespace Xiaolu.Desktop {
             }
         }
 
+        internal void ReconcileNativeProofs(string episode,SubtitleCue[] snapshot) {
+            var keys=new HashSet<string>(snapshot.Select(c=>c.Key));
+            bool changed=false;
+            foreach(var entry in allEntries) {
+                if(episode!="全部集数" && entry.Line.Ep!=episode)continue;
+                if(!entry.HasStaleCue(keys))continue;
+                // Explicit checkmarks have no fragments. Only retire stale live evidence.
+                visitedLineIndices.Remove(entry.Line.LineIndex);
+                entry.ResetProof();changed=true;
+            }
+            if(changed)RebuildList(false);
+        }
+        internal Action<string> AuditEpisode;
         internal void ApplyMonitorStatus(ScriptOcrStatus status) {
             if (IsDisposed || status == null) return;
             lastStatus = status;
+            if(status.Native && (status.Match==null||status.Match.Line==null)){
+                activeLineIndex=-1;
+                if(onlyUnmatched)RebuildList(false);
+                else {RefreshMarks();listPanel.Invalidate();}
+            }
             if (status.State == ScriptWatchState.Matched && status.Match != null && status.Match.Line != null) {
                 int nextIdx = status.Match.Line.LineIndex;
                 bool changed = false;
@@ -590,9 +626,10 @@ namespace Xiaolu.Desktop {
                     ReferenceEquals(allEntries[nextIdx].Line, status.Match.Line)) {
                     var entry = allEntries[nextIdx];
                     var mode = status.Match.Mode;
-                    var proof = entry.Proof == null || entry.Language != mode
-                        ? new ScriptProof(entry.Line, mode == ScriptMatchMode.ChineseOnly) : entry.Proof;
-                    if (proof.Update(status.OcrText)) {
+                    if(entry.Language!=mode||status.Native!=entry.Native)entry.ResetProof();
+                    var proof=entry.Proof??new ScriptProof(entry.Line, mode == ScriptMatchMode.ChineseOnly);
+                    if (proof.Update(entry.Evidence(status),status.Native)) {
+                        entry.Native=status.Native;
                         entry.Language = mode;
                         entry.Proof = proof;
                         entry.LayoutWidth = 0;
@@ -668,6 +705,7 @@ namespace Xiaolu.Desktop {
                     if (last < 0) first = index;
                     last = index;
                 }
+                if(lastStatus!=null && lastStatus.Native)continue;
                 for (int index = first + 1; index < last; index++) {
                     if (group[index].IsVisited) continue;
                     group[index].IsGap = true;
@@ -736,6 +774,7 @@ namespace Xiaolu.Desktop {
             string missing = entry.Missing;
             if (!String.IsNullOrEmpty(missing))
                 rowMenu.Items.Add("复制待补原文", null, (s, e) => CopySafe(missing));
+            if(AuditEpisode!=null)rowMenu.Items.Add("一键核对本集 · 字幕文字",null,(s,e)=>AuditEpisode(entry.Line.Ep));
             rowMenu.Items.Add("从本行继续匹配（设为当前锚点）", null, (s, e) => ActivateEntry(entry, true));
             rowMenu.Items.Add(entry.IsVisited && !entry.Review ? "取消「已对 ✓」标记" : "手动标记为「已对 ✓」", null, (s, e) => ToggleVisitedEntry(entry));
             rowMenu.Items.Add(new ToolStripSeparator());
@@ -905,7 +944,7 @@ namespace Xiaolu.Desktop {
                 if (st != null && st.State == ScriptWatchState.Unmatched && !String.IsNullOrWhiteSpace(st.OcrText)) {
                     dotCol = Color.FromArgb(245, 158, 11);
                     textCol = Color.FromArgb(253, 218, 120);
-                    text = "未匹配（可能多出一句）：" + st.OcrText;
+                    text = "未匹配（可能多出一句）：" + CaptionLayout.Normalize(st.OcrText).Replace("\n"," / ");
                 } else if (st != null && st.State == ScriptWatchState.Matched && st.Match != null && st.Match.Line != null) {
                     dotCol = p.Accent;
                     textCol = p.Text;
@@ -914,6 +953,7 @@ namespace Xiaolu.Desktop {
                     text = "当前命中：" + (String.IsNullOrEmpty(ln.Speaker) ? "旁白" : ln.Speaker) + " [" + ln.Tag + "] " + preview;
                 }
 
+                if(st!=null && st.Layout!=null)text=st.Layout.Summary+"　"+text;
                 using (var db = new SolidBrush(dotCol)) g.FillEllipse(db, padX, (Height - dotSz) / 2, dotSz, dotSz);
                 using (var f = new Font(owner.Font.FontFamily, 8.5f)) {
                     Rectangle rect = new Rectangle(padX + dotSz + owner.S(7), 0, Math.Max(40, Width - padX * 2 - dotSz - owner.S(7)), Height);

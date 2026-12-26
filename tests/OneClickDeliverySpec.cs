@@ -30,6 +30,48 @@ internal static class OneClickDeliverySpec {
             bitmap.Save(path);
         }
     }
+    static async Task Pipeline(string area,string reports){
+        string first=Path.Combine(area,"pipeline1"),second=Path.Combine(area,"pipeline2");
+        string stage=".xiaolu-stage-"+Guid.NewGuid().ToString("N");
+        string src=Directory.CreateDirectory(Path.Combine(first,stage)).FullName;
+        Directory.CreateDirectory(second);
+        string movie=Path.Combine(src,"57.mp4"),srt=Path.Combine(src,"57.srt");
+        var routes=new[]{new DeliveryItem("master"){first=first,second=second,preset="p"},new DeliveryItem("srt"){first=first,second=second}};
+        foreach(string dir in new[]{first,second})foreach(string suffix in new[]{".mp4",".srt"})File.WriteAllText(Path.Combine(dir,"57"+suffix),"old");
+        var approved=DeliveryNames.Conflicts(routes,true,false,new string[0],new[]{"57"});
+        Check(approved.Count==4,"preflight checks both render and subtitle names on both sides");
+        string job=DeliveryReports.NewJob(reports,Data.Map("project","test","dual",true,"items",routes,"stage",stage,"approved",approved,"ids",new[]{"57"}));
+        File.WriteAllText(movie,"new movie");File.WriteAllText(srt,"new subtitle");
+        var entry=Data.Map("timeline","57","exports",Data.Map("srt",Data.Map("status","ok","path",srt)));
+        SettingsFile.Write(Path.Combine(job,"titles_000001.json"),Data.Serialize(entry));
+        SettingsFile.Write(Path.Combine(job,DeliveryReports.Receipt),Data.Serialize(Data.Map("results",new[]{Data.Map("jobId","57","preset","p","status","ok","target",src,"outputPath",movie)},"exportStarted",true,"renderStarted",true)));
+        var ready=new System.Threading.CountdownEvent(2);
+        var release=new System.Threading.ManualResetEventSlim(false);
+        bool both=false;
+        int calls=0;
+        string summary=await DeliveryRun.Continue(job,"test",async args=>{
+            calls++;
+            if(calls>1){
+                both=await Task.Run(()=>ready.Wait(4000));
+                release.Set();
+                SettingsFile.Write(Path.Combine(job,"导出结果窗口_test.json"),"{}");
+                SettingsFile.Write(Path.Combine(job,"结果_最终_test.json"),Data.Serialize(new[]{entry}));
+                SettingsFile.Write(Path.Combine(job,"worker-ended.txt"),"ok");
+            }
+            return Data.Map("worker","running","rendering",true,"jobs",new[]{Data.Map("jobId","57","state","done")});
+        },msg=>{
+            if(msg.StartsWith("正在复制到第二地址")){ready.Signal();release.Wait(7000);}
+        },()=>false,10);
+        Check(both&&summary.StartsWith("交付完成"),"independent copies overlap while polling render and export: "+summary);
+        foreach(string dir in new[]{first,second})Check(File.ReadAllText(Path.Combine(dir,"57.mp4"))=="new movie"&&File.ReadAllText(Path.Combine(dir,"57.srt"))=="new subtitle","staged promotion for both products");
+        Check(File.ReadAllLines(Path.Combine(job,"传输记录.jsonl")).Length==4,"incremental and final reports do not transfer twice");
+        File.Delete(Path.Combine(job,DeliveryReports.Done));
+        using(var held=new FileStream(Path.Combine(second,"57.mp4"),FileMode.Open,FileAccess.Read,FileShare.None)){
+            var resumed=await DeliveryRun.Continue(job,"test",x=>{throw new Exception("unexpected status");},x=>{},()=>false,1);
+            Check(resumed.StartsWith("交付完成"),"receipt resume requires no destination read handle: "+resumed);
+        }
+        release.Dispose();ready.Dispose();
+    }
     static void CleanupCases(string area){
         string root=Path.Combine(area,"retention");
         var cutoff=DateTime.UtcNow.AddDays(-30);
@@ -52,6 +94,7 @@ internal static class OneClickDeliverySpec {
         Check(new[]{recent,pending,unrelated,recovery,personal}.All(Directory.Exists),"recent reports, pending mirrors, user files and staged DRT retained");
     }
     static async Task Run(MainForm owner,Process bridge,string area,string network,string reportRoot,bool screen){
+        await Pipeline(area,reportRoot);
         owner.PrepareMediaFixture();owner.Presets=new[]{"完整成片","压缩720p","无字幕有音乐","无字幕无音乐"};
         foreach(var timeline in owner.Timelines)timeline.Id="unique:"+timeline.Id;
         string primary=Path.Combine(area,"Local"),secondary=Path.Combine(network,"Secondary");
@@ -61,6 +104,20 @@ internal static class OneClickDeliverySpec {
         var expected1=new[]{"成片","720","无字幕","无音乐","字幕","时间线","素材"};
         var expected2=new[]{"1成片","2压缩720p","3无字幕有音乐","4无字幕无音乐","5srt","8时间线","9音乐音效打包"};
         for(int i=0;i<7;i++){string k=DeliveryFolders.Keys[i];Check(Path.GetFileName(a[k])==expected1[i],"plain "+k);Check(Path.GetFileName(b[k])==expected2[i],"numbered "+k);}
+        var naming=new[]{new DeliveryItem("srt"){first=a["srt"],second=b["srt"]},new DeliveryItem("drt"){first=a["drt"],second=b["drt"]},new DeliveryItem("media"){first=a["media"],second=b["media"]}};
+        foreach(var r in naming)foreach(string dir in new[]{r.first,r.second}){
+            if(r.key=="media")Directory.CreateDirectory(Path.Combine(dir,"57"));
+            else File.WriteAllText(Path.Combine(dir,"57."+r.key),"prior");
+        }
+        var conflicts=DeliveryNames.Conflicts(naming,true,false,new string[0],new[]{"57"});
+        Check(conflicts.Count==6,"both addresses checked for exact subtitle, DRT and media slot conflicts");
+        string oldSubtitle=Path.Combine(a["srt"],"57.srt"),fresh=Path.Combine(a["srt"],"new.tmp");
+        File.WriteAllText(fresh,"updated");
+        bool refused=false;
+        try{DeliveryFiles.Commit(fresh,oldSubtitle,"");}catch(IOException){refused=true;}
+        Check(refused&&File.ReadAllText(oldSubtitle)=="prior","unapproved overwrite preserves oldSubtitle subtitle");
+        DeliveryFiles.Commit(fresh,oldSubtitle,conflicts[oldSubtitle]);
+        Check(File.ReadAllText(oldSubtitle)=="updated"&&!File.Exists(fresh),"confirmed overwrite keeps the timeline basename");
         bool duplicateRejected=false;
         try{DeliveryFolders.Validate(new[]{new DeliveryItem("srt"){first=a["srt"],second=Path.Combine(network,"Local","字幕")}},true,reportRoot);}
         catch(IOException){duplicateRejected=true;}
@@ -86,6 +143,7 @@ internal static class OneClickDeliverySpec {
                     if(!Data.Bool(msg,"ok"))throw new IOException(Data.Text(msg,"error"));
                     // An already validated secondary directory becomes unavailable during transfer.
                     if(action=="deliver"&&Data.Items(Data.Get(args,"configs")).Length==4){
+                        File.WriteAllText(Path.Combine(b["srt"],"61.srt"),"preserve existing different file");
                         Directory.Delete(b["720"],false);
                         string part=".xiaolu-"+Path.GetFileName(job).Split('_').Last()+".partial";
                         File.WriteAllText(Path.Combine(b["master"],part),"interrupted transfer");
@@ -121,7 +179,7 @@ internal static class OneClickDeliverySpec {
             Check(Convert.ToString(grid.Rows[6].Cells[3].Value)==manual&&Convert.ToString(grid.Rows[6].Cells[4].Value)==b["media"],"manual change affects one destination only");
             Field<TextBox>(dialog,"DeliveryFirst").Text=a["media"];
             File.WriteAllText(Path.Combine(a["master"],"unrelated.mp4"),"outside this delivery");
-            File.WriteAllText(Path.Combine(b["srt"],"61.srt"),"preserve existing different file");
+            // Simulate a secondary file appearing after the conflict check.
             start.PerformClick();
             await Wait(()=>job!=null&&File.Exists(Path.Combine(job,DeliveryReports.Summary)),"end-to-end receipt and transfer: "+message.Text);
             Check(!File.Exists(Path.Combine(job,DeliveryReports.Done)),"conflicting secondary file keeps job pending");

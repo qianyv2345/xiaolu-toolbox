@@ -235,7 +235,7 @@ namespace Xiaolu.Desktop {
                     Color baseFill=rowIndex%2==1?p.SubtleRow:p.Surface;
                     Color fill=row.Selected?p.Selection:rowIndex==hoveredRow?ModernUI.ColorLerp(baseFill,p.Selection,0.52f):baseFill;
                     bool imageColumn=column is DataGridViewImageColumn,actionColumn=column is DataGridViewButtonColumn;
-                    DrawFlatCell(g,rect,fill,p.Text,imageColumn||actionColumn?"":Convert.ToString(cell.FormattedValue),column is DataGridViewCheckBoxColumn,Convert.ToString(cell.Value)=="True",p,rowIndex==hoveredRow);
+                    DrawFlatCell(g,rect,fill,p.Text,imageColumn||actionColumn?"":Convert.ToString(cell.FormattedValue),column is DataGridViewCheckBoxColumn,Convert.ToString(cell.Value)=="True",p,rowIndex==hoveredRow,column.DefaultCellStyle.WrapMode==DataGridViewTriState.True);
                     if(imageColumn&&cell.Value is Image){
                         int size=Math.Max(1,Math.Min(Math.Min(rect.Width,rect.Height)-4,(int)Math.Round(20*DeviceDpi/96.0)));
                         g.DrawImage((Image)cell.Value,new Rectangle(rect.X+(rect.Width-size)/2,rect.Y+(rect.Height-size)/2,size,size));
@@ -253,7 +253,7 @@ namespace Xiaolu.Desktop {
             if(ColumnHeadersVisible&&ColumnHeadersHeight>1&&right>2)using(var pen=new Pen(Color.FromArgb(140,p.Line),1f))g.DrawLine(pen,0,ColumnHeadersHeight-1,right,ColumnHeadersHeight-1);
             g.Restore(saved);
         }
-        void DrawFlatCell(Graphics g,Rectangle rect,Color fill,Color text,string value,bool check,bool on,Palette p,bool hover){
+        void DrawFlatCell(Graphics g,Rectangle rect,Color fill,Color text,string value,bool check,bool on,Palette p,bool hover,bool multiline=false){
             if(rect.Width<=0||rect.Height<=0)return;var background=rect;background.Inflate(1,1);using(var brush=new SolidBrush(fill))g.FillRectangle(brush,background);
             if(check){
                 int boxSize=Math.Max(14,(int)Math.Round(16*(DeviceDpi/96f)));
@@ -261,7 +261,19 @@ namespace Xiaolu.Desktop {
                 Color border=on?p.Accent:hover?ModernUI.ColorLerp(p.Line,p.Accent,0.65f):p.Line;
                 using(var path=RoundedTrayMenu.Shape(box,4))using(var brush=new SolidBrush(on?p.Accent:p.Surface))using(var pen=new Pen(border)){g.FillPath(brush,path);g.DrawPath(pen,path);}
                 if(on)using(var pen=new Pen(ModernUI.ContrastInk(p.Accent),Math.Max(1.7f,boxSize/8f))){pen.StartCap=pen.EndCap=LineCap.Round;pen.LineJoin=LineJoin.Round;g.DrawLines(pen,new[]{new PointF(box.Left+boxSize*0.23f,box.Top+boxSize*0.5f),new PointF(box.Left+boxSize*0.43f,box.Top+boxSize*0.7f),new PointF(box.Left+boxSize*0.79f,box.Top+boxSize*0.3f)});}
-            }else{int pad=Math.Max(4,(int)Math.Round(5*(DeviceDpi/96f)));rect.Inflate(-pad,0);TextRenderer.DrawText(g,value,Font,rect,text,TextFormatFlags.VerticalCenter|TextFormatFlags.EndEllipsis|TextFormatFlags.SingleLine|TextFormatFlags.NoPrefix);}
+            }else{
+                int pad=Math.Max(4,(int)Math.Round(5*(DeviceDpi/96f)));
+                rect.Inflate(-pad,0);
+                if(rect.Width<=0)return;
+                var flags=TextFormatFlags.EndEllipsis|TextFormatFlags.NoPrefix;
+                if(multiline){
+                    flags|=TextFormatFlags.WordBreak|TextFormatFlags.TextBoxControl;
+                    int h=TextRenderer.MeasureText(g,value,Font,new Size(rect.Width,Int32.MaxValue),flags).Height;
+                    rect.Y+=Math.Max(0,(rect.Height-h)/2);
+                    rect.Height=Math.Min(h,rect.Height);
+                }else flags|=TextFormatFlags.VerticalCenter|TextFormatFlags.SingleLine;
+                TextRenderer.DrawText(g,value,Font,rect,text,flags);
+            }
         }
         protected override void OnPaint(PaintEventArgs e){
             base.OnPaint(e);PaintFlatCells(e.Graphics);UpdateThumb();if(Width<24||Height<24)return;var palette=Tag as Palette??Palette.Find("浅樱粉");e.Graphics.SmoothingMode=SmoothingMode.AntiAlias;

@@ -1,4 +1,7 @@
 local M=dofile('src/connectors/resolve/core.lua')
+-- Simulate settling gaps without sleeping through the 40-job fixture.
+local waits={}
+M.wait_milliseconds=function(ms) waits[ms]=(waits[ms] or 0)+1 end
 local checks=0
 local function check(value,message) checks=checks+1;assert(value,message) end
 local function timeline(id) return {GetUniqueId=function() return id end} end
@@ -37,6 +40,7 @@ local results,warnings=f.run(nil,function(entry,result)
     check(f.current==entry.timeline and result.status=='ok','progress emitted on target timeline')
 end)
 check(#results==40 and #f.jobs==40 and progress==40 and #warnings==0,'40 jobs confirmed with progress')
+check(waits[160]==41 and waits[100]==80 and waits[80]==40,'timeline, preset, settings and queue are paced')
 check(#f.switches==41 and f.current==f.original,'40 jobs switch directly then restore only once (80 -> 41)')
 check(f.presets==1,'preset catalogue read once per batch (41 -> 1)')
 for i=1,40 do check(f.switches[i]==f.entries[i].timeline and f.jobs[i].name==f.entries[i].name,'job identity and direct switch order') end
@@ -52,7 +56,7 @@ local function retry_fixture(onWait,secondLoad)
         loads=loads+1
         return loads==2 and secondLoad
     end
-    M.wait_milliseconds=function() if onWait then onWait(state) end end
+    M.wait_milliseconds=function(ms) if ms==250 and onWait then onWait(state) end end
     local ok,rows=pcall(M.queue_configs,state.project,state.entries,{{preset='A'}},nil,state.check,
         function() return state.cancelled end)
     M.wait_milliseconds=realWait
@@ -70,6 +74,36 @@ rf,loads,ran,rows=retry_fixture(function(s) s.cancelled=true end,true)
 check(ran and rows[1].status=='failed' and loads==1 and rf.adds==0,'a cancelled batch never retries the preset')
 rf,loads,ran,rows=retry_fixture(function(s) s.project.IsRenderingInProgress=function() return true end end,true)
 check(ran and rows[1].status=='failed' and loads==1 and rf.adds==0,'an active render prevents the second preset load')
+f=fixture(1)
+local reads=0
+f.project.GetRenderJobList=function()
+    if f.adds>0 then reads=reads+1;if reads<3 then return {} end end
+    return f.jobs
+end
+results=f.run()
+check(reads==3 and f.adds==1 and results[1].status=='ok','late queue visibility retries only reads')
+for _,delay in ipairs({160,100,80}) do
+    f=fixture(1)
+    M.wait_milliseconds=function(ms) if ms==delay then f.current=f.original end end
+    results=f.run()
+    check(f.adds==0 and results[1].status=='failed','timeline changed during settling gap '..delay)
+end
+f=fixture(1)
+M.wait_milliseconds=function(ms) if ms==80 then f.cancelled=true end end
+local cancelRows,_,cancelStop=M.queue_configs(f.project,f.entries,{{preset='A'}},nil,f.check,function() return f.cancelled end)
+check(cancelStop and f.adds==0 and cancelRows[1].status=='failed','cancel before add never submits')
+M.wait_milliseconds=realWait
+f=fixture(1)
+f.entries[1].timeline.GetUniqueId=function() return nil end
+results=f.run()
+check(f.adds==0 and results[1].status=='failed','missing target identity prevents queue writes')
+f=fixture(1)
+f.project.SetRenderSettings=function()
+    f.project.IsRenderingInProgress=function() return nil end
+    return true
+end
+results=f.run()
+check(f.adds==0 and results[1].status=='failed','missing render state prevents queue writes')
 f=fixture(2);f.failAdd=1;results=f.run()
 check(results[1].status=='failed' and results[2].status=='ok' and f.current==f.original,'partial failure preserves other jobs and restores')
 f=fixture(2);f.hideJobs=true;results=f.run()

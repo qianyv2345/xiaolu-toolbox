@@ -321,4 +321,66 @@ do
     local prior=api.fusion_preview({id='mismatch-existing-carrier',projectId='project',args=args})
     check(prior.covered==1 and prior.ready==0,'existing toolbox mark is recognized across carrier resolutions')
 end
+-- Ordinary titles use a separate nested timeline per destination canvas.
+for _,reject in ipairs({false,true}) do
+    local s,t,p,pool,folder,api,_,_,original=setup()
+    local function canvas(timeline,id,w,h)
+        timeline.GetUniqueId=function() return id end
+        timeline.GetName=function() return id=='timeline' and '61' or '62' end
+        timeline.GetSetting=function(_,k)
+            if k=='timelineResolutionWidth' then return tostring(w) end
+            if k=='timelineResolutionHeight' then return tostring(h) end
+            if k=='useCustomSettings' then return '1' end
+            return '25'
+        end
+        timeline.SetSetting=function() error('source or episode must not be resized') end
+        s.targets[id]=timeline
+    end
+    canvas(t,'timeline',1080,1920)
+    local _,wide=setup();canvas(wide,'wide',1920,1080)
+    local _,vertical=setup();canvas(vertical,'vertical',1080,1920)
+    local _,bad=setup();canvas(bad,'bad',1280,720)
+    local id='XL_AI_ABC123'
+    local args={timelineId='timeline',clipId=id,ids={'wide','vertical','bad'},width=1080,height=1920,carrier='D:\\AI.png',afterVideo=true}
+    local function preview() return api.fusion_preview({id='mix',projectId='project',args=args}) end
+    local before=preview()
+    check(before.ready==2 and before.rows[1].adjustCanvas and not before.rows[2].adjustCanvas and not before.rows[3].track and s.appends==0,'video + combo preflight accepts swapped dimensions only, with no writes')
+    args.afterVideo=false;args.ids={'wide','vertical'}
+    local plan=preview()
+    local archives={['1920x1080']='D:\\XL_AI_ABC123_wide.drt',['1080x1920']='D:\\XL_AI_ABC123_vertical.drt'}
+    local imported={}
+    function pool:ImportTimelineFromFile(path)
+        local _,nested=setup()
+        local key=path==archives['1920x1080'] and 'wide' or 'vertical'
+        local name=id..'_'..key
+        canvas(nested,name,1080,1920)
+        nested.GetName=function() return name end
+        nested.audio={};imported[key]=nested
+        function nested:SetSetting(k,v)
+            if reject then return false end
+            local prev=self.GetSetting
+            self.GetSetting=function(self,k2) if k==k2 then return v end;return prev(self,k2) end
+            return true
+        end
+        local layer={GetDuration=function() return 100 end,GetClipEnabled=function() return true end}
+        nested.tracks={{},{},{},{layer},{layer}}
+        nested.GetMediaPoolItem=function() return {GetName=nested.GetName,GetMarkInOut=function() return {} end,GetClipProperty=function(_,k) return k=='FPS' and '25' or '' end} end
+        return nested
+    end
+    local append=pool.AppendToTimeline
+    function pool:AppendToTimeline(infos)
+        local list=append(self,infos)
+        list[1].GetClipEnabled=function() return true end
+        list[1].GetFusionCompCount=function() return 0 end
+        return list
+    end
+    local result=api.fusion_apply({projectId='project',args={token=plan.token,archives=archives,frames=100,tracks={4,5}}})
+    if reject then
+        check(result.failed==1 and s.appends==0 and p.current==original,'rejected resize stops before episode edits')
+    else
+        check(result.completed==2 and s.appends==2 and p.current==original,'combo placed on both canvases and original selection restored: '..result.results[1].message)
+        check(imported.wide:GetSetting('timelineResolutionWidth')=='1920' and imported.wide:GetSetting('timelineResolutionHeight')=='1080' and imported.vertical:GetSetting('timelineResolutionWidth')=='1080','separate sources with verified landscape and portrait dimensions')
+        check(preview().covered==2,'both nested marks recognized on repeat preview')
+    end
+end
 print('PASS '..checks..' video/image overlay checks; simulated Resolve only')

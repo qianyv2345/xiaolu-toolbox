@@ -54,10 +54,11 @@ return function(M,guard,chosen,progress)
                                     -- A full-length replacement picture covers marks on lower tracks.
                                     intervals={}
                                 end
-                                local key=M.sync_key(path)
+                                local key=path~='' and M.sync_key(path) or ''
                                 same=key==sourceKey or family and key:match(carrierPattern)==family
                             else same=item:GetName()==title end
-                            if same and (tonumber(item:GetFusionCompCount()) or 0)>0 then
+                            local nested=src and title:match('^XL_AI_%x+$') and (src:GetName() or ''):sub(1,#title+1)==title..'_'
+                            if nested or (same and (tonumber(item:GetFusionCompCount()) or 0)>0) then
                                 local first=math.max(start,item:GetStart())
                                 local last=math.min(finish,item:GetEnd())
                                 if last>first then intervals[#intervals+1]={start=first,finish=last} end
@@ -225,11 +226,18 @@ return function(M,guard,chosen,progress)
             return {entry=entry,clip=clip,candidates=candidates,width=width,height=height}
         end,function() guard(projectId) end)
     end
-    function api.fusion_sources(req)
+    function api.fusion_sources(req,resolve)
         local p=guard(req.projectId)
         assert(not p:IsRenderingInProgress(),'达芬奇正在渲染，请结束后再操作')
         local source=fusion_source(p,req.projectId,req.args.timelineId)
-        return {items=source.candidates,width=source.width,height=source.height}
+        local exported=false
+        if req.args.archive and resolve and resolve.EXPORT_DRT then
+            local export=M.read_timeline_context(p,source.entry.timeline,function()
+                return {pcall(function() return source.entry.timeline:Export(req.args.archive,resolve.EXPORT_DRT) end)}
+            end,function() guard(req.projectId) end)
+            exported=export[1] and export[2]==true
+        end
+        return {items=source.candidates,width=source.width,height=source.height,exported=exported,fps=number(source.entry.timeline:GetSetting("timelineFrameRate"))}
     end
     function api.fusion_preview(req)
         local p=guard(req.projectId);local args=req.args
@@ -238,15 +246,17 @@ return function(M,guard,chosen,progress)
         assert(type(args.ids)=='table' and #args.ids>0 and #args.ids<=1000,'请选择 1–1000 条时间线')
         assert(type(args.clipId)=='string' and args.clipId~='','请选择 Fusion 标题模板')
         exists(args.carrier,'image')
-        local source=fusion_source(p,req.projectId,args.timelineId,args.clipId)
+        local combo=args.clipId:match('^XL_AI_%x+$') and args.clipId or nil
+        local source=fusion_source(p,req.projectId,args.timelineId,not combo and args.clipId or nil)
         assert(source.width==args.width and source.height==args.height,'模板分辨率已更改，请重新读取')
-        local title=source.clip:GetName()
+        local title=combo or source.clip:GetName()
         local orientation=title_orientation(title)
         local rows,targets,ready,covered={}, {},0,0
         for _,entry in ipairs(chosen(p,args.ids)) do
             guard(req.projectId)
             local row={id=entry.timelineId,name=entry.name}
             local ok,out=pcall(function()
+                assert(not combo or (entry.timelineId~=args.timelineId and not entry.name:match('^XL_AI_%x+_')),'组合模板不能铺到自身或其他标记素材上')
                 local mapping={id=entry.timelineId,path=args.carrier,title=title,afterVideo=args.afterVideo}
                 local planned=plan(p,mapping,'first',nil,'fusion',entry,{reserved={}})
                 if planned.track then
@@ -254,7 +264,7 @@ return function(M,guard,chosen,progress)
                     local targetOrientation=width>height and '横屏' or width<height and '竖屏' or nil
                     assert(not orientation or orientation==targetOrientation,'需要补标记，请选择与目标画幅一致的标题')
                     local compatible=width==source.width and height==source.height
-                        or orientation and width==source.height and height==source.width
+                        or (combo or orientation) and width==source.height and height==source.width
                     assert(compatible,string.format('需要补标记；目标 %d×%d，模板 %d×%d。请选择对应尺寸的标题。',width,height,source.width,source.height))
                     planned.width=width;planned.height=height
                     planned.adjustCanvas=width~=source.width or height~=source.height
@@ -275,7 +285,7 @@ return function(M,guard,chosen,progress)
             rows[#rows+1]=row
         end
         if ready>0 and not args.afterVideo then
-            fusionPreviews[req.projectId]={token=req.id,rows=rows,targets=targets,source=args.timelineId,clipId=args.clipId,carrier=args.carrier,width=source.width,height=source.height,title=title}
+            fusionPreviews[req.projectId]={token=req.id,rows=rows,targets=targets,source=args.timelineId,clipId=args.clipId,carrier=args.carrier,width=source.width,height=source.height,title=title,combo=combo}
         end
         return {rows=rows,ready=ready,covered=covered,token=ready>0 and not args.afterVideo and req.id or ''}
     end
@@ -284,9 +294,9 @@ return function(M,guard,chosen,progress)
         local saved=fusionPreviews[req.projectId];fusionPreviews[req.projectId]=nil
         assert(saved and saved.token==args.token,'预览已失效，请重新预览')
         assert(not p:IsRenderingInProgress(),'达芬奇正在渲染，请结束后再操作')
-        local source=fusion_source(p,req.projectId,saved.source,saved.clipId)
+        local source=fusion_source(p,req.projectId,saved.source,not saved.combo and saved.clipId or nil)
         assert(source.width==saved.width and source.height==saved.height,'模板分辨率已更改，请重新预览')
-        local template=M.read_timeline_context(p,source.entry.timeline,function()
+        local template=not saved.combo and M.read_timeline_context(p,source.entry.timeline,function()
             assert(source.clip:GetName()==saved.title,'模板标题已更改，请重新预览')
             local _,value=text_title(source.clip);assert(value,'模板样式已变更，请重新预览')
             assert(source.clip:ExportFusionComp(args.compPath,1),'导出 Fusion 标题失败')
@@ -295,7 +305,11 @@ return function(M,guard,chosen,progress)
         local pool=p:GetMediaPool()
         local originalFolder=assert(pool:GetCurrentFolder(),'无法读取原素材库目录')
         local carriers,carrierFolder={},nil
-        local function prepare_carrier(path)
+        local function prepare_carrier(path,row)
+            if saved.combo then
+                local key=row.width..'x'..row.height
+                path=assert(args.archives and args.archives[key],'缺少 '..key..' 组合模板，请重新预览')
+            end
             if carriers[path] then return carriers[path] end
             local root=assert(pool:GetRootFolder())
             if not carrierFolder then
@@ -304,8 +318,51 @@ return function(M,guard,chosen,progress)
                 end
             end
             carrierFolder=carrierFolder or assert(pool:AddSubFolder(root,'AI 标记素材'),'无法创建 AI 标记素材目录')
+            if saved.combo then
+                assert(pool:SetCurrentFolder(carrierFolder),'无法打开 AI 标记素材目录')
+                local nested=assert(pool:ImportTimelineFromFile(path),'组合模板导入失败')
+                guard(req.projectId)
+                local uid=assert(nested:GetUniqueId(),'无法确认导入的组合副本')
+                assert(uid~=source.entry.timeline:GetUniqueId() and nested:GetName():sub(1,#saved.combo+1)==saved.combo..'_','无法确认导入的组合副本')
+                for _,target in pairs(saved.targets) do assert(uid~=target:GetUniqueId(),'组合副本与目标时间线冲突') end
+                if not p:GetCurrentTimeline() or p:GetCurrentTimeline():GetUniqueId()~=uid then
+                    assert(p:SetCurrentTimeline(nested),'无法激活组合副本')
+                end
+                if row.adjustCanvas then
+                    -- Recompose the editable titles on the destination canvas.
+                    -- Never resize the source timeline or the episode itself.
+                    local function setting(key,value)
+                        guard(req.projectId)
+                        assert(p:GetCurrentTimeline():GetUniqueId()==uid,'组合副本已切换')
+                        if tonumber(nested:GetSetting(key))~=value then
+                            assert(nested:SetSetting(key,tostring(value)),'达芬奇未允许修改组合副本的画布，请使用同尺寸模板')
+                        end
+                    end
+                    setting('useCustomSettings',1)
+                    setting('timelineResolutionWidth',row.width)
+                    setting('timelineResolutionHeight',row.height)
+                end
+                local w,h=resolution(p,nested)
+                assert(w==row.width and h==row.height and nested:GetEndFrame()-nested:GetStartFrame()==args.frames,'组合副本尺寸或时长不符，未向目标上轨')
+                local tracks={}
+                for _,v in ipairs(args.tracks) do tracks[v]=true end
+                for v=1,nested:GetTrackCount('video') do
+                    local list=items(nested,'video',v)
+                    if tracks[v] then
+                        assert(#list==1 and list[1]:GetDuration()==args.frames and list[1]:GetClipEnabled() and nested:GetIsTrackEnabled('video',v),'组合模板 V'..v..' 未完整启用')
+                        tracks[v]=nil
+                    else assert(#list==0,'组合模板存在多余画面') end
+                end
+                assert(not next(tracks),'组合模板缺少文字轨道')
+                for i=1,nested:GetTrackCount('audio') do assert(#items(nested,'audio',i)==0,'组合模板存在多余音频') end
+                local media=assert(nested:GetMediaPoolItem(),'无法读取组合素材')
+                assert(media:GetName():sub(1,#saved.combo+1)==saved.combo..'_','组合素材名称未确认')
+                carriers[path]=media
+                return media
+            end
             for _,clip in ipairs(objects(carrierFolder:GetClipList())) do
-                if M.sync_key(clip:GetClipProperty('File Path') or '')==M.sync_key(path) then carriers[path]=clip;return clip end
+                local file=clip:GetClipProperty('File Path') or ''
+                if file~='' and M.sync_key(file)==M.sync_key(path) then carriers[path]=clip;return clip end
             end
             assert(pool:SetCurrentFolder(carrierFolder),'无法打开 AI 标记素材目录')
             carriers[path]=imported(pool,path,{})
@@ -351,9 +408,10 @@ return function(M,guard,chosen,progress)
                         assert(gap.start==row.gaps[i].start and gap.finish==row.gaps[i].finish,'AI 标记覆盖已更改，请重新预览')
                     end
                     local carrierPath=row.adjustCanvas and args.carriers and args.carriers[row.width..'x'..row.height] or saved.carrier
-                    assert(not row.adjustCanvas or carrierPath~=saved.carrier,'缺少目标尺寸的标记底图')
+                    assert(saved.combo or not row.adjustCanvas or carrierPath~=saved.carrier,'缺少目标尺寸的标记底图')
                     exists(carrierPath,'image')
-                    carrier=prepare_carrier(carrierPath)
+                    carrier=prepare_carrier(carrierPath,row)
+                    if saved.combo then quick_target(p,timeline,row) end
                     local original=assert(carrier:GetMarkInOut(),'无法读取标记底图的原始入出点')
                     local marks=original.video or {}
                     assert(marks['in']==nil and marks.out==nil,'AI 标记底图已有自定义入出点')
@@ -365,16 +423,35 @@ return function(M,guard,chosen,progress)
                     for _,gap in ipairs(row.gaps) do
                         guard(req.projectId)
                         assert(p:GetCurrentTimeline():GetUniqueId()==row.timelineUid,'目标时间线已切换')
-                        assert(carrier:SetMarkInOut(0,0,'video'),'无法初始化标记底图时长')
-                        initMarks=true
-                        local duration=gap.finish-gap.start
-                        local list=pool:AppendToTimeline({{mediaPoolItem=carrier,startFrame=0,endFrame=duration*fps/row.fps,mediaType=1,trackIndex=row.track,recordFrame=gap.start}})
-                        assert(type(list)=='table' and #list==1,'放入标记片段后无法确认结果')
-                        local item=list[1]
-                        added[#added+1]=item
-                        assert(carrier:ClearMarkInOut('video'),'无法恢复标记底图的入出点');initMarks=false
-                        apply_comp(item,duration,row)
-                        assert(item:GetStart()==gap.start and item:GetEnd()==gap.finish,'补入标记的起止帧校验失败')
+                        if saved.combo then
+                            -- Resolve truncates the converted duration. Some lengths
+                            -- need a separate tail when the destination fps is higher.
+                            local cursor,parts=gap.start,0
+                            while cursor<gap.finish do
+                                parts=parts+1
+                                assert(parts<=8,'组合标记帧率换算异常，请检查源帧率')
+                                local need=gap.finish-cursor
+                                local frames=math.ceil(need*fps/row.fps-1e-7)
+                                if math.floor(frames*row.fps/fps+1e-7)>need then frames=frames-1 end
+                                assert(frames>0 and frames<=args.frames,'组合标记帧率无法匹配')
+                                local list=pool:AppendToTimeline({{mediaPoolItem=carrier,startFrame=0,endFrame=frames,mediaType=1,trackIndex=row.track,recordFrame=cursor}})
+                                assert(type(list)=='table' and #list==1,'组合标记上轨失败')
+                                local item=list[1];added[#added+1]=item
+                                assert(item:GetStart()==cursor and item:GetEnd()>cursor and item:GetEnd()<=gap.finish,'组合标记起止帧校验失败')
+                                cursor=item:GetEnd()
+                            end
+                        else
+                            assert(carrier:SetMarkInOut(0,0,'video'),'无法初始化标记底图时长')
+                            initMarks=true
+                            local duration=gap.finish-gap.start
+                            local list=pool:AppendToTimeline({{mediaPoolItem=carrier,startFrame=0,endFrame=duration*fps/row.fps,mediaType=1,trackIndex=row.track,recordFrame=gap.start}})
+                            assert(type(list)=='table' and #list==1,'放入标记片段后无法确认结果')
+                            local item=list[1]
+                            added[#added+1]=item
+                            assert(carrier:ClearMarkInOut('video'),'无法恢复标记底图的入出点');initMarks=false
+                            apply_comp(item,duration,row)
+                            assert(item:GetStart()==gap.start and item:GetEnd()==gap.finish,'补入标记的起止帧校验失败')
+                        end
                     end
                     local final=fusion_coverage(timeline,saved.title,M.sync_key(carrierPath),row.start,row.finish)
                     assert(#final.gaps==0 and timeline:GetEndFrame()==row.finish and audio(timeline)==before,'全段标记覆盖、片尾或音轨校验失败')
@@ -549,9 +626,9 @@ return function(M,guard,chosen,progress)
     end
     for _,name in ipairs({'preview','apply','fusion_sources','fusion_preview','fusion_apply'}) do
         local operation,operationName=api[name],name
-        api[name]=function(req)
+        api[name]=function(req,resolve)
             local p=guard(req.projectId)
-            local ok,result=pcall(M.read_timeline_batch,p,function() return operation(req) end,function() guard(req.projectId) end)
+            local ok,result=pcall(M.read_timeline_batch,p,function() return operation(req,resolve) end,function() guard(req.projectId) end)
             if not ok then if operationName=='apply' then previews[req.projectId]=nil end;error(result,0) end
             return result
         end

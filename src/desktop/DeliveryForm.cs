@@ -273,6 +273,7 @@ namespace Xiaolu.Desktop {
             start.Click+=async(s,e)=>{
                 if(working||submitted||activeDelivery!="")return;
                 string job=null;
+                var pendingDirs=new List<string>();
                 try{
                     CheckContext(project);
                     if(submit==null&&busy)throw new IOException("后台正在处理其他达芬奇任务。");
@@ -284,13 +285,31 @@ namespace Xiaolu.Desktop {
                     if(dialog.IsDisposed)return;
                     var targets=chosen.SelectMany(r=>two?new[]{r.first,r.second}:new[]{r.first});
                     if(!ConfirmDeliveryIfNeeded(dialog,targets,"确认开始交付")){message.Editor.Text="已取消交付。";return;}
+                    CheckContext(project);
+                    var names=selected.Select(t=>String.IsNullOrEmpty(t.Output)?t.Name:t.Output).ToArray();
+                    var conflicts=await Task.Run(()=>DeliveryNames.Conflicts(chosen,two,merge,mKeys,names));
+                    if(dialog.IsDisposed)return;
+                    string stage="";
+                    if(conflicts.Count>0){
+                        string prompt="检测到 "+conflicts.Count+" 个已有文件或目录。是否直接覆盖本次同名文件？\r\n新文件完成后逐个替换，不另存旧版。其他文件保留。取消将不提交本批任务。\r\n"+String.Join("\r\n",conflicts.Keys.OrderBy(x=>x));
+                        if(!UI.AskConfirm(dialog,CurrentPalette,"确认覆盖交付文件",prompt,"直接覆盖","取消")){
+                            message.Editor.Text="已取消，原文件未修改。";return;
+                        }
+                        CheckContext(project);
+                        stage=".xiaolu-stage-"+Guid.NewGuid().ToString("N");
+                        await Task.Run(()=>{
+                            foreach(string folder in chosen.Select(r=>DeliveryNames.Output(r,two,stage)).Distinct(StringComparer.OrdinalIgnoreCase)){
+                                Directory.CreateDirectory(folder);pendingDirs.Add(folder);
+                            }
+                        });
+                    }
                     CheckContext(project);save();
                     string[] ids=selected.Select(t=>t.Id).ToArray();
-                    job=DeliveryReports.NewJob(root,Data.Map("project",project,"projectName",CurrentName,"ids",ids,"dual",two,"merge",merge,"mergeKeys",mKeys,"items",chosen.Select(DeliveryRowData).ToArray()));
+                    job=DeliveryReports.NewJob(root,Data.Map("project",project,"projectName",CurrentName,"ids",ids,"dual",two,"merge",merge,"mergeKeys",mKeys,"items",chosen.Select(DeliveryRowData).ToArray(),"stage",stage,"approved",conflicts));
                     var localPrefs=Data.Obj(Preferences.Project(project));localPrefs["lastDeliveryJob"]=latest=job;Preferences.Projects[project]=localPrefs;Preferences.Save();
                     var options=Data.Obj(Data.Map("track",(int)track.Value,"keepBlank",blank.SelectedIndex==1,"drtInFolder",merge&&mKeys.Contains("drt"),"srtInFolder",merge&&mKeys.Contains("srt")));
-                    foreach(var r in chosen.Where(r=>!r.Render)){options[r.key]=true;options[r.key+"Dir"]=r.ExportDirectory(two);}
-                    var configs=chosen.Where(r=>r.Render).Select(r=>Data.Map("target",r.ExportDirectory(two),"preset",r.preset)).ToArray();
+                    foreach(var r in chosen.Where(r=>!r.Render)){options[r.key]=true;options[r.key+"Dir"]=DeliveryNames.Output(r,two,stage);}
+                    var configs=chosen.Where(r=>r.Render).Select(r=>Data.Map("target",DeliveryNames.Output(r,two,stage),"preset",r.preset)).ToArray();
                     var args=Data.Obj(Data.Map("job",job,"options",options,"ids",ids,"configs",configs,"autoStart",true,"tempDir",Path.GetTempPath()));
                     if(quality.Checked&&configs.Length>0){args["qualityRules"]=QualityRules(project);args["audioRoles"]=Data.Get(Preferences.Project(project),"audioRoles");}
                     committing=true;refresh();message.Editor.Text="正在提交本次交付…";
@@ -310,6 +329,11 @@ namespace Xiaolu.Desktop {
                     await FollowDelivery(job,project,submit);
                 }catch(Exception ex){if(!dialog.IsDisposed)message.Editor.Text=ex.Message;}
                 finally{
+                    if(pendingDirs.Count>0&&(job==null||!File.Exists(Path.Combine(job,"提交标记.txt")))){
+                        System.Threading.ThreadPool.QueueUserWorkItem(unused=>{foreach(string folder in pendingDirs){
+                            try{Directory.Delete(folder,false);}catch(IOException){}catch(UnauthorizedAccessException){}
+                        }});
+                    }
                     if(job!=null&&!File.Exists(Path.Combine(job,"提交标记.txt"))&&!File.Exists(Path.Combine(job,DeliveryReports.Receipt)))SettingsFile.Write(Path.Combine(job,DeliveryReports.Done),"未提交交付");
                     if(job!=null&&File.Exists(Path.Combine(job,"提交标记.txt")))submitted=true;
                     committing=false;if(!dialog.IsDisposed)lockForm(false);

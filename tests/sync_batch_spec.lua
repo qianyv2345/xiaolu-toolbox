@@ -1,6 +1,29 @@
 local M=dofile('src/connectors/resolve/core.lua')
 local checks=0
 local function check(value,message) checks=checks+1;assert(value,message) end
+do
+    local reads=0
+    local function bin(id,name,children)
+        return {GetUniqueId=function() return id end,GetName=function() return name end,
+            GetSubFolderList=function() reads=reads+1;return children or {} end}
+    end
+    local a,b={},{}
+    local target=bin('target','same')
+    b[1]=target
+    local root=bin('root','Master',{bin('a','A',a),bin('b','B',b)})
+    local project={GetMediaPool=function() return {GetRootFolder=function() return root end} end}
+    local item=M.find_media_folder(project,'unique:target')
+    reads=0
+    local current,hit=M.find_media_folder(project,'unique:target',item.route)
+    check(hit and current.folder==target and reads==2,'cached route skips unrelated branches')
+    reads=0
+    check(M.find_media_folder(project,'unique:root').folder==root and reads==0,'root lookup never enumerates descendants')
+    b[1]=bin('different','same');a[1]=bin('target','renamed')
+    current,hit=M.find_media_folder(project,'unique:target',item.route)
+    check(not hit and current.folder==a[1] and current.path=='Master / A / renamed','moved target recovered by ID')
+    a[1]=nil
+    check(not pcall(M.find_media_folder,project,'unique:target',current.route),'same name never substitutes for deleted target')
+end
 local function fixture()
     local f={records={},observed={},failed={},indexes={},pending={},calls=0,reads=0,switches=0,active=true}
     f.folder={GetUniqueId=function() return 'bin' end,clips={}}

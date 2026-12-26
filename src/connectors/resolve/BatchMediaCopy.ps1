@@ -104,7 +104,13 @@ function Copy-Source([string]$Source,[string]$Folder) {
         $ext = [IO.Path]::GetExtension($filename)
         for ($number = 1; $number -le 10000; $number++) {
             $suffix = if ($number -eq 1) { '' } else { '__' + $number }
-            $destination = Join-Path $Folder ($stem + $suffix + $ext)
+            if ($plan.delivery -and $number -gt 1) {
+                # Distinct source paths may have the same basename. Keep both
+                # original names so an editor can relink either file.
+                $sub = Join-Path $Folder ('同名素材_' + $number)
+                [void][IO.Directory]::CreateDirectory((Resolve-LongPath $sub))
+                $destination = Join-Path $sub $filename
+            } else { $destination = Join-Path $Folder ($stem + $suffix + $ext) }
             $destLong = Resolve-LongPath $destination
             try {
                 $targetStream = [IO.File]::Open($destLong,[IO.FileMode]::CreateNew,[IO.FileAccess]::Write,[IO.FileShare]::None)
@@ -131,11 +137,69 @@ function Copy-Source([string]$Source,[string]$Folder) {
         if ($sourceStream) { $sourceStream.Dispose() }
     }
 }
+function Get-NestedSources($timeline) {
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+    $zip = [IO.Compression.ZipFile]::OpenRead((Resolve-LongPath $timeline.nestedDrt))
+    try {
+        $references = @{}
+        $known = @{}
+        foreach ($file in $timeline.files) { if ($file.source) { $known[$file.source]=$true } }
+        $sequences = @($zip.Entries | Where-Object FullName -like 'SeqContainer/*.xml')
+        if (!$sequences.Count) { throw 'DRT 缺少序列，无法核查复合片段' }
+        $folders = @($zip.Entries | Where-Object FullName -like 'MediaPool/*MpFolder.xml')
+        $total = 0L
+        foreach ($part in ($folders + $sequences)) {
+            $total += $part.Length
+            if ($total -gt 268435456) { throw 'DRT 超出嵌套核查上限，请人工检查' }
+            $stream = $part.Open()
+            try {
+                $reader = New-Object System.Xml.XmlTextReader($stream)
+                $reader.Namespaces=$false
+                $reader.DtdProcessing=[Xml.DtdProcessing]::Prohibit
+                $reader.XmlResolver=$null
+                $doc = New-Object Xml.XmlDocument
+                $doc.XmlResolver=$null
+                $doc.Load($reader)
+            } finally { $stream.Dispose() }
+            if ($part.FullName -like 'MediaPool/*') {
+                foreach ($node in $doc.SelectNodes('//*[@DbId and UniqueMediaPoolItemId]')) {
+                    $references[$node.GetAttribute('DbId')]=$node.SelectSingleNode('UniqueMediaPoolItemId').InnerText
+                }
+                continue
+            }
+            foreach ($node in $doc.SelectNodes('//*[MediaFilePath]')) {
+                $original=$node.SelectSingleNode('MediaFilePath').InnerText
+                if (!$original) { continue }
+                $ref=$node.SelectSingleNode('MediaRef')
+                $id=if ($ref) { $references[$ref.InnerText] }
+                $source=if ($id -and $poolById[$id]) { $poolById[$id] } elseif ($poolPaths[$original] -or $known[$original]) { $original }
+                if (!$source) {
+                    $entry.issues += [pscustomobject]@{clip=$original;track='复合片段';severity='error';reason='当前媒体池无法确认此依赖，请重新链接后再交付'}
+                    $entry.issueFailures++
+                    continue
+                }
+                if (!$known[$source]) {
+                    $known[$source]=$true
+                    [pscustomobject]@{source=$source;clip=[IO.Path]::GetFileName($source);track='复合片段 / 嵌套时间线'}
+                }
+            }
+        }
+    } finally { $zip.Dispose() }
+}
 try {
     Save-Progress '正在读取素材清单…'
     $plan = [IO.File]::ReadAllText((Resolve-LongPath $Manifest),[Text.Encoding]::UTF8) | ConvertFrom-Json
     $copyMedia = $plan.schema -ne 3 -or $plan.copyMedia
     if ($copyMedia -and -not [IO.Directory]::Exists((Resolve-LongPath $plan.output))) { throw '素材输出文件夹不存在' }
+    $poolById=@{}; $poolPaths=@{}
+    foreach ($media in $plan.pool) {
+        if ($media.id -and $media.source) { $poolById[$media.id]=$media.source; $poolPaths[$media.source]=$true }
+    }
+    $localCopies=@{}
+    $canReuse=$false
+    if ($plan.delivery -and $copyMedia -and $plan.output -match '^[a-zA-Z]:') {
+        $canReuse=([IO.DriveInfo]::new([IO.Path]::GetPathRoot($plan.output)).DriveType -eq [IO.DriveType]::Fixed)
+    }
     $timelineNumber = 0
     foreach ($timeline in $plan.timelines) {
         $timelineNumber++
@@ -163,6 +227,20 @@ try {
             $seen = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
             $fileNumber = 0
             $copyFiles = if ($copyMedia) { @($timeline.files) } else { @() }
+            if ($copyMedia -and $timeline.nestedDrt) {
+                try { $copyFiles = @($timeline.files) + @(Get-NestedSources $timeline) }
+                catch {
+                    $entry.issues += [pscustomobject]@{clip=$timeline.name;track='复合片段';severity='error';reason=$_.Exception.Message}
+                    $entry.issueFailures++
+                } finally {
+                    if ($timeline.temporaryDrt -and $timeline.nestedDrt -eq (Join-Path $jobDir "nested_$timelineNumber.drt")) {
+                        [IO.File]::Delete((Resolve-LongPath $timeline.nestedDrt))
+                    }
+                }
+            }
+            if ($plan.delivery) {
+                Save-Text (Join-Path $jobDir ('titles_{0:D6}.json' -f $timelineNumber)) (ConvertTo-Json -InputObject $entry -Depth 12 -Compress)
+            }
             $totalTimelines = @($plan.timelines).Count
             $totalFiles = @($copyFiles).Count
             foreach ($file in $copyFiles) {
@@ -175,7 +253,27 @@ try {
                     if (-not $seen.Add($fullSource)) {
                         $entry.duplicates++; $record.status='重复引用，仅复制一份'
                     } else {
-                        $copied = Copy-Source $fullSource $folder
+                        $from=$fullSource
+                        if ($canReuse -and $fullSource.StartsWith('\\')) {
+                            $info=[IO.FileInfo]::new((Resolve-LongPath $fullSource))
+                            $stamp="$($info.Length)/$($info.LastWriteTimeUtc.Ticks)"
+                            $prior=$localCopies[$fullSource]
+                            if ($prior -and $prior.stamp -eq $stamp) {
+                                $local=[IO.FileInfo]::new((Resolve-LongPath $prior.path))
+                                if ($local.Exists -and $local.Length -eq $info.Length -and $local.LastWriteTimeUtc.Ticks -eq $prior.ticks) {
+                                    $from=$prior.path
+                                }
+                            }
+                        }
+                        try { $copied=Copy-Source $from $folder }
+                        catch {
+                            if ($from -eq $fullSource) { throw }
+                            # The publisher may have moved a staged local file.
+                            $copied=Copy-Source $fullSource $folder
+                        }
+                        if ($canReuse -and $fullSource.StartsWith('\\')) {
+                            $localCopies[$fullSource]=@{path=$copied.destination;stamp=$stamp;ticks=[IO.File]::GetLastWriteTimeUtc((Resolve-LongPath $copied.destination)).Ticks}
+                        }
                         $record.destination=$copied.destination; $record.bytes=$copied.bytes; $record.status='已复制（大小校验通过）'
                         $entry.copied++
                     }
@@ -191,11 +289,14 @@ try {
         } catch { $entry.error=$_.Exception.Message; $entry.failed++ }
         $entry.files = @($fileResults.ToArray())
         $reports.Add([pscustomobject]$entry)
+        if ($plan.delivery) {
+            Save-Text (Join-Path $jobDir ('ready_{0:D6}.json' -f $timelineNumber)) (ConvertTo-Json -InputObject $entry -Depth 12 -Compress)
+        }
     }
 } catch { $fatal=$_.Exception.Message }
 $lines.Add('批量导出时间线 DRT、字幕 SRT、已用素材。空白字幕按选择模式保留或去除，有效字幕时间保持。')
 $lines.Add('素材复制完整源文件；未裁切、未转码、未重新链接。DRT 保留原工程素材引用，异地导入后可能需要手动重新链接。')
-$lines.Add('复制范围为视频/音频轨直接引用的源文件，包含禁用轨/片段。非完整项目归档，不含 Fusion 外部依赖、代理、缓存、字体或特效资源。')
+$lines.Add('复制范围为视频/音频轨直接引用的源文件，包含禁用轨/片段。一键交付还按 DRT 引用与当前媒体池核查复合素材。非完整项目归档，不含 Fusion 外部依赖、代理、缓存、字体或特效资源。')
 $lines.Add('')
 foreach ($entry in $reports) {
     $state = if ($entry.complete) { '所选项目处理完成，详见逐项结果' } elseif ($entry.status -eq 'review') { '文件处理无失败，依赖待核对' } else { '导出或复制失败，请检查' }

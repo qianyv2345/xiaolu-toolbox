@@ -11,4 +11,13 @@ assert(result.files[2].source=='C:\\fixture\\missing.mov','missing physical file
 for i=1,4 do assert(result.issues[i].severity=='review','no-source, nested and sequence content remains explicit review') end
 assert(result.issues[5].severity=='error','API failure remains an error')
 assert(result.issues[1].reason:find('无独立源文件',1,true),'no-source explanation')
-print('PASS 8 export media checks')
+assert(result.nested,'pathless pool item requests nested inspection')
+local source=media('D:\\relocated\\title.mov')
+source.GetUniqueId=function() return 'pool-uuid' end
+local child={GetClipList=function() return {source} end,GetSubFolderList=function() return {} end}
+local folder={GetClipList=function() return {} end,GetSubFolderList=function() return {child} end}
+local project={GetMediaPool=function() return {GetRootFolder=function() return folder end} end}
+assert(not M.delivery_pool(project,{{files={}}}),'ordinary jobs do not enumerate the pool')
+local pool=M.delivery_pool(project,{{nestedDrt='test.drt'}})
+assert(#pool==1 and pool[1].id=='pool-uuid' and pool[1].source=='D:\\relocated\\title.mov','resolve current media path across folders by ID')
+print('PASS 11 export media checks')

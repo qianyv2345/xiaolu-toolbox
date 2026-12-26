@@ -78,10 +78,25 @@ namespace Xiaolu.Desktop {
             return words;
         }
 
-        internal bool Update(string text) {
+        bool IsSentenceBoundary(int after) {
+            return after == 0 || after == expected.Length ||
+                ScriptFuzzyMatcher.TrailingSentencePunct(Original(after - 1, after)) != '\0';
+        }
+
+        // A complete utterance ("Enough?!") outranks the same words at the
+        // end of a longer sentence ("... is enough?"). Within the same kind
+        // of match, retain punctuation to distinguish "Victor!" from "Victor.".
+        int TieRank(int end, int length, bool exact, char punctuation) {
+            int rank = exact && IsSentenceBoundary(end - length) && IsSentenceBoundary(end) ? 2 : 0;
+            if (punctuation != '\0' && ScriptFuzzyMatcher.TrailingSentencePunct(Original(end - 1, end)) == punctuation)
+                rank++;
+            return rank;
+        }
+
+        internal bool Update(string text, bool native = false) {
             if (String.IsNullOrWhiteSpace(text) || previous == text) return false;
             string[] actual = Tokens(text);
-            if (!chinese) actual = SplitJoinedPronoun(actual);
+            if (!native && !chinese) actual = SplitJoinedPronoun(actual);
             int n = expected.Length, m = actual.Length;
             if (n == 0 || m == 0 || (long)n * m > 2000000) return false;
             previous = text;
@@ -95,19 +110,18 @@ namespace Xiaolu.Desktop {
                     cost[i, j] = Math.Min(cost[i - 1, j - 1] + (expected[i - 1] == actual[j - 1] ? 0 : edit + 1),
                         Math.Min(cost[i - 1, j] + edit, cost[i, j - 1] + edit + 1));
 
-            // Equal word sequences may occur twice in one line. Punctuation only
-            // resolves ties, never affects the score or advances on repeated frames.
             int end = 1;
             for (int i = 2; i <= n; i++)
                 if (cost[i, m] < cost[end, m] || (cost[i, m] == cost[end, m] && i <= m)) end = i;
             char punctuation = ScriptFuzzyMatcher.TrailingSentencePunct(text);
-            if (punctuation != '\0' && ScriptFuzzyMatcher.TrailingSentencePunct(Original(end - 1, end)) != punctuation) {
-                for (int i = 1; i <= n; i++) {
-                    if (cost[i, m] != cost[end, m]) continue;
-                    if (ScriptFuzzyMatcher.TrailingSentencePunct(Original(i - 1, i)) != punctuation) continue;
-                    end = i;
-                    break;
-                }
+            bool exact = cost[end, m] == 0;
+            int bestRank = TieRank(end, m, exact, punctuation);
+            for (int i = 1; i <= n; i++) {
+                if (i == end || cost[i, m] != cost[end, m]) continue;
+                int rank = TieRank(i, m, exact, punctuation);
+                if (rank <= bestRank) continue;
+                end = i;
+                bestRank = rank;
             }
             int x = end, y = m;
             var insertions = new Dictionary<int, string>();

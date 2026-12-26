@@ -410,18 +410,17 @@ namespace Xiaolu.Jianying {
                 frame=await ocr.Observe(dialog.Handle,token,fresh:true,model:LocalOcr.ModelForMisses(i+1));
             }
             frame=await EnsureCheckbox(dialog.Handle,"字幕导出",true,token,frame);
-            OcrWord format=null;
-            frame=await VerifyFrame(dialog.Handle,f=>format=SubtitleFormatLabel(f),token);
+            var settings=await ReadSubtitleFormat(dialog.Handle,token,false);
+            frame=settings.Item1;
+            var format=settings.Item2;
             if(!HasSrtFormat(frame,format)){
                 NativeDesktop.Click(frame,new Point((int)(frame.Bounds.Width*0.81),format.Center.Y));await Pause(180,token);
                 OcrWord srt=null;
                 frame=await VerifyFrame(dialog.Handle,f=>srt=f.Need("SRT",f.Area(.65,.20,.33,.70)),token);
                 NativeDesktop.Click(frame,srt);await Pause(180,token);
             }
-            frame=await VerifyFrame(dialog.Handle,f=>{
-                if(!HasSrtFormat(f,SubtitleFormatLabel(f)))throw new OcrSampleException("等待确认字幕格式为 SRT。");
-                f.Need("导出",f.Area(0.5,0.88,0.5,0.12));
-            },token);
+            settings=await ReadSubtitleFormat(dialog.Handle,token,true);
+            frame=settings.Item1;
             Log("导出字幕，等待文件写入并校验");NativeDesktop.Click(frame,frame.Need("导出",frame.Area(0.5,0.88,0.5,0.12)));
             DateTime deadline=DateTime.UtcNow.AddSeconds(60);long last=-1;int stable=0;
             while(DateTime.UtcNow<deadline){
@@ -435,6 +434,51 @@ namespace Xiaolu.Jianying {
             await CheckOwnedDraft(token);Log("SRT 已导出并校验");
         }
         static Rectangle ExportOptionsArea(OcrFrame f){return f.Area(.53,.20,.46,.71);}
+        async Task<Tuple<OcrFrame,OcrWord>> ReadSubtitleFormat(IntPtr window,CancellationToken token,bool verifySrt){
+            return await VerifyObservation(window,async (fresh,model)=>{
+                var frame=await ocr.Observe(window,token,fresh:fresh,model:model);
+                OcrWord format;
+                if(!TryReadSubtitleFormat(frame,verifySrt,out format)){
+                    // Include the footer so the final check uses one capture for format and button.
+                    frame=await ocr.Observe(window,token,frame.Area(.50,.20,.50,.80),fresh,model);
+                    if(!TryReadSubtitleFormat(frame,verifySrt,out format)){
+                        if(NeedsSubtitleFormatScroll(frame)){
+                            Log("向下滚动剪映导出设置，显示字幕格式");
+                            NativeDesktop.Wheel(frame,new Point((int)(frame.Bounds.Width*.60),(int)(frame.Bounds.Height*.75)),-120);
+                            await Pause(250,token);
+                            frame=await ocr.Observe(window,token,frame.Area(.50,.20,.50,.80),true,model);
+                        }
+                        format=SubtitleFormatLabel(frame);
+                    }
+                }
+                if(verifySrt){
+                    if(!HasSrtFormat(frame,format))throw new OcrSampleException("等待确认字幕格式为 SRT。");
+                    frame.Need("导出",frame.Area(.50,.88,.50,.12));
+                }
+                return Tuple.Create(frame,format);
+            },token);
+        }
+        static bool TryReadSubtitleFormat(OcrFrame frame,bool verifySrt,out OcrWord format){
+            try{
+                format=SubtitleFormatLabel(frame);
+                if(!verifySrt)return true;
+                frame.Need("导出",frame.Area(.50,.88,.50,.12));
+                return HasSrtFormat(frame,format);
+            }catch(OcrSampleException){
+                format=null;
+                return false;
+            }
+        }
+        internal static bool NeedsSubtitleFormatScroll(OcrFrame frame){
+            var headings=ExportLabels(frame,"字幕导出");
+            if(headings.Length!=1||headings[0].Center.Y<frame.Bounds.Height*.60)return false;
+            // Only scroll a verified subtitle section whose format may be clipped by the pane.
+            try{
+                return FindCheckbox(frame,headings[0]).Selected&&frame.Match("格式",SubtitleFormatArea(frame,headings[0])).Length==0;
+            }catch(OcrSampleException){
+                return false;
+            }
+        }
         static bool SubtitleHeading(string value,bool captionSettings){
             // Common OCR substitutions for the four glyphs on the export checkbox.
             value=value.Replace('慕','幕').Replace('暮','幕').Replace('幂','幕').Replace('導','导').Replace('岀','出');
@@ -468,9 +512,16 @@ namespace Xiaolu.Jianying {
         internal static OcrWord SubtitleFormatLabel(OcrFrame f){
             var heading=ExportLabel(f,"字幕导出");
             if(!FindCheckbox(f,heading).Selected)throw new OcrSampleException("尚未确认已勾选字幕导出。");
-            var area=Rectangle.Intersect(ExportOptionsArea(f),new Rectangle((int)(f.Bounds.Width*.53),heading.y+heading.height,
-                (int)(f.Bounds.Width*.16),Math.Max(heading.height*4,(int)(f.Bounds.Height*.10))));
-            return f.Need("格式",area);
+            return f.Need("格式",SubtitleFormatArea(f,heading));
+        }
+        static Rectangle SubtitleFormatArea(OcrFrame frame,OcrWord heading){
+            int top=heading.y+heading.height;
+            int bottom=top+Math.Max(heading.height*4,(int)(frame.Bounds.Height*.10));
+            foreach(string other in new[]{"视频导出","音频导出","GIF导出"})
+                foreach(var label in ExportLabels(frame,other))
+                    if(label.Center.Y>heading.Center.Y)bottom=Math.Min(bottom,label.y);
+            return Rectangle.Intersect(ExportOptionsArea(frame),Rectangle.FromLTRB(
+                (int)(frame.Bounds.Width*.53),top,(int)(frame.Bounds.Width*.69),Math.Max(top,bottom)));
         }
         internal static bool HasSrtFormat(OcrFrame frame,OcrWord format){
             var row=new Rectangle((int)(frame.Bounds.Width*.68),format.y-3,(int)(frame.Bounds.Width*.30),format.height+6);

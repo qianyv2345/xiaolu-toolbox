@@ -1,0 +1,188 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Threading.Tasks;
+using System.Windows.Forms;
+
+namespace Xiaolu.Desktop {
+    internal static class ScriptTextInput {
+        internal static ScriptOcrStatus Match(string text,IList<ScriptLine> lines,int anchor,bool native) {
+            var status=new ScriptOcrStatus { Native=native,OcrText=text,State=ScriptWatchState.WaitingSubtitle,
+                Message=native?"当前时间没有字幕":"监听中 · 等待画面字幕…" };
+            if(lines.Count==0){status.State=ScriptWatchState.MissingScript;status.Message="请导入当前项目的剧本";return status;}
+            if(String.IsNullOrWhiteSpace(text))return status;
+            string normalized=CaptionLayout.Normalize(text);
+            status.Match=ScriptFuzzyMatcher.Match(normalized,lines,"全部集数",anchor);
+            status.Match.OcrText=text;
+            if(native && normalized.IndexOfAny(new[]{'\r','\n'})>=0 && ScriptParser.ContainsHanzi(text)) {
+                // A bilingual caption is one clip. Retain the raw payload and locate by
+                // either language, without scoring the translation as extra words.
+                var zh=ScriptFuzzyMatcher.Match(SubtitleAudit.Channel(text,true),lines,"全部集数",anchor);
+                var en=ScriptFuzzyMatcher.Match(SubtitleAudit.Channel(text,false),lines,"全部集数",anchor);
+                status.Match=zh.Score>=en.Score?zh:en;
+                status.Match.OcrText=text;
+            }
+            if(status.Match.Line!=null){status.State=ScriptWatchState.Matched;status.Message="";}
+            else {status.State=ScriptWatchState.Unmatched;status.Message="未匹配台词："+normalized.Replace("\n"," / ");}
+            return status;
+        }
+    }
+
+    internal sealed partial class ScriptOverlayForm {
+        readonly Timer sourceTimer=new Timer { Interval=150 };
+        readonly RoundedTrayMenu sourceMenu=new RoundedTrayMenu();
+        ResolveBackend subtitleBackend;
+        Func<string> projectId,timelineId;
+        string sourceHint="",context="",lastCue;
+        int sourceVersion,emptyReads,manualLine=-1;
+        bool reading,usingOcr;
+        DateTime nextSnapshot;
+        object[] tracks=new object[0];
+        SubtitleCue[] cues=new SubtitleCue[0];
+        Dictionary<string,int> anchors=new Dictionary<string,int>();
+        bool PreviewExists { get { return previewForm!=null&&!previewForm.IsDisposed; } }
+        int Track { get { return preferences.SubtitleMode==1?preferences.SubtitleTrack:0; } }
+        string Context { get { return projectId()+"|"+timelineId()+"|"+Track; } }
+
+        internal void AttachSubtitles(ResolveBackend backend,Func<string> project,Func<string> timeline) {
+            subtitleBackend=backend;projectId=project;timelineId=timeline;
+            sourceTimer.Tick+=async(s,e)=>await PollSubtitles();
+            ResetSource();
+        }
+        void AddSourceMenu() {
+            moreMenu.Items.Add(new ToolStripMenuItem("字幕来源"){DropDown=sourceMenu});
+            moreMenu.Items.Add("一键核对本集 · 字幕文字",null,(s,e)=>OpenAudit(SelectedEpisode));
+        }
+        void RefreshSourceMenu() {
+            while(sourceMenu.Items.Count>0)sourceMenu.Items[0].Dispose();
+            var labels=new[]{"自动（优先字幕轨）","达芬奇字幕轨","OCR（烧录字幕）"};
+            for(int i=0;i<3;i++) {
+                int mode=i;
+                sourceMenu.Items.Add((preferences.SubtitleMode==mode?"✓ ":"   ")+labels[i],null,(s,e)=>{
+                    preferences.SubtitleMode=mode;SavePreferencesQuietly();ResetSource();
+                });
+            }
+            sourceMenu.Items.Add(new ToolStripSeparator());
+            for(int i=0;i<=tracks.Length;i++) {
+                int track=i;
+                string label=i==0?"首条已启用且有内容的轨道":"ST"+i+(Data.Bool(tracks[i-1],"enabled")?" · 已启用":" · 已停用");
+                sourceMenu.Items.Add((Track==i?"✓ ":"   ")+label,null,(s,e)=>{
+                    preferences.SubtitleTrack=track;preferences.SubtitleMode=1;SavePreferencesQuietly();ResetSource();
+                });
+            }
+        }
+        void ResetSource() {
+            sourceTimer.Stop();sourceTimer.Interval=150;sourceVersion++;emptyReads=0;manualLine=-1;
+            lastCue=null;nextSnapshot=DateTime.MinValue;
+            cues=new SubtitleCue[0];anchors.Clear();
+            if(subtitleBackend==null) {
+                if(Visible && preferences.SubtitleMode==2)monitor.Start();
+                else monitor.Stop();
+                return;
+            }
+            if(context!=Context)tracks=new object[0];
+            context=Context;
+            usingOcr=false;monitor.Stop();
+            if((!Visible&&!PreviewVisible)||pickingRegion)return;
+            if(preferences.SubtitleMode==2){
+                sourceHint="OCR v"+ocrModel;usingOcr=true;
+                ApplyMonitorStatus(new ScriptOcrStatus{State=ScriptWatchState.WaitingSubtitle,Message="正在启动 OCR…"});
+                monitor.Start();return;
+            }
+            sourceHint="ST · 连接中";
+            ApplyMonitorStatus(new ScriptOcrStatus {Native=true,State=paused?ScriptWatchState.Paused:ScriptWatchState.WaitingSubtitle,
+                Message=paused?"已暂停":"正在读取达芬奇字幕轨…"});
+            if(!paused)sourceTimer.Start();
+        }
+        ScriptLine[] EpisodeLines(string episode) {
+            return scriptDoc==null?new ScriptLine[0]:scriptDoc.Lines.Where(l=>episode=="全部集数"||l.Ep==episode).ToArray();
+        }
+        void SetSourceHint(string hint) {
+            if(sourceHint==hint)return;
+            sourceHint=hint;bodyPanel.Invalidate();
+        }
+        async Task PollSubtitles() {
+            if(reading||IsDisposed||(!Visible&&!PreviewVisible))return;
+            if(context!=Context){tracks=new object[0];ResetSource();return;}
+            if(projectId()==""||timelineId()==""){SetSourceHint("ST · 未连接");return;}
+            bool full=DateTime.UtcNow>=nextSnapshot;
+            if((usingOcr||emptyReads>0)&&!full)return;
+            int version=sourceVersion;
+            reading=true;
+            try {
+                var elapsed=System.Diagnostics.Stopwatch.StartNew();
+                var data=await subtitleBackend.TrySubtitleRead(projectId(),timelineId(),Track,full);
+                if(version!=sourceVersion||context!=Context||IsDisposed)return;
+                if(data==null){
+                    if(!subtitleBackend.IsRunning && sourceHint!="ST · 未连接"){
+                        SetSourceHint("ST · 未连接");
+                        lastCue=null;nextSnapshot=DateTime.MinValue;
+                        ApplyMonitorStatus(new ScriptOcrStatus{Native=true,Message="等待达芬奇连接…"});
+                    }
+                    return;
+                }
+                if(Data.Text(data,"projectId")!=projectId()||Data.Text(data,"timelineId")!=timelineId())return;
+                if(full) {
+                    tracks=Data.Items(Data.Get(data,"tracks"));
+                    var fresh=SubtitleCue.Read(data);
+                    nextSnapshot=DateTime.UtcNow.AddMilliseconds(Math.Max(1800,elapsed.ElapsedMilliseconds*6));
+                    if(fresh.Length==0) {
+                        if(++emptyReads<2){
+                            nextSnapshot=DateTime.UtcNow.AddMilliseconds(350);
+                            lastCue=null;
+                            ApplyMonitorStatus(new ScriptOcrStatus{Native=true,Message="正在确认字幕轨…"});
+                            return;
+                        }
+                        if(emptyReads==2 && PreviewExists)previewForm.ReconcileNativeProofs(SelectedEpisode,fresh);
+                        cues=fresh;anchors.Clear();
+                        if(preferences.SubtitleMode==0) {
+                            SetSourceHint("无可用轨 · OCR v"+ocrModel);
+                            if(!usingOcr){
+                                usingOcr=true;lastCue=null;
+                                ApplyMonitorStatus(new ScriptOcrStatus{State=ScriptWatchState.WaitingSubtitle,Message="正在启动 OCR…"});
+                                monitor.Start();
+                            }
+                        } else if(lastCue!="empty") {
+                            SetSourceHint("ST · 已连接");lastCue="empty";
+                            ApplyMonitorStatus(new ScriptOcrStatus{Native=true,Message="所选字幕轨为空或不存在，请检查字幕来源"});
+                        }
+                        return;
+                    }
+                    emptyReads=0;
+                    if(usingOcr){monitor.Stop();usingOcr=false;}
+                    int number=Data.Number(data,"track");
+                    SetSourceHint("ST"+number+(Data.Bool(tracks[number-1],"enabled")?" · 已连接":" · 已停用"));
+                    if(!fresh.Select(x=>x.Key).SequenceEqual(cues.Select(x=>x.Key))) {
+                        var lines=EpisodeLines(SelectedEpisode);
+                        var hints=await Task.Run(()=>SubtitleAudit.LiveRows(lines,fresh)
+                            .Where(r=>r.Line!=null&&r.Actual!=null).GroupBy(r=>r.Cue.Key)
+                            .ToDictionary(g=>g.Key,g=>g.First().Line.LineIndex));
+                        if(version!=sourceVersion||context!=Context||IsDisposed)return;
+                        anchors=hints;cues=fresh;lastCue=null;
+                        if(PreviewExists)previewForm.ReconcileNativeProofs(SelectedEpisode,fresh);
+                    }
+                }
+                int frame=Data.Number(data,"frame");
+                var cue=cues.FirstOrDefault(c=>c.First<=frame&&frame<c.Last);
+                string key=cue==null?"":cue.Key;
+                if(key==lastCue)return;
+                int anchor;
+                if(!anchors.TryGetValue(key,out anchor))anchor=-1;
+                if(manualLine>=0&&cue!=null){anchor=manualLine;manualLine=-1;}
+                var input=EpisodeLines(SelectedEpisode);
+                var status=await Task.Run(()=>ScriptTextInput.Match(cue==null?"":cue.Text,input,anchor,true));
+                if(version!=sourceVersion||context!=Context||IsDisposed)return;
+                status.Cue=cue;
+                lastCue=key;
+                ApplyMonitorStatus(status);
+            } catch(Exception error) {
+                if(version!=sourceVersion||IsDisposed)return;
+                if(usingOcr){monitor.Stop();usingOcr=false;}
+                lastCue=null;emptyReads=0;nextSnapshot=DateTime.MinValue;
+                SetSourceHint("ST · 重连中");
+                ApplyMonitorStatus(new ScriptOcrStatus{Native=true,State=ScriptWatchState.Error,Message=error.Message});
+                sourceTimer.Interval=950;
+            } finally {reading=false;if(!IsDisposed&&lastCue!=null)sourceTimer.Interval=150;}
+        }
+    }
+}

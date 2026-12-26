@@ -52,30 +52,34 @@ internal static class ResolveReadinessSpec {
         };
         Check(gate.Evaluate(fresh, hungWs, now.AddSeconds(22)).State == ResolveLaunchState.StartingOrManager, "non-responding workspace stays StartingOrManager");
 
-        // 6. Workspace window appears -> Settling for 2.5s, then Ready
+        // 6. Workspace window appears -> Settling for 40s, then Ready
         var wsA = new[] {
             new ResolveWindowInfo { ProcessId = 26360, Title = "DaVinci Resolve Studio - 项目A", Width = 1920, Height = 1040, Visible = true, Enabled = true, Responding = true }
         };
         var t0 = now.AddSeconds(25);
         Check(gate.Evaluate(fresh, wsA, t0).State == ResolveLaunchState.Settling, "new workspace enters Settling first");
-        Check(gate.Evaluate(fresh, wsA, t0.AddSeconds(2.0)).State == ResolveLaunchState.Settling, "still Settling before 2.5s");
-        Check(gate.Evaluate(fresh, wsA, t0.AddSeconds(2.6)).State == ResolveLaunchState.Ready, "becomes Ready after 2.5s settle");
+        Check(gate.Evaluate(fresh, wsA, t0.AddSeconds(39.9)).State == ResolveLaunchState.Settling, "still Settling before 40s");
+        Check(gate.Evaluate(fresh, wsA, t0.AddSeconds(40.1)).State == ResolveLaunchState.Ready, "becomes Ready after 40s settle");
 
         // 7. Minimized workspace stays Ready (so background sync/render keeps working)
         var minimizedWs = new[] {
             new ResolveWindowInfo { ProcessId = 26360, Title = "DaVinci Resolve Studio - 项目A", Width = 160, Height = 28, Visible = true, Minimized = true, Enabled = true, Responding = true }
         };
-        Check(gate.Evaluate(fresh, minimizedWs, t0.AddSeconds(3.0)).State == ResolveLaunchState.Ready, "minimized workspace remains Ready");
+        Check(gate.Evaluate(fresh, minimizedWs, t0.AddSeconds(41.0)).State == ResolveLaunchState.Ready, "minimized workspace remains Ready");
 
         // 8. Project switch (title change on same PID) -> Settling for 1.5s, then Ready
         var wsB = new[] {
             new ResolveWindowInfo { ProcessId = 26360, Title = "DaVinci Resolve Studio - 项目B", Width = 1920, Height = 1040, Visible = true, Enabled = true, Responding = true }
         };
-        var tSwitch = t0.AddSeconds(10);
+        var tSwitch = t0.AddSeconds(50);
         Check(gate.Evaluate(fresh, wsB, tSwitch).State == ResolveLaunchState.Settling, "project switch enters brief Settling");
         Check(gate.Evaluate(fresh, wsB, tSwitch.AddSeconds(1.0)).State == ResolveLaunchState.Settling, "still Settling at 1.0s after switch");
         Check(gate.Evaluate(fresh, wsB, tSwitch.AddSeconds(1.6)).State == ResolveLaunchState.Ready, "becomes Ready after 1.5s switch settle");
 
+        Check(gate.Evaluate(fresh,hungWs,tSwitch.AddSeconds(2)).State==ResolveLaunchState.StartingOrManager,"hang suspends calls");
+        Check(gate.Evaluate(fresh,wsB,tSwitch.AddSeconds(12)).State==ResolveLaunchState.Settling,"first response does not trigger a script");
+        Check(gate.Evaluate(fresh,wsB,tSwitch.AddSeconds(16.1)).State==ResolveLaunchState.Ready,"resume after recovery");
+        Check(ResolveReadinessGate.NeedsProbe(false,1,1) && ResolveReadinessGate.NeedsProbe(true,1,2) && !ResolveReadinessGate.NeedsProbe(true,2,2),"probe on process or worker change");
         // 9. Already-running Resolve when toolbox starts -> Ready immediately
         var establishedGate = new ResolveReadinessGate();
         var oldProc = new[] { new ResolveProcessInfo { ProcessId = 30001, StartUtc = now.AddMinutes(-10), HasStartTime = true } };
@@ -83,6 +87,10 @@ internal static class ResolveReadinessSpec {
         Check(establishedGate.Evaluate(oldProc, oldWs, now).State == ResolveLaunchState.Ready, "already-established Resolve is Ready immediately on toolbox launch");
 
         // 10. Adaptive poll delays and failure backoff
+        Check(ResolveReadinessGate.AfterResponseMs(250,999)==250,"fast sync keeps its cadence");
+        Check(ResolveReadinessGate.AfterResponseMs(250,1000)==3000,"slow sync backs off");
+        Check(ResolveReadinessGate.AfterResponseMs(0,5000)==8000,"slow hidden refresh backs off");
+        Check(ResolveReadinessGate.AfterResponseMs(250,10)==250,"fast response restores cadence");
         Check(ResolveReadinessGate.NextPollDelayMs(ResolveLaunchState.NotRunning, false, false, false, false, false, 0) == 2000, "not running polls every 2000ms");
         Check(ResolveReadinessGate.NextPollDelayMs(ResolveLaunchState.StartingOrManager, false, false, false, false, false, 0) == 1500, "starting/manager polls every 1500ms");
         Check(ResolveReadinessGate.NextPollDelayMs(ResolveLaunchState.Ready, true, true, false, false, false, 0) == 250, "checking sync polls every 250ms");

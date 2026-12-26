@@ -38,6 +38,7 @@ namespace Xiaolu.Desktop {
         internal int FreezeVideoTrackDefault=1,FreezeAudioTrackIndexDefault=3;
         internal string FreezeAudioTrackModeDefault=FreezeTemplateConfig.DefaultAudioMode,FreezeAudioTrackNameDefault="END_SFX",FreezeDurationModeDefault="template";
         internal string ScriptOverlayFile="",ScriptOverlayEpisode="",ScriptSearchDirs="";
+        internal int SubtitleMode,SubtitleTrack;
         internal int ScriptOverlayOcrModel=6,ScriptOverlayOpacity=90,ScriptOverlayFontMode=1;
         internal bool ScriptOverlayShowOcr=false,ScriptOverlayAutoEpisode=true,ScriptOverlayBilingualMode=false,ScriptOverlayFocusMode=false,ScriptOverlayExcludeCapture=false;
         internal int ScriptOverlayRegionX=0,ScriptOverlayRegionY=0,ScriptOverlayRegionW=0,ScriptOverlayRegionH=0;
@@ -71,6 +72,7 @@ namespace Xiaolu.Desktop {
                     if(Data.Get(data,"scriptOverlayFile")!=null)settings.ScriptOverlayFile=Data.Text(data,"scriptOverlayFile");
                     if(Data.Get(data,"scriptOverlayEpisode")!=null)settings.ScriptOverlayEpisode=Data.Text(data,"scriptOverlayEpisode");
                     if(Data.Get(data,"scriptSearchDirs")!=null)settings.ScriptSearchDirs=Data.Text(data,"scriptSearchDirs");
+                    settings.SubtitleMode=Data.Number(data,"subtitleMode");settings.SubtitleTrack=Data.Number(data,"subtitleTrack");
                     if(Data.Get(data,"scriptOverlayOcrModel")!=null)settings.ScriptOverlayOcrModel=Data.Number(data,"scriptOverlayOcrModel",6)==5?5:6;
                     if(Data.Get(data,"scriptOverlayOpacity")!=null)settings.ScriptOverlayOpacity=Math.Max(70,Math.Min(95,Data.Number(data,"scriptOverlayOpacity",90)));
                     if(Data.Get(data,"scriptOverlayFontMode")!=null)settings.ScriptOverlayFontMode=Math.Max(0,Math.Min(2,Data.Number(data,"scriptOverlayFontMode",1)));
@@ -107,7 +109,7 @@ namespace Xiaolu.Desktop {
             settings.baseline=Data.Obj(Data.Parse(Data.Serialize(settings.Values())));
             return settings;
         }
-        Dictionary<string,object> Values(){return Data.Obj(Data.Map("jianyingSource",JianyingSource,"jianyingManuscripts",JianyingManuscripts,"jianyingOutput",JianyingOutput,"windowManagement",WindowManagement,"theme",Theme,"alwaysOnTop",AlwaysOnTop,"importShortcut",ImportShortcut,"freezeShortcut",FreezeShortcut,"freezeConfigDirectory",FreezeConfigDirectory,"lastDirectory",LastDirectory,"runtime",RuntimePath,"projects",Projects,"xingJiangProjectsRoot",XingJiangProjectsRoot,"xingJiangTemplateDir",XingJiangTemplateDir,"xingJiangExePath",XingJiangExePath,"xingJiangTargetBin",XingJiangTargetBin,"xingJiangAutoPushRender",XingJiangAutoPushRender,"xingJiangAutoImportOutputs",XingJiangAutoImportOutputs,"xingJiangAutoStartBatch",XingJiangAutoStartBatch,"freezeTemplateEnabledDefault",FreezeTemplateEnabledDefault,"freezeVideoTrackDefault",FreezeVideoTrackDefault,"freezeAudioTrackModeDefault",FreezeAudioTrackModeDefault,"freezeAudioTrackIndexDefault",FreezeAudioTrackIndexDefault,"freezeAudioTrackNameDefault",FreezeAudioTrackNameDefault,"freezeAudioAllowCreateDefault",FreezeAudioAllowCreateDefault,"freezeDurationModeDefault",FreezeDurationModeDefault,"scriptOverlayFile",ScriptOverlayFile,"scriptOverlayEpisode",ScriptOverlayEpisode,"scriptSearchDirs",ScriptSearchDirs,"scriptOverlayOcrModel",ScriptOverlayOcrModel,"scriptOverlayOpacity",ScriptOverlayOpacity,"scriptOverlayFontMode",ScriptOverlayFontMode,"scriptOverlayShowOcr",ScriptOverlayShowOcr,"scriptOverlayAutoEpisode",ScriptOverlayAutoEpisode,"scriptOverlayBilingualMode",ScriptOverlayBilingualMode,"scriptOverlayFocusMode",ScriptOverlayFocusMode,"scriptOverlayExcludeCapture",ScriptOverlayExcludeCapture,"scriptOverlayRegionX",ScriptOverlayRegionX,"scriptOverlayRegionY",ScriptOverlayRegionY,"scriptOverlayRegionW",ScriptOverlayRegionW,"scriptOverlayRegionH",ScriptOverlayRegionH,"scriptOverlayHasPos",ScriptOverlayHasPos,"scriptOverlayWinX",ScriptOverlayWinX,"scriptOverlayWinY",ScriptOverlayWinY,"scriptOverlayWinW",ScriptOverlayWinW,"scriptOverlayWinH",ScriptOverlayWinH,"scriptOverlayFocusW",ScriptOverlayFocusW,"scriptPreviewHasPos",ScriptPreviewHasPos,"scriptPreviewFollowMatch",ScriptPreviewFollowMatch,"scriptPreviewShowEnglish",ScriptPreviewShowEnglish,"scriptPreviewTopMost",ScriptPreviewTopMost,"scriptPreviewWinX",ScriptPreviewWinX,"scriptPreviewWinY",ScriptPreviewWinY,"scriptPreviewWinW",ScriptPreviewWinW,"scriptPreviewWinH",ScriptPreviewWinH));}
+        Dictionary<string,object> Values(){return Data.Obj(Data.Map("jianyingSource",JianyingSource,"jianyingManuscripts",JianyingManuscripts,"jianyingOutput",JianyingOutput,"windowManagement",WindowManagement,"theme",Theme,"alwaysOnTop",AlwaysOnTop,"importShortcut",ImportShortcut,"freezeShortcut",FreezeShortcut,"freezeConfigDirectory",FreezeConfigDirectory,"lastDirectory",LastDirectory,"runtime",RuntimePath,"projects",Projects,"xingJiangProjectsRoot",XingJiangProjectsRoot,"xingJiangTemplateDir",XingJiangTemplateDir,"xingJiangExePath",XingJiangExePath,"xingJiangTargetBin",XingJiangTargetBin,"xingJiangAutoPushRender",XingJiangAutoPushRender,"xingJiangAutoImportOutputs",XingJiangAutoImportOutputs,"xingJiangAutoStartBatch",XingJiangAutoStartBatch,"freezeTemplateEnabledDefault",FreezeTemplateEnabledDefault,"freezeVideoTrackDefault",FreezeVideoTrackDefault,"freezeAudioTrackModeDefault",FreezeAudioTrackModeDefault,"freezeAudioTrackIndexDefault",FreezeAudioTrackIndexDefault,"freezeAudioTrackNameDefault",FreezeAudioTrackNameDefault,"freezeAudioAllowCreateDefault",FreezeAudioAllowCreateDefault,"freezeDurationModeDefault",FreezeDurationModeDefault,"scriptOverlayFile",ScriptOverlayFile,"scriptOverlayEpisode",ScriptOverlayEpisode,"scriptSearchDirs",ScriptSearchDirs,"subtitleMode",SubtitleMode,"subtitleTrack",SubtitleTrack,"scriptOverlayOcrModel",ScriptOverlayOcrModel,"scriptOverlayOpacity",ScriptOverlayOpacity,"scriptOverlayFontMode",ScriptOverlayFontMode,"scriptOverlayShowOcr",ScriptOverlayShowOcr,"scriptOverlayAutoEpisode",ScriptOverlayAutoEpisode,"scriptOverlayBilingualMode",ScriptOverlayBilingualMode,"scriptOverlayFocusMode",ScriptOverlayFocusMode,"scriptOverlayExcludeCapture",ScriptOverlayExcludeCapture,"scriptOverlayRegionX",ScriptOverlayRegionX,"scriptOverlayRegionY",ScriptOverlayRegionY,"scriptOverlayRegionW",ScriptOverlayRegionW,"scriptOverlayRegionH",ScriptOverlayRegionH,"scriptOverlayHasPos",ScriptOverlayHasPos,"scriptOverlayWinX",ScriptOverlayWinX,"scriptOverlayWinY",ScriptOverlayWinY,"scriptOverlayWinW",ScriptOverlayWinW,"scriptOverlayWinH",ScriptOverlayWinH,"scriptOverlayFocusW",ScriptOverlayFocusW,"scriptPreviewHasPos",ScriptPreviewHasPos,"scriptPreviewFollowMatch",ScriptPreviewFollowMatch,"scriptPreviewShowEnglish",ScriptPreviewShowEnglish,"scriptPreviewTopMost",ScriptPreviewTopMost,"scriptPreviewWinX",ScriptPreviewWinX,"scriptPreviewWinY",ScriptPreviewWinY,"scriptPreviewWinW",ScriptPreviewWinW,"scriptPreviewWinH",ScriptPreviewWinH));}
         internal object Project(string id){object value;return Projects.TryGetValue(id,out value)?value:Data.Map();}
     }
     internal sealed class BackendCommandException:InvalidOperationException {
@@ -165,6 +167,7 @@ namespace Xiaolu.Desktop {
             if(line==null||logStem==null)return;line=DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss.fff")+" "+line;
             try{lock(logLock){LogFile=LogStore.Append(LogFile,logStem,line);if(DateTime.UtcNow>=nextCleanup){LogStore.Cleanup(new[]{Logs},LogFile,DateTime.Now);nextCleanup=DateTime.UtcNow.AddHours(1);}}}catch{}
         }
+        internal bool ManualConnectPending=Environment.GetCommandLineArgs().Contains("--manual-resolve");
         internal bool IsRunning { get { var child=worker; return child!=null&&!child.HasExited; } }
         async Task StartAsync(){
             if(worker!=null&&!worker.HasExited)return;
@@ -207,6 +210,7 @@ namespace Xiaolu.Desktop {
             }catch(Exception error){WriteLog(error.Message);}
         }
         internal async Task<object> Call(string action,string projectId,object args=null){
+            if(ManualConnectPending)throw new InvalidOperationException("手动连接模式，请先点击连接达芬奇。");
             if(EditingQa.Requested&&(!EditingQa.Allows(action)||(action!="freeze_context"&&action!="exit"&&projectId!=EditingQa.Project)))
                 throw new InvalidOperationException("隔离试用仅接受已绑定 QA 工程的本次验收操作");
             await gate.WaitAsync();
@@ -219,13 +223,22 @@ namespace Xiaolu.Desktop {
                 await StartAsync();return await recovery.Execute(action,projectId??"",args??Data.Map());
             }finally{gate.Release();}
         }
+        // Poll only when idle. Never queue behind foreground work or start a worker.
+        internal async Task<object> TrySubtitleRead(string project,string timeline,int track,bool full) {
+            if(disposed || EditingQa.Requested || !IsRunning || !gate.Wait(0))return null;
+            try {
+                return await Send(full?"subtitle_snapshot":"subtitle_head",project,
+                    Data.Map("timelineId",timeline,"track",track)).ConfigureAwait(false);
+            } finally { gate.Release(); }
+        }
         async Task<object> Send(string action,string projectId,object args){
             string id=Guid.NewGuid().ToString("N");var elapsed=Stopwatch.StartNew();
             try{
                 var completion=new TaskCompletionSource<object>();lock(pending)pending[id]=completion;
-                WriteLog("REQUEST "+Data.Serialize(Data.Map("action",action,"id",id,"projectId",projectId??"","args",args??Data.Map(),"generation",generation,"origin",action=="tick"?"background_poll":action=="sync_saved"?"recording_saved":action=="sync_now"?"manual_sync":action=="sync_stop"?"manual_stop":action=="sync_start"?"start_or_recovery":"ui_or_refresh")));
+                bool poll=action=="subtitle_head"||action=="subtitle_snapshot";
+                if(!poll)WriteLog("REQUEST "+Data.Serialize(Data.Map("action",action,"id",id,"projectId",projectId??"","args",args??Data.Map(),"generation",generation,"origin",action=="tick"?"background_poll":action=="sync_saved"?"recording_saved":action=="sync_now"?"manual_sync":action=="sync_stop"?"manual_stop":action=="sync_start"?"start_or_recovery":"ui_or_refresh")));
                 input.WriteLine(Data.Serialize(Data.Map("id",id,"action",action,"projectId",projectId??"","args",args??Data.Map())));
-                int timeout=(action=="tick"||action=="snapshot"||action=="audio_stems_rename_check")?120000:30*60*1000;
+                int timeout=(poll||action=="subtitle_seek")?10000:(action=="probe"||action=="tick"||action=="snapshot"||action=="audio_stems_rename_check")?120000:30*60*1000;
                 Task finished;
                 using(var timeoutCts=new CancellationTokenSource()){
                     finished=await Task.WhenAny(completion.Task,Task.Delay(timeout,timeoutCts.Token));
@@ -233,7 +246,7 @@ namespace Xiaolu.Desktop {
                 }
                 if(finished!=completion.Task){StopProcess("timeout action="+action+" id="+id+" elapsedMs="+elapsed.ElapsedMilliseconds);throw new TimeoutException("达芬奇连接超时，正在重新连接；本次运行的自动同步将在原项目恢复。");}
                 var result=await completion.Task;
-                WriteLog("RESPONSE action="+action+" id="+id+" elapsedMs="+elapsed.ElapsedMilliseconds);
+                if(!poll)WriteLog("RESPONSE action="+action+" id="+id+" elapsedMs="+elapsed.ElapsedMilliseconds);
                 return result;
             }catch(Exception error){WriteLog("REQUEST failed action="+action+" id="+id+" elapsedMs="+elapsed.ElapsedMilliseconds+" "+error.ToString());throw;}
             finally{lock(pending)pending.Remove(id);}

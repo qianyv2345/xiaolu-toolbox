@@ -35,7 +35,11 @@ namespace Xiaolu.Desktop {
         internal ScriptWatchState State;
         internal ScriptMatchResult Match;
         internal ScriptProof Proof;
-        internal bool ManualAnchor;
+        internal bool ManualAnchor, Native;
+        internal SubtitleCue Cue;
+        internal CaptionLayout Layout {
+            get { return ManualAnchor||String.IsNullOrWhiteSpace(OcrText)?null:new CaptionLayout(OcrText); }
+        }
         internal string OcrText = "";
         internal string Message = "";
         internal long ElapsedMs;
@@ -251,18 +255,10 @@ namespace Xiaolu.Desktop {
                                 var words = await ocr.RecognizeBitmapAsync(image, token, model).ConfigureAwait(false);
                                 token.ThrowIfCancellationRequested();
                                 frames.AcceptFrame();
-                                string text = JoinOcrWords(words);
+                                string text = JoinOcrWords(words,"\n");
                                 if (debounce.ShouldEmit(text)) {
-                                    var status = new ScriptOcrStatus { OcrText = text, ModelVersion = model };
-                                    if (String.IsNullOrWhiteSpace(text)) {
-                                        status.State = ScriptWatchState.WaitingSubtitle;
-                                        status.Message = "监听中 · 等待画面字幕…";
-                                    } else {
-                                        status.Match = ScriptFuzzyMatcher.Match(text, currentLines, "全部集数", anchor);
-                                        bool matched = status.Match.Mode != ScriptMatchMode.None && status.Match.Line != null;
-                                        status.State = matched ? ScriptWatchState.Matched : ScriptWatchState.Unmatched;
-                                        if (!matched) status.Message = "未匹配台词：" + text;
-                                    }
+                                    var status = ScriptTextInput.Match(text,currentLines,anchor,false);
+                                    status.ModelVersion=model;
                                     status.ElapsedMs = elapsed.ElapsedMilliseconds;
                                     Emit(status, currentGeneration);
                                 }
@@ -333,7 +329,7 @@ namespace Xiaolu.Desktop {
             };
         }
 
-        internal static string JoinOcrWords(OcrWord[] words) {
+        internal static string JoinOcrWords(OcrWord[] words,string separator=" ") {
             if (words == null || words.Length == 0) return "";
             var valid = words.Where(w => w != null && w.score >= 0.40 && !String.IsNullOrWhiteSpace(w.text)).ToList();
             if (valid.Count == 0) return "";
@@ -361,7 +357,7 @@ namespace Xiaolu.Desktop {
             var sb = new StringBuilder();
             foreach (var line in visualLines) {
                 line.Sort((a, b) => a.x.CompareTo(b.x));
-                if (sb.Length > 0) sb.Append(' ');
+                if (sb.Length > 0) sb.Append(separator);
                 for (int i = 0; i < line.Count; i++) {
                     if (i > 0) {
                         string prev = line[i - 1].text;
@@ -378,7 +374,7 @@ namespace Xiaolu.Desktop {
             if (String.IsNullOrWhiteSpace(text)) return "";
             var sb = new StringBuilder(text.Length);
             foreach (char ch in text) {
-                if (!Char.IsWhiteSpace(ch)) sb.Append(Char.ToLowerInvariant(ch));
+                sb.Append(Char.ToLowerInvariant(ch));
             }
             return sb.ToString();
         }

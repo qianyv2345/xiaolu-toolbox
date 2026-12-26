@@ -308,7 +308,8 @@ namespace Xiaolu.Desktop {
             foreach(var combo in Descendants(dialog).OfType<ComboBox>())CheckComboPopup(combo);
         }
         void CheckScriptOverlayUi(string folder){
-            var hud=EnsureScriptOverlay(false);
+            Preferences.ScriptOverlayExcludeCapture=true;
+            var hud=scriptOverlayForm=new ScriptOverlayForm(Preferences,CurrentPalette,Icon,true,SyncScriptOverlayState,restoreLastScript:false);
             var doc=ScriptParser.ParseLines(new[]{
                 "第1集",
                 "Perla（OS）：我叫Perla……",
@@ -318,6 +319,10 @@ namespace Xiaolu.Desktop {
             },"smoke-script.docx");
             hud.LoadParsedDocument(doc,"第1集",false);
             hud.ShowOverlay();Application.DoEvents();
+            Check(hud.HideFromCapture,"overlay capture exclusion enabled");
+            hud.SetClickThrough(true);
+            scriptOverlayBtn.ContextMenuStrip.Items[0].PerformClick();Application.DoEvents();
+            Check(!hud.HideFromCapture&&!Preferences.ScriptOverlayExcludeCapture&&!hud.ClickThrough&&Screen.FromControl(scriptOverlayBtn).WorkingArea.Contains(hud.Location),"remote overlay recovery");
             Check(hud.Visible&&scriptOverlayBtn.Active&&scriptOverlayBtn.Navigation,"script overlay toggles active nav button");
             Check(hud.HitTestResizeBorder(new Point(2,hud.Height/2))==10,"HUD left edge resize hit test");
             Check(hud.HitTestResizeBorder(new Point(hud.Width-2,hud.Height/2))==11,"HUD right edge resize hit test");
@@ -349,12 +354,17 @@ namespace Xiaolu.Desktop {
             hud.SetFocusMode(false);
             hud.SetBilingualMode(false);
             Application.DoEvents();
-            Check(!hud.FocusMode&&hud.VisibleTopBarControlCountForTest==8&&hud.Width>=628,"exiting focus mode restores full toolbar");
+            Check(!hud.FocusMode&&hud.VisibleTopBarControlCountForTest==9&&hud.Width>=628,"exiting focus mode restores full toolbar");
 
             // Full-episode floating preview window: gap detection + live status sync
             hud.TogglePreviewWindow();
             Application.DoEvents();
             var pv=hud.PreviewWindow;
+            foreach(Form window in new Form[]{hud,pv}){
+                var audit=Descendants(window).OfType<SoftButton>().Single(x=>x.Text=="核对本集");
+                Check(audit.Visible&&audit.Parent.ClientRectangle.Contains(audit.Bounds),"direct subtitle audit entry is visible");
+                Check(!audit.Parent.Controls.Cast<Control>().Any(c=>c!=audit&&c.Visible&&c.Bounds.IntersectsWith(audit.Bounds)),"audit entry has its own toolbar space");
+            }
             Check(pv.Visible&&pv.FilteredCountForTest>=2,"full-episode preview window opens and lists episode lines");
             Check(pv.VisitedCountForTest==2&&pv.ReviewCount==0,"hidden preview retains both completed lines");
             pv.ClearVisitedMarks();

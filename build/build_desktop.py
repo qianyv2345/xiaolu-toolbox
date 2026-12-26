@@ -14,8 +14,8 @@ parser.add_argument('--timeline-v6',type=Path,help='Source of the verified defau
 parser.set_defaults(recording=True,jianying=True)
 options=parser.parse_args()
 root=Path(__file__).resolve().parents[1];build=root/'work/independent-build';build.mkdir(parents=True,exist_ok=True)
-package_prefix='小鹿的妙妙工具箱_独立EXE_v7.4.0_'
-name=package_prefix+('字幕逐词核对版' if options.jianying else 'OBS试用版')
+package_prefix='小鹿的妙妙工具箱_独立EXE_v7.5.9_'
+name=package_prefix+('并行交付版' if options.jianying else 'OBS试用版')
 if not options.recording:name=package_prefix+('剪映版' if options.jianying else '精简检查版')
 out=(options.output or root/'outputs/current'/name).resolve()
 runtime=(options.jianying_runtime or root/'outputs/jianying-runtime').resolve()
@@ -88,6 +88,7 @@ if options.recording:
   (out/'OBS-LICENSE.txt').write_bytes(archive.read('data/obs-studio/license/gplv2.txt'))
  (out/'obs-runtime.json').write_text(__import__('json').dumps({'name':'OBS Studio','version':'32.2.2','payload_sha256':__import__('hashlib').sha256(obs_payload.read_bytes()).hexdigest(),'upstream':'https://github.com/obsproject/obs-studio/releases/tag/32.2.2','source':'https://github.com/obsproject/obs-studio/tree/32.2.2','private_config':True,'format':'hybrid_mp4'},indent=2),encoding='utf-8')
  (out/'第三方组件与源码.txt').write_text('OBS Studio 32.2.2，采用 GPL-2.0-or-later，许可证见 OBS-LICENSE.txt。\n组件基于官方便携版，移除浏览器模块及调试符号，未修改 OBS 源码。\n官方原包及上游源码：https://github.com/obsproject/obs-studio/releases/tag/32.2.2\n完整源码及依赖构建说明：https://github.com/obsproject/obs-studio/tree/32.2.2\nOBS 各第三方依赖保留原有许可证；上述许可不替本工具箱仓库选择整体授权。\n',encoding='utf-8-sig')
+(out/'手动连接达芬奇.cmd').write_bytes('@echo off\r\nchcp 65001 >nul\r\nstart "" "%~dp0小鹿的妙妙工具箱.exe" --manual-resolve\r\n'.encode('utf-8'))
 if not options.no_zip:
  with zipfile.ZipFile(str(out)+'.zip','w',zipfile.ZIP_DEFLATED) as z:
   for p in out.rglob('*'):

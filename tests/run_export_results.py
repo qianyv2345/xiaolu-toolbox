@@ -51,4 +51,34 @@ run_case('no-subtitles', [], exports=dict(drt=dict(status='ok',message='已导�
 run_case('missing-subtitle-track', [], exports=dict(srt=dict(status='failed',message='所选字幕轨不存在')), expected='failed')
 run_case('api-failure', [dict(clip='错误',track='video 1',reason='读取失败',severity='error')], expected='failed')
 run_case('mixed', [dict(clip='复合',track='video 2',reason='嵌套未展开',severity='review')], missing=True, expected='failed')
+# Use only synthetic XML. The archived path is stale and must never be opened.
+import zipfile
+for missing in [False, True]:
+    job=workspace/('missing-reference' if missing else 'nested')
+    folder=job/'out'/'59'
+    folder.mkdir(parents=True)
+    drt=job/'nested_1.drt'
+    other=job/'fixture.txt'
+    other.write_text('relinked',encoding='utf8')
+    with zipfile.ZipFile(drt,'w') as z:
+        z.writestr('MediaPool/Master/MpFolder.xml','<Folder><Clip DbId="ref"><UniqueMediaPoolItemId>current</UniqueMediaPoolItemId></Clip></Folder>')
+        clip='<Clip><MediaRef>ref</MediaRef><MediaFilePath>D:/old/fixture.txt</MediaFilePath></Clip>'
+        z.writestr('SeqContainer/compound.xml','<Sequence>'+clip+clip+'</Sequence>')
+    plan=dict(schema=3,delivery=True,copyMedia=True,output=str(folder.parent),
+              pool=[] if missing else [dict(id='current',source=str(other))],
+              timelines=[dict(name='59',outputName='59',folder=str(folder),issues=[],exports={},
+                              nestedDrt=str(drt),temporaryDrt=True,files=[dict(source=str(source),clip='original',track='v')])])
+    jobfile=job/'job.json'
+    jobfile.write_text(json.dumps(plan),encoding='utf8')
+    proc=subprocess.run(['powershell.exe','-NoProfile','-ExecutionPolicy','Bypass','-File',
+        str(root/'src/connectors/resolve/BatchMediaCopy.ps1'),'-Manifest',str(jobfile),'-NoNotify'],capture_output=True)
+    entry=json.loads((job/'ready_000001.json').read_text(encoding='utf-8-sig'))
+    assert (job/'titles_000001.json').exists() and not drt.exists()
+    assert (folder/'fixture.txt').read_bytes()==source.read_bytes()
+    if missing:
+        assert proc.returncode==1 and entry['issueFailures']>0 and entry['status']=='failed',entry
+    else:
+        assert proc.returncode==0 and entry['copied']==2 and not entry['failed'],entry
+        assert (folder/'同名素材_2'/'fixture.txt').read_bytes()==other.read_bytes()
+    checks+=3
 print(f'PASS {checks} export-result checks; {workspace}')

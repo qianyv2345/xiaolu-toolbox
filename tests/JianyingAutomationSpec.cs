@@ -78,6 +78,31 @@ internal static class JianyingAutomationSpec {
         Throws(()=>JianyingLauncher.WaitForMainFrame(()=>editor,()=>(IntPtr)44,h=>false,h=>{throw new Exception("activated third party");},
             (w,m)=>Task.FromResult(frame),f=>true,CancellationToken.None,100,1).GetAwaiter().GetResult(),"external app switch stops startup");
     }
+    static void CheckSubtitleFormatScroll(string path){
+        using(var image=new Bitmap(640,720))using(var g=Graphics.FromImage(image)){
+            g.Clear(Color.FromArgb(37,37,37));
+            using(var brush=new SolidBrush(Color.FromArgb(0,190,195))){
+                g.FillRectangle(brush,360,628,12,12);
+                g.FillRectangle(brush,360,526,12,12);
+            }
+            g.FillRectangle(Brushes.Gray,360,468,12,12);
+            image.Save(path);
+        }
+        var clipped=Word("字幕导出",378,628);
+        var shown=Word("字幕导出",378,526);
+        var format=Word("格式",350,566);
+        var frame=new OcrFrame{Bounds=new Rectangle(0,0,640,720),SnapshotFile=path,
+            Words=new[]{Word("音频导出",378,468),Word("格式",350,497),Word("MP3",450,497),clipped,Word("导出",480,688)}};
+        Check(JianyingWorkspace.NeedsSubtitleFormatScroll(frame),"checked subtitle heading at the bottom triggers a scroll");
+        Throws(()=>JianyingWorkspace.SubtitleFormatLabel(frame),"audio format and footer cannot prove subtitle format");
+        frame.Words=new[]{Word("字幕导出",378,468)};
+        Check(!JianyingWorkspace.NeedsSubtitleFormatScroll(frame),"unchecked subtitle heading does not authorize format search");
+        frame.Words=new[]{shown,format,Word("SRT",450,566)};
+        Check(!JianyingWorkspace.NeedsSubtitleFormatScroll(frame),"visible format needs no scroll");
+        Check(JianyingWorkspace.HasSrtFormat(frame,JianyingWorkspace.SubtitleFormatLabel(frame)),"scrolled frame verifies the subtitle SRT row");
+        frame.Words=new[]{shown,Word("音频导出",378,550),format,Word("SRT",450,566)};
+        Throws(()=>JianyingWorkspace.SubtitleFormatLabel(frame),"the next export section ends the subtitle format search");
+    }
     static int Main(string[] args){
         if(args.Length>=3&&args[0].StartsWith("--library-")){
             using(var source=new Bitmap(args[1])){
@@ -192,6 +217,7 @@ internal static class JianyingAutomationSpec {
         Check(JianyingWorkspace.Checkbox(frame,Word("✅字幕导出",52,59)),"OCR merged checked icon is located from pixels");
         Check(!JianyingWorkspace.Checkbox(frame,Word("□视频导出",52,29)),"OCR merged unchecked icon is located from pixels");
         Throws(()=>JianyingWorkspace.Checkbox(frame,Word("未知位置",130,29)),"unverified checkbox rejected");
+        CheckSubtitleFormatScroll(Path.Combine(root,"export.png"));
         Console.WriteLine("PASS "+checks+" offline vision and shortcut checks (no desktop input)");return 0;
     }
 }

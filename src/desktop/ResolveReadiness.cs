@@ -40,11 +40,14 @@ namespace Xiaolu.Desktop {
     }
 
     internal sealed class ResolveReadinessGate {
-        internal const double StartupSettleSeconds = 2.5;
+        internal const double StartupSettleSeconds = 40.0;
         internal const double SwitchSettleSeconds = 1.5;
         internal const double FreshProcessGraceSeconds = 15.0;
 
-        bool initialized;
+        bool initialized, interrupted;
+        internal static bool NeedsProbe(bool workerRunning, int probedPid, int livePid) {
+            return !workerRunning || probedPid != livePid;
+        }
         int lastReadyPid;
         string lastReadyTitle = "";
         DateTime settleUntilUtc = DateTime.MinValue;
@@ -100,8 +103,8 @@ namespace Xiaolu.Desktop {
                 workspace = windows.FirstOrDefault(w => livePids.Contains(w.ProcessId) && IsReadyWorkspaceWindow(w));
             }
             if (workspace == null) {
+                interrupted = true;
                 initialized = true;
-                settleUntilUtc = DateTime.MinValue;
                 return new ResolveReadinessEvaluation {
                     State = ResolveLaunchState.StartingOrManager,
                     ActiveProcessId = livePids.First()
@@ -110,7 +113,7 @@ namespace Xiaolu.Desktop {
 
             string title = (workspace.Title ?? "").Trim();
             ResolveProcessInfo proc = processes.FirstOrDefault(p => p != null && p.ProcessId == workspace.ProcessId);
-            bool alreadyEstablished = !initialized && proc != null && proc.HasStartTime && (nowUtc - proc.StartUtc).TotalSeconds > FreshProcessGraceSeconds;
+            bool alreadyEstablished = !initialized && proc != null && proc.HasStartTime && (nowUtc - proc.StartUtc).TotalSeconds > 90.0;
             initialized = true;
 
             if (workspace.ProcessId != lastReadyPid) {
@@ -119,9 +122,12 @@ namespace Xiaolu.Desktop {
                 settleUntilUtc = alreadyEstablished ? nowUtc : nowUtc.AddSeconds(StartupSettleSeconds);
             } else if (!String.Equals(title, lastReadyTitle, StringComparison.Ordinal)) {
                 lastReadyTitle = title;
-                settleUntilUtc = nowUtc.AddSeconds(SwitchSettleSeconds);
+                if (settleUntilUtc < nowUtc.AddSeconds(SwitchSettleSeconds)) settleUntilUtc = nowUtc.AddSeconds(SwitchSettleSeconds);
             }
 
+            // A nonresponsive window must recover before any new script calls.
+            if (interrupted && settleUntilUtc < nowUtc.AddSeconds(4)) settleUntilUtc = nowUtc.AddSeconds(4);
+            interrupted = false;
             if (nowUtc < settleUntilUtc) {
                 return new ResolveReadinessEvaluation {
                     State = ResolveLaunchState.Settling,
@@ -135,6 +141,12 @@ namespace Xiaolu.Desktop {
                 ActiveProcessId = workspace.ProcessId,
                 WorkspaceTitle = title
             };
+        }
+
+        internal static int AfterResponseMs(int normalDelay, long elapsedMs) {
+            if (elapsedMs >= 5000) return Math.Max(normalDelay, 8000);
+            if (elapsedMs >= 1000) return Math.Max(normalDelay, 3000);
+            return normalDelay;
         }
 
         internal static int NextPollDelayMs(ResolveLaunchState state, bool checking, bool syncRunning, bool rendering, bool hasExportJob, bool sortActive, int consecutiveFailures) {

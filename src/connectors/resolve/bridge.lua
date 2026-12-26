@@ -76,14 +76,14 @@ local function progress(req,index,total,message,entry)
     emit({type='progress',id=req.id,data={index=index,total=total,message=message,timelineId=entry and entry.timelineId or ''}})
 end
 local function folder_by_id(p,id)
-    for _,item in ipairs(M.media_folders(p)) do if item.folderId==id then return item end end
-    error('目标文件夹不存在，请重新选择')
+    return (M.find_media_folder(p,id))
 end
 local chosen=M.selected_timelines
 local function save_session(s)
     if s.file and s.lock then M.sync_save(s.file,s.binding,s.records) end
 end
 local function pause_one(s,message)
+    s.targetRoute=nil;s.target=nil;s.bins=nil
     s.next=0;s.rescanPending=nil;s.pendingNode=nil
     if not s.desired then s.once=false end
     if s.scanClose then s.scanClose();s.scanClose=nil;s.scan=nil end
@@ -120,12 +120,14 @@ end
 local function sync_step(p,s,immediate)
     guard(s.projectId)
     if export_active() then s.message='等待导出任务完成';return end
-    if p:IsRenderingInProgress() then s.message='达芬奇正在渲染，等待下一次检查';return end
+    if p:IsRenderingInProgress()~=false then s.message='正在渲染或无法确认渲染状态，等待下一次检查';return end
     local now=os.time()
     if not s.scan then
         if not immediate and s.next and now<s.next then return end
-        s.target=folder_by_id(p,s.targetId)
-        M.sync_trace('scan_start',{projectId=s.projectId,source=s.source,targetId=s.targetId,target=s.target.path})
+        local started=M.sync_milliseconds()
+        local target,hit=M.find_media_folder(p,s.targetId,s.targetRoute)
+        s.target=target;s.targetRoute=target.route
+        M.sync_trace('scan_start',{projectId=s.projectId,source=s.source,targetId=s.targetId,target=target.path,routeHit=hit,lookupMs=M.sync_milliseconds()-started})
         if not s.lock then s.lock=M.sync_lock(s.file) end
         s.scan,s.scanClose=M.sync_scan(s.source)
         s.startedAt=M.sync_milliseconds();s.batches=0;s.nodes=0
@@ -253,15 +255,21 @@ end
 local function is_render_job_complete(st)
     return type(st)=='table' and (st.JobStatus=='完成' or st.JobStatus=='Complete') and tonumber(st.CompletionPercentage)==100
 end
-local function render_watch_step(p,id,rendering)
+local function render_watch_step(p,id,rendering,background)
     if not p or not id or id=='' then return {} end
+    local watch=renderWatches[id]
+    -- Never skip the baseline, an active render, its completion or staged files.
+    if background and watch and watch.initialized and not rendering and not watch.wasRendering
+        and #watch.pending==0 and not next(watch.replacements)
+        and M.sync_milliseconds()<(watch.nextIdleCheck or 0) then return {} end
     local okJobs,jobList=pcall(function() return p:GetRenderJobList() end)
     if not okJobs or type(jobList)~='table' then return {} end
-    local watch=renderWatches[id]
     if not watch then
         watch={initialized=false,jobs={},pending={},replacements={}}
         renderWatches[id]=watch
     end
+    watch.wasRendering=rendering
+    watch.nextIdleCheck=M.sync_milliseconds()+10000
     local present,staged,notices,completedFiles={},{},{},{}
     for _,job in pairs(jobList) do
         if type(job)=='table' then
@@ -334,7 +342,7 @@ local function render_watch_step(p,id,rendering)
     end
     return {},message
 end
-local function tick(omitSyncRows)
+local function tick(omitSyncRows,background)
     local _,exportWarning=export_active()
     local p=project();local id=p and p:GetUniqueId() or false
     if id~=activeId then
@@ -355,7 +363,7 @@ local function tick(omitSyncRows)
     end
     local okRender,isRendering=pcall(function() return p and p:IsRenderingInProgress()==true or false end)
     local rendering=okRender and isRendering or false
-    local xingJiangJobs,replacementMessage=render_watch_step(p,id,rendering)
+    local xingJiangJobs,replacementMessage=render_watch_step(p,id,rendering,background)
     local okName,projectName=pcall(function() return p and p:GetName() or '' end)
     local okTl,curTl=pcall(function() return p and p:GetCurrentTimeline() or nil end)
     local okTlName,tlName=pcall(function() return okTl and curTl and curTl:GetName() or '' end)
@@ -483,6 +491,9 @@ local function export_batch(req,entries,options,job)
         end
     end)
     if #plans>0 then
+        if options.delivery and options.media then
+            options.deliveryPool=M.delivery_pool(guard(req.projectId),plans)
+        end
         M.start_worker(plans,options,job)
         exportJob=job
     end
@@ -504,6 +515,7 @@ local function deliver(req,p,entries,a)
     local result={results={},failed=0,exportRequested=exports,job=job}
     if exports then
         options.delivery=true
+        options.exactDeliveryNames=true
         local ok,started,err=pcall(export_batch,req,entries,options,job)
         result.exportStarted=ok and started or false
         result.exportError=ok and (err or '') or clean(started)
@@ -553,17 +565,66 @@ local function delivery_status(p,a)
 end
 local function execute(req)
     local a=req.args or {};local action=req.action
-    if action=='freeze_context' then
+    if action=='freeze_context' or action=='probe' then
         -- Read identity only: no catalog traversal or folder-sync work on the
         -- hotkey path. Preview and every editing step still guard this ID.
         local p=project();return {projectId=p and p:GetUniqueId() or '',projectName=p and p:GetName() or ''}
     end
-    if action=='tick' then return tick(a.omitSyncRows==true) end
+    if action=='tick' then return tick(a.omitSyncRows==true,a.background==true) end
     if action=='snapshot' then return snapshot() end
     if action=='exit' then for _,s in pairs(sessions) do s.desired=false;pause(s,'已停止') end;return {message='已退出'} end
     if action=='video_overlay_cancel' then return overlay.cancel(req) end
     if action=='sync_stop' then local s=sessions[req.projectId];if s then s.desired=false;pause(s,'已停止') end;return tick() end
     local p=guard(req.projectId)
+    if action=='subtitle_head' or action=='subtitle_snapshot' or action=='subtitle_seek' then
+        local t=assert(p:GetCurrentTimeline(),'请打开时间线')
+        local id=identity(t)
+        assert(id~='' and id==a.timelineId,'时间线已切换')
+        local function verify()
+            assert(identity(guard(req.projectId):GetCurrentTimeline())==id,'时间线已切换')
+        end
+        local rate=t:GetSetting('timelineFrameRate')
+        local clock=M.timeline_clock(t,M.fps(rate))
+        if action=='subtitle_seek' then
+            local frame=assert(tonumber(a.frame))
+            assert(frame>=clock.origin and frame<=t:GetEndFrame(),'定位超出时间线')
+            verify()
+            assert(t:SetCurrentTimecode(clock.at(frame)),'播放头定位失败')
+        end
+        local result={projectId=req.projectId,timelineId=id,startFrame=clock.origin,timelineFrameRate=rate}
+        if action=='subtitle_snapshot' then
+            local count=tonumber(t:GetTrackCount('subtitle'))
+            assert(count and count>=0 and count%1==0,'无法读取字幕轨')
+            result.tracks={};result.cues={};result.track=0
+            for i=1,count do
+                local enabled=t:GetIsTrackEnabled('subtitle',i)
+                assert(type(enabled)=='boolean','无法确认字幕轨状态')
+                result.tracks[i]={index=i,enabled=enabled}
+                if a.track==i or (a.track==0 and enabled and result.track==0) then
+                    local items=t:GetItemListInTrack('subtitle',i)
+                    assert(type(items)=='table','无法读取字幕列表')
+                    local cues={}
+                    for _,item in ipairs(items) do
+                        local text=item:GetName()
+                        local first,last=tonumber(item:GetStart()),tonumber(item:GetEnd())
+                        local key=identity(item)
+                        assert(key~='' and type(text)=='string' and first and last and last>first,'字幕片段读取不完整')
+                        if not M.is_blank(text) then
+                            cues[#cues+1]={id=key,text=text,first=first,last=last,tc=clock.at(first),endTc=clock.at(last)}
+                        end
+                    end
+                    if #cues>0 or a.track==i then
+                        table.sort(cues,function(x,y) return x.first<y.first or (x.first==y.first and x.id<y.id) end)
+                        result.track=i;result.cues=cues
+                    end
+                end
+            end
+        end
+        result.timecode=assert(t:GetCurrentTimecode())
+        result.frame=clock.position(result.timecode)
+        verify()
+        return result
+    end
     if action=='episode_duration' then
         local read=assert(loadstring(XIAOLU_READ(dir..'\\episode_duration.lua'),'@episode_duration.lua'))()
         return read(M,p,a,function() return guard(req.projectId) end)
@@ -658,7 +719,7 @@ local function execute(req)
     end
     if action=='video_overlay_preview' then return overlay.preview(req) end
     if action=='video_overlay_apply' then return overlay.apply(req) end
-    if action=='fusion_overlay_sources' then return overlay.fusion_sources(req) end
+    if action=='fusion_overlay_sources' then return overlay.fusion_sources(req,resolve) end
     if action=='fusion_overlay_preview' then return overlay.fusion_preview(req) end
     if action=='fusion_overlay_apply' then return overlay.fusion_apply(req) end
     if action=='import_to_bin' then
@@ -779,11 +840,15 @@ local function execute(req)
             if action=='sync_now' then for _,child in ipairs(existing.children or {existing}) do child.next=0;child.retry=true;child.completed=false end end;return tick()
         end
         -- Validate every source and the target before acquiring locks or touching the media pool.
-        local sources,mappings=validate_sources(a);folder_by_id(p,a.targetId)
+        local sources,mappings=validate_sources(a)
+        local routes={[a.targetId]=folder_by_id(p,a.targetId).route}
         local savedMappings={}
         for _,source in ipairs(sources) do
             local target=mappings[M.sync_key(source)]
-            if target and target~='' then folder_by_id(p,target);savedMappings[#savedMappings+1]={source=source,targetId=target} end
+            if target and target~='' then
+                routes[target]=routes[target] or folder_by_id(p,target).route
+                savedMappings[#savedMappings+1]={source=source,targetId=target}
+            end
         end
         if existing then existing.desired=false;pause(existing,'已停止') end
         local s={children={},mappings=savedMappings,targetId=a.targetId,projectId=req.projectId,desired=action=='sync_start',state='running',message='正在启动',interval=math.max(2,math.min(300,tonumber(a.interval) or 5)),cursor=1}
@@ -791,7 +856,7 @@ local function execute(req)
             for _,source in ipairs(sources) do
                 local target=mappings[M.sync_key(source)];if not target or target=='' then target=a.targetId end
                 local binding=req.projectId..'\n'..target..'\n'..M.sync_key(source);local file=M.sync_storage(binding)
-                local child={source=source,rootName=source:match('([^\\]+)$') or source:sub(1,1)..'盘',targetId=target,projectId=req.projectId,binding=binding,file=file,
+                local child={source=source,rootName=source:match('([^\\]+)$') or source:sub(1,1)..'盘',targetId=target,targetRoute=routes[target],projectId=req.projectId,binding=binding,file=file,
                     records=M.sync_load(file,binding),observed={},failed={},retry=true,desired=s.desired,state='running',message='等待检查',interval=s.interval,rows={}}
                 s.children[#s.children+1]=child;child.lock=M.sync_lock(file)
             end
@@ -888,7 +953,7 @@ for line in io.lines() do
     if parsed and type(req)=='table' then
         local reqAction=req.action
         auditRequest=req
-        local quiet=reqAction=='tick' or reqAction=='sort_ids'
+        local quiet=reqAction=='subtitle_head' or reqAction=='subtitle_snapshot' or reqAction=='tick' or reqAction=='sort_ids'
         if not quiet then audit_emit("request_begin",{args=req.args or {}}) end
         local ok,data=pcall(execute,req)
         if not quiet or not ok or (type(data)=='table' and data.xingJiangRenderJobs and #data.xingJiangRenderJobs>0) then

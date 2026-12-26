@@ -27,7 +27,7 @@ namespace Xiaolu.Desktop {
         ScriptOverlayForm scriptOverlayForm;SoftButton scriptOverlayBtn;ToolStripMenuItem scriptOverlayTrayToggle,scriptOverlayTrayLock,scriptOverlayTrayPreview;
         volatile int scriptAutoMatchGen;string lastScriptAutoMatchKey="",scriptProjectId="";
         internal Task ScriptMatchTask=Task.FromResult(0);
-        readonly ResolveReadinessGate resolveReadiness=new ResolveReadinessGate();DateTime nextPollUtc=DateTime.MinValue;int pollFailures;
+        readonly ResolveReadinessGate resolveReadiness=new ResolveReadinessGate();DateTime nextPollUtc=DateTime.MinValue;int pollFailures,probedPid;string deferredCatalogId;
         TextBox syncSource,xingJiangExeBox;ComboBox syncTarget;NumericUpDown syncInterval;SoftButton syncStart,syncStop,syncNow,syncBrowse;
         DataGridView syncGrid;Label syncMessage;string syncState="stopped",syncStateMessage="未启动",syncPendingMessage="";
         static Icon LoadToolboxIcon(){
@@ -58,7 +58,7 @@ namespace Xiaolu.Desktop {
                 SyncXingJiangContext();
             }
             timer=new System.Windows.Forms.Timer{Interval=1000};timer.Tick+=async(s,e)=>{if(wake!=null&&wake.WaitOne(0))Restore();if(!testMode){DeliveryReports.ScheduleCleanup();await ProcessExplorerImport();await PollAsync();}};timer.Start();
-            Shown+=async(s,e)=>{if(!testMode){StartReleaseChecks();await Task.WhenAll(CheckRelease(false),RefreshCatalog(false));if(!exiting&&Preferences.LoadWarning!="")SetStatus(Preferences.LoadWarning);}};
+            Shown+=async(s,e)=>{if(!testMode){StartReleaseChecks();await Task.WhenAll(CheckRelease(false),PollAsync());if(!exiting&&Preferences.LoadWarning!="")SetStatus(Preferences.LoadWarning);}};
             FormClosed+=(s,e)=>{if(releaseTimer!=null)releaseTimer.Dispose();};
             FormClosing+=(s,e)=>{if(!exiting&&e.CloseReason!=CloseReason.WindowsShutDown){e.Cancel=true;Hide();}};
             FormClosed+=(s,e)=>{if(scriptOverlayForm!=null&&!scriptOverlayForm.IsDisposed)scriptOverlayForm.Dispose();windowManager.Dispose();DisposeWindowImages();if(notification!=null)notification.Close();if(XingJiangBridge!=null)XingJiangBridge.Dispose();captionPin.Dispose();statusTip.Dispose();StopJianyingBatch();if(jianyingWorkspace!=null)jianyingWorkspace.Dispose();DisposeRecording();timer.Stop();timer.Dispose();tray.Visible=false;tray.Dispose();trayMenu.Dispose();Backend.Dispose();};
@@ -150,7 +150,17 @@ namespace Xiaolu.Desktop {
             timeline.Navigation=true;sync.Navigation=true;xj.Navigation=true;resolveTabs["时间线"]=timeline;resolveTabs["文件夹同步"]=sync;resolveTabs["星酱联动"]=xj;
             foreach(var tab in new[]{timeline,sync,xj}){tab.Margin=new Padding(0,0,8,4);bar.LeftBar.Controls.Add(tab);}
             scriptOverlayBtn=UI.Button("剧本对照",(s,e)=>ToggleScriptOverlay(),120);scriptOverlayBtn.Name="OpenScriptOverlay";scriptOverlayBtn.Icon=Icons.Manage;scriptOverlayBtn.Navigation=true;scriptOverlayBtn.Margin=new Padding(0,0,8,4);
-            statusTip.SetToolTip(scriptOverlayBtn,"开启达芬奇硬字幕识别与剧本台词对照悬浮窗");
+            statusTip.SetToolTip(scriptOverlayBtn,"左键开关剧本对照，右键可在当前屏幕找回悬浮窗并允许远控显示");
+            var recoveryMenu=new RoundedTrayMenu();
+            recoveryMenu.Items.Add("移到本屏并允许远控显示",null,(s,e)=>{
+                var screen=Screen.FromControl(scriptOverlayBtn);
+                var hud=EnsureScriptOverlay();
+                if(!hud.Visible)ToggleScriptOverlay();
+                hud.RecoverOnScreen(screen);
+            });
+            recoveryMenu.Opening+=(s,e)=>recoveryMenu.ApplyTheme(CurrentPalette);
+            scriptOverlayBtn.ContextMenuStrip=recoveryMenu;
+            scriptOverlayBtn.Disposed+=(s,e)=>recoveryMenu.Dispose();
             bar.LeftBar.Controls.Add(scriptOverlayBtn);
             var connect=UI.Button("连接达芬奇",async(s,e)=>await RefreshCatalog(true),126);connect.Icon=Icons.Refresh;connect.Margin=new Padding(0,0,8,4);
             var settingsMenu=new RoundedTrayMenu();
@@ -356,6 +366,13 @@ namespace Xiaolu.Desktop {
         internal async Task RefreshCatalog(bool report){
             if(polling){if(report)SetStatus("正在刷新连接，请稍候。");return;}
             polling=true;try{
+                if(!testMode && report){
+                    var ready=await Task.Run(()=>resolveReadiness.EvaluateSystem());
+                    if(exiting||IsDisposed||upgradeExitRequested)return;
+                    if(ready.State!=ResolveLaunchState.Ready){SetStatus("请打开项目并等待达芬奇窗口稳定后再连接。");return;}
+                    Backend.ManualConnectPending=false;
+                    if(await ProbeResolve(ready.ActiveProcessId)){SetStatus("正在确认项目，稍后自动刷新。");return;}
+                }
                 var snapshot=await Backend.Call("snapshot","");ApplySnapshot(snapshot);
                 pollFailures=0;nextPollUtc=DateTime.UtcNow.AddMilliseconds(1000);
                 string replacement=Data.Text(snapshot,"renderOverwriteProgress");
@@ -364,6 +381,15 @@ namespace Xiaolu.Desktop {
             }
             catch(Exception error){SetConnectionState("未连接达芬奇",BadgeTone.Neutral);homeState.Text=error.Message;if(report||CurrentId=="")SetStatus(error.Message);}
             finally{polling=false;}
+        }
+        async Task<bool> ProbeResolve(int pid){
+            if(!ResolveReadinessGate.NeedsProbe(Backend.IsRunning,probedPid,pid))return false;
+            if(Backend.IsRunning && probedPid!=0 && probedPid!=pid)Backend.Reset("resolve process changed");
+            var watch=Stopwatch.StartNew();
+            var probe=await Backend.Call("probe","");
+            if(Data.Text(probe,"projectId")!="")probedPid=pid;
+            nextPollUtc=DateTime.UtcNow.AddMilliseconds(ResolveReadinessGate.AfterResponseMs(2000,watch.ElapsedMilliseconds));
+            return true;
         }
         async Task PollAsync(){
             if(polling||busy||exiting||upgradeExitRequested)return;
@@ -374,6 +400,7 @@ namespace Xiaolu.Desktop {
                 if(busy||exiting||IsDisposed||upgradeExitRequested)return;
                 if(readiness.State==ResolveLaunchState.NotRunning){
                     pollFailures=0;
+                    probedPid=0;
                     if(Backend.IsRunning)Backend.Reset("resolve process exited");
                     if(CurrentId!=""){
                         PauseSort("达芬奇已关闭，轮询已暂停");
@@ -386,13 +413,23 @@ namespace Xiaolu.Desktop {
                 }
                 if(readiness.State==ResolveLaunchState.StartingOrManager||readiness.State==ResolveLaunchState.Settling){
                     pollFailures=0;
-                    if(CurrentId=="")SetConnectionState("等待打开项目",BadgeTone.Neutral);
+                    if(CurrentId=="")SetConnectionState(readiness.State==ResolveLaunchState.Settling?"等待达芬奇稳定":"等待打开项目",BadgeTone.Neutral);
                     if(timer!=null&&timer.Interval!=1000)timer.Interval=1000;
                     nextPollUtc=DateTime.UtcNow.AddMilliseconds(ResolveReadinessGate.NextPollDelayMs(readiness.State,false,false,false,false,false,0));
                     return;
                 }
-                var state=await Backend.Call("tick","",Data.Map("omitSyncRows",!SyncGridVisible));string id=Data.Text(state,"projectId"),replacement=Data.Text(state,"renderOverwriteProgress");
+                if(Backend.ManualConnectPending){SetConnectionState("等待手动连接",BadgeTone.Neutral);return;}
+                if(await ProbeResolve(readiness.ActiveProcessId))return;
+                var pollWatch=Stopwatch.StartNew();
+                var state=await Backend.Call("tick","",Data.Map("omitSyncRows",!SyncGridVisible,"background",true));string id=Data.Text(state,"projectId"),replacement=Data.Text(state,"renderOverwriteProgress");
+                pollWatch.Stop();
                 pollFailures=0;
+                if(id!=CurrentId && deferredCatalogId!=id && pollWatch.ElapsedMilliseconds>=1000){
+                    deferredCatalogId=id;
+                    nextPollUtc=DateTime.UtcNow.AddMilliseconds(ResolveReadinessGate.AfterResponseMs(2000,pollWatch.ElapsedMilliseconds));
+                    return;
+                }
+                deferredCatalogId=null;
                 if(id!=CurrentId){PauseSort("项目已切换，轮询已暂停");polling=false;await RefreshCatalog(false);if(id==CurrentId&&replacement!="")SetStatus(replacement);return;}
                 await PollSort(id);
                 UpdateCurrentTimelineFromState(state);
@@ -400,10 +437,12 @@ namespace Xiaolu.Desktop {
                 if(replacement!="")SetStatus(replacement);
                 var syncObj=Data.Get(state,"sync");
                 bool checking=Data.Bool(syncObj,"checking"),syncRunning=Data.Text(syncObj,"state")=="running",rendering=Data.Bool(state,"rendering"),hasExport=Data.Text(state,"exportJob")!="";
-                nextPollUtc=Data.Bool(syncObj,"rowsOmitted")&&SyncGridVisible?DateTime.MinValue:DateTime.UtcNow.AddMilliseconds(ResolveReadinessGate.NextPollDelayMs(ResolveLaunchState.Ready,checking,syncRunning,rendering,hasExport,watchedBin!=null,0));
+                int normalDelay=Data.Bool(syncObj,"rowsOmitted")&&SyncGridVisible?0:ResolveReadinessGate.NextPollDelayMs(ResolveLaunchState.Ready,checking,syncRunning,rendering,hasExport,watchedBin!=null,0);
+                nextPollUtc=DateTime.UtcNow.AddMilliseconds(ResolveReadinessGate.AfterResponseMs(normalDelay,pollWatch.ElapsedMilliseconds));
             }catch(Exception error){
                 pollFailures=Math.Min(pollFailures+1,10);
                 nextPollUtc=DateTime.UtcNow.AddMilliseconds(ResolveReadinessGate.NextPollDelayMs(ResolveLaunchState.Ready,false,false,false,false,false,pollFailures));
+                if(error is TimeoutException)nextPollUtc=DateTime.UtcNow.AddSeconds(15);
                 PauseSort("连接中断，轮询已暂停");
                 if(error is BackendCommandException){homeState.Text=error.Message;SetStatus("达芬奇暂时无法响应，稍后重试："+error.Message);return;}
                 Backend.Reset("poll failure: "+error.GetType().Name+": "+error.Message);if(CurrentId!="")ApplySnapshot(Data.Map("connected",false,"projectId","","projectName","","timelines",new object[0],"folders",new object[0],"presets",new object[0],"sync",Data.Map("state","paused","message","连接中断，等待重新连接后恢复本次自动同步","rows",new object[0])));
@@ -468,6 +507,7 @@ namespace Xiaolu.Desktop {
                     RecordScriptSelection,
                     ()=>CurrentTimelineName,
                     String.IsNullOrEmpty(CurrentId));
+                if(!testMode)scriptOverlayForm.AttachSubtitles(Backend,()=>CurrentId,()=>CurrentTimelineId);
                 lastScriptAutoMatchKey="";
                 OnResolveProjectChangedForScriptOverlay();
             }

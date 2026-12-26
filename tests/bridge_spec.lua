@@ -64,8 +64,49 @@ local function request(action,args,after,id)
     local value={id=tostring(#requests+1),action=action,projectId=id or a.id,args=args or {}};requests[#requests+1]={request=value,after=after}
 end
 local ids={'unique:'..t1.id,'unique:'..t2.id}
+local oldItems,oldStart=t1.GetItemListInTrack,t1.GetStartFrame
+local reads=0
+t1.GetStartFrame=function() return 90000 end
+t1.GetStartTimecode=function() return '01:00:00:00' end
+t1.GetCurrentTimecode=function() return '01:00:02:00' end
+t1.GetItemListInTrack=function()
+    reads=reads+1
+    return {{GetUniqueId=function() return 'cue1' end,GetName=function() return 'Hello!\n你好' end,
+        GetStart=function() return 90050 end,GetEnd=function() return 90075 end}}
+end
+request('subtitle_head',{timelineId=ids[1]},function(r)
+    check(r.ok and r.data.frame==90050 and reads==0,'light poll never enumerates subtitles')
+end)
+request('subtitle_snapshot',{timelineId=ids[1],track=0},function(r)
+    check(r.ok and r.data.track==1 and r.data.tracks[1].enabled and reads==1,'auto enabled track')
+    local c=r.data.cues[1]
+    check(c.id=='unique:cue1' and c.text=='Hello!\n你好' and c.tc=='01:00:02:00' and c.last==90075,'raw identity and absolute clock')
+    t1.states.subtitle1=false
+end)
+request('subtitle_snapshot',{timelineId=ids[1],track=0},function(r)
+    check(r.ok and r.data.track==0 and reads==1,'disabled track excluded in auto')
+end)
+request('subtitle_snapshot',{timelineId=ids[1],track=1},function(r)
+    check(r.ok and r.data.track==1 and reads==2,'explicit disabled track readable')
+    t1.states.subtitle1=nil;t1.GetItemListInTrack=function() return nil end
+end)
+request('subtitle_snapshot',{timelineId=ids[1],track=1},function(r)
+    check(not r.ok,'failure is not empty track')
+    t1.GetItemListInTrack=oldItems;t1.GetStartFrame=oldStart
+end)
+request('subtitle_head',{timelineId=ids[2]},function(r) check(not r.ok,'reject stale timeline') end)
+for _,fps in ipairs({24,25,30,29.97}) do
+    local drop=fps==29.97
+    local start=drop and '01:00:00;00' or '01:00:00:00'
+    local clock=M.timeline_clock({GetStartFrame=function() return 1234 end,GetStartTimecode=function() return start end},fps)
+    check(clock.at(1234)==start and clock.position(clock.at(1234+1800))==3034,'offset and DF round trip')
+    if drop then check(clock.at(3034)=='01:01:00;02','drop skips 00 and 01') end
+end
 local originalPool=a.GetMediaPool
 a.GetMediaPool=function() error('freeze_context must not scan media folders') end
+request('probe',{},function(r)
+    check(r.ok and r.data.projectId==a.id and r.data.sync==nil and r.data.timelines==nil and r.data.rendering==nil,'startup probe reads identity without tick or snapshot')
+end)
 request('freeze_context',{},function(r)
     check(r.ok and r.data.projectId==a.id and r.data.projectName==a.name and r.data.timelines==nil,'freeze context reads identity without catalog traversal')
     check(imports==0 and #a.jobs==0 and #a.switchLog==0,'freeze context performs no editing or sync imports');active=nil
@@ -356,6 +397,8 @@ request('media_bin_view',{folderId='unique:'..musicTarget.id},function(r)
 end)
 local jobStatuses={}
 local isRenderingNow=false
+local queueReads=0
+local getJobs=a.GetRenderJobList
 request('snapshot',{},function()
     b.IsRenderingInProgress=function() return isRenderingNow end
     b.GetRenderJobStatus=function(_,jobId) return jobStatuses[jobId] or {JobStatus='就绪',CompletionPercentage=0} end
@@ -375,15 +418,22 @@ request('tick',{},function(r)
     check(r.ok and r.data.projectId==a.id and type(r.data.xingJiangRenderJobs)=='table' and #r.data.xingJiangRenderJobs==0,'returning to project baselines pre-existing completed job without triggering')
     a.jobs[#a.jobs+1]={JobId='audio-1',PresetName='Audio Only',TargetDir='D:\\下载',OutputFilename='79.wav',TimelineName='79',IsExportVideo=false}
     a.jobs[#a.jobs+1]={JobId='xj-no-video',PresetName='星酱竖屏',TargetDir='D:\\下载',OutputFilename='mute.wav',TimelineName='80',IsExportVideo=false}
+    a.GetRenderJobList=function(...) queueReads=queueReads+1;return getJobs(...) end
+end)
+request('tick',{background=true},function(r)
+    check(r.ok and queueReads==0,'idle background does not repeatedly scan the queue')
     isRenderingNow=true
 end)
-request('tick',{},function(r)
+request('tick',{background=true},function(r)
+    check(queueReads==1,'active render bypasses idle delay')
     check(r.ok and #r.data.xingJiangRenderJobs==0,'audio/non-video render start emits nothing')
     jobStatuses['audio-1']={JobStatus='完成',CompletionPercentage=100}
     jobStatuses['xj-no-video']={JobStatus='完成',CompletionPercentage=100}
     isRenderingNow=false
 end)
-request('tick',{},function(r)
+request('tick',{background=true},function(r)
+    check(queueReads==2,'render completion bypasses idle delay')
+    a.GetRenderJobList=getJobs
     check(r.ok and #r.data.xingJiangRenderJobs==0,'audio and disabled-video jobs never emit XingJiang render events')
     a.jobs[#a.jobs+1]={JobId='xj-portrait-1',PresetName='星酱竖屏',TargetDir='D:\\下载',OutputFilename='37.mp4',TimelineName='37',IsExportVideo=true}
     a.jobs[#a.jobs+1]={JobId='xj-cancelled',PresetName='星酱横屏',TargetDir='D:\\下载',OutputFilename='38.mp4',TimelineName='38',IsExportVideo=true}
