@@ -4,9 +4,11 @@
 
 ## 下载 Windows 版
 
-**v7.6.0 · 工作台与剧本核对版**（2026-12-27）
+**v7.6.1 · 首次检查更新修复版**（2026-12-27）
 
-[下载 Windows x64 完整包](https://github.com/qianyv2345/xiaolu-toolbox/releases/download/v7.6.0/xiaolu-toolbox-windows-v7.6.0.zip) · [SHA-256 校验文件](https://github.com/qianyv2345/xiaolu-toolbox/releases/download/v7.6.0/SHA256SUMS.txt) · [GitHub Releases](https://github.com/qianyv2345/xiaolu-toolbox/releases/tag/v7.6.0) · [更新日志](docs/release-v7.6.0.md)
+[下载 Windows x64 完整包](https://github.com/qianyv2345/xiaolu-toolbox/releases/download/v7.6.1/xiaolu-toolbox-windows-v7.6.1.zip) · [SHA-256 校验文件](https://github.com/qianyv2345/xiaolu-toolbox/releases/download/v7.6.1/SHA256SUMS.txt) · [GitHub Releases](https://github.com/qianyv2345/xiaolu-toolbox/releases/tag/v7.6.1) · [更新日志](docs/release-v7.6.1.md)
+
+修复部分电脑启动后第一次检查更新失败、再次检查才成功的问题。如果旧版没有提示更新，可以直接下载上方完整包。
 
 完成手头的任务并保存录屏，从托盘退出旧版。把 ZIP 完整解压到新目录，再运行 `小鹿的妙妙工具箱.exe`。个人设置和剧本绑定会保留。达芬奇内插件仍为 v5.7。
 
@@ -88,7 +90,7 @@ if (-not (Test-Path -LiteralPath $payload)) {
 }
 python build/build_desktop.py --jianying-runtime (Join-Path $bundle 'jianying-runtime') `
     --explorer-runtime (Join-Path $bundle 'shell-extension') `
-    --output 'outputs/current/小鹿的妙妙工具箱_独立EXE_v7.6.0_工作台与剧本核对版'
+    --output 'outputs/current/小鹿的妙妙工具箱_独立EXE_v7.6.1_首次检查更新修复版'
 ```
 
 默认生成 Windows 完整包和 ZIP。省略 `--explorer-runtime` 时仍使用原有的本地扩展编译和签名流程。`--no-zip` 可跳过压缩。

@@ -21,10 +21,11 @@ namespace Xiaolu.Desktop {
             return new ReleaseUpdate{Tag=tag,Notes=Data.Text(release,"body").Trim()};
         }
         internal static object Latest(){
+            // HttpWebRequest snapshots the protocols at creation. Zero delegates to Windows.
+            if((int)ServicePointManager.SecurityProtocol!=0)ServicePointManager.SecurityProtocol|=SecurityProtocolType.Tls12;
             var request=(HttpWebRequest)WebRequest.Create("https://api.github.com/repos/"+Repository+"/releases/latest");
             request.Method="GET";request.Accept="application/vnd.github+json";request.UserAgent="XiaoluToolbox/"+typeof(ReleaseUpdate).Assembly.GetName().Version;
             request.AllowAutoRedirect=false;request.Timeout=6500;request.ReadWriteTimeout=6500;
-            if((int)ServicePointManager.SecurityProtocol!=0)ServicePointManager.SecurityProtocol|=SecurityProtocolType.Tls12;
             string token=Environment.GetEnvironmentVariable("XIAOLU_GITHUB_TOKEN");
             if(!String.IsNullOrWhiteSpace(token))request.Headers[HttpRequestHeader.Authorization]="Bearer "+token.Trim();
             try{

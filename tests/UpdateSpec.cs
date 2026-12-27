@@ -1,12 +1,35 @@
 using System;
 using System.IO;
 using System.Linq;
+using System.Net;
 using System.Collections.Generic;
 using System.Threading.Tasks;
 using Xiaolu.Desktop;
 using Xiaolu.Recording;
 internal static class UpdateSpec {
     static int checks;static void Check(bool value,string message){checks++;if(!value)throw new Exception(message);}
+    // Stop at request creation so this test never contacts GitHub or reads a token.
+    sealed class ReleaseRequestProbe : IWebRequestCreate {
+        internal SecurityProtocolType? Observed;
+        public WebRequest Create(Uri uri){
+            Observed=ServicePointManager.SecurityProtocol;
+            throw new OperationCanceledException();
+        }
+    }
+    static void ReviewFirstUpdateRequest(){
+        var probe=new ReleaseRequestProbe();
+        Check(WebRequest.RegisterPrefix("https://api.github.com/repos/"+ReleaseUpdate.Repository+"/releases/latest",probe),"register offline update probe");
+        var saved=ServicePointManager.SecurityProtocol;
+        try{
+            foreach(var initial in new[]{SecurityProtocolType.Tls,SecurityProtocolType.Tls12,(SecurityProtocolType)0}){
+                ServicePointManager.SecurityProtocol=initial;
+                probe.Observed=null;
+                try{ReleaseUpdate.Latest();}catch(OperationCanceledException){}
+                var expected=initial==0?initial:initial|SecurityProtocolType.Tls12;
+                Check(probe.Observed==expected,"first update request with "+initial+" should use "+expected+", observed "+probe.Observed);
+            }
+        }finally{ServicePointManager.SecurityProtocol=saved;}
+    }
     static void ReviewHistory(string root){
         string file=Path.Combine(root,"history","任务记录.json");var history=new TaskHistory(file);
         string qc=history.Begin("timeline_qc","p1","项目",Data.Map("current",true,"rules",Data.Map("gaps",true),"ids",new[]{"old-selection"}));
@@ -119,6 +142,7 @@ internal static class UpdateSpec {
         Check(!Directory.GetFiles(root,"*.recording").Any(),"temporary name reservations are removed after completion");
         ReviewSettingsAndUpdates(root);
         ReviewHistory(root);
+        ReviewFirstUpdateRequest();
         Console.WriteLine("PASS "+checks+" settings, release, bridge output, multi-folder and recording-name checks");return 0;
     }catch(Exception error){Console.Error.WriteLine(error);return 1;}}
 }

@@ -1,5 +1,14 @@
 # 当前状态
 
+## Windows 桌面版 v7.6.1 首次检查更新修复版（2026-12-27）
+
+[正式发行页](https://github.com/qianyv2345/xiaolu-toolbox/releases/tag/v7.6.1) · [更新日志](release-v7.6.1.md)
+
+- 修复部分电脑启动后首次检查 GitHub 正式版失败的问题。旧版 .NET Framework 需要显式启用 TLS 1.2 时，在创建请求前完成设置。Windows 自动选择协议的配置保持原样。
+- `tests/run_update.py` 在创建请求时验证三种协议配置。用独立进程加载完整包中的 EXE，验证首次查询 GitHub 和「设置 → 检查更新」单次点击。
+- 主程序文件版本为 `7.6.1.0`。与 v7.6.0 相比，完整包仅更新主程序和使用说明，达芬奇内插件仍为 v5.7。
+- Windows x64 完整包 `xiaolu-toolbox-windows-v7.6.1.zip` 的 SHA-256 为 `99daa8e0da8e56c475aebf7a03f705fb746faccb3c0dd39320845dd8a25b041a`。
+
 ## Windows 桌面版 v7.6.0 工作台与剧本核对版（2026-12-27）
 
 [正式发行页](https://github.com/qianyv2345/xiaolu-toolbox/releases/tag/v7.6.0) · [更新日志](release-v7.6.0.md) · [工作台开发说明](DESKTOP_WORKSPACE.md)

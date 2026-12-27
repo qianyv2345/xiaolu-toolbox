@@ -1,6 +1,6 @@
 # Windows 桌面工作台开发说明
 
-独立版 v7.6.0 沿用 .NET Framework、Windows Forms、既有设置文件和连接协议。达芬奇内插件仍为 v5.7。运行库准备步骤见 [README](../README.md#开发与构建)，尺寸、动画和验收规则见 [UI 开发规范](UI_SPEC.md)。
+独立版 v7.6.1 沿用 .NET Framework、Windows Forms、既有设置文件和连接协议。达芬奇内插件仍为 v5.7。运行库准备步骤见 [README](../README.md#开发与构建)，尺寸、动画和验收规则见 [UI 开发规范](UI_SPEC.md)。
 
 ## 从操作找到代码
 
@@ -51,7 +51,8 @@ python tests/run_timeline_workspace.py
 python tests/run_jianying_page.py
 python tests/run_window_manager_page.py
 python tests/run_freeze_shortcuts.py --fixture-only
-python tests/run_desktop_package.py 'outputs/current/小鹿的妙妙工具箱_独立EXE_v7.6.0_工作台与剧本核对版/小鹿的妙妙工具箱.exe'
+python tests/run_update.py
+python tests/run_desktop_package.py 'outputs/current/小鹿的妙妙工具箱_独立EXE_v7.6.1_首次检查更新修复版/小鹿的妙妙工具箱.exe'
 ```
 
 `run_desktop_workspace.py`、`run_tray_menu.py` 和 `run_combo_popup.py` 都支持 `--modes native virtual96 sim125 sim150`。工作台和菜单测试还支持 `lite`。`native` 采用系统 DPI，有第二台显示器时移动真实测试窗口并检查返回位置和尺寸。`virtual96` 使用 Windows 的 96 DPI 虚拟化。`sim125` 和 `sim150` 只对测试进程调整尺寸和字体，用于检查分数比例的布局。`lite` 编译无录屏配置。没有改动系统缩放选项。
@@ -59,6 +60,8 @@ python tests/run_desktop_package.py 'outputs/current/小鹿的妙妙工具箱_�
 `run_tray_menu.py` 在独立桌面打开托盘菜单、子菜单、工具栏和长菜单，验证实际尺寸、文本和键盘交互。`run_combo_popup.py` 验证展开和收起时的窗口、定位、勾选、滚动以及鼠标和键盘选择。`run_desktop_workspace.py` 另核对侧栏间距、键位提示及主按钮文字和图标像素。
 
 `run_script_overlay_layout.py` 检查旧版 628 × 94 窗口、宽窄切换、专注模式、长句滚动、空白导入和全集预览。`run_subtitle_audit_window.py` 使用模拟轨道检查选集、问题筛选、定位、复制和过期结果。带 `sim` 前缀的模式只在测试进程中模拟，不能替代多台物理显示器上的移动试验。窗口截图使用隔离桌面的 Win32 窗口。按钮颜色检查向子控件发送 `WM_PRINTCLIENT`，避免桌面合成缓存造成取色偏差。
+
+`run_update.py` 在创建更新请求时拦截调用，离线检查旧版 .NET 协议设置、已启用 TLS 1.2 和 Windows 系统默认三种情况。验证 GitHub 连接时需另启进程检查首次请求，同一进程内的再次请求可能掩盖初始化顺序问题。
 
 `run_desktop_package.py` 依次调用工作流、输入、素材、分轨、星酱、文件工具、导航和综合界面自检。可通过 `--results` 指定一个新目录保存详细输出。星酱自检使用本机回环地址、临时目录和模拟导回结果。测试不会操作真实达芬奇或剪映工程。定格快捷键的 `--fixture-only` 仅覆盖隔离方案，实际键位仍需结合本机启用的自定义方案核对。
 
