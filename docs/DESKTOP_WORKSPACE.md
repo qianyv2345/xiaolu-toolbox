@@ -1,6 +1,6 @@
 # Windows 桌面工作台开发说明
 
-本次改动基于独立版 v7.5.9，沿用 .NET Framework、Windows Forms、既有设置文件和连接协议。达芬奇内插件仍为 v5.7。运行库准备步骤见 [README](../README.md#开发与构建)，尺寸、动画和验收规则见 [UI 开发规范](UI_SPEC.md)。
+独立版 v7.6.0 沿用 .NET Framework、Windows Forms、既有设置文件和连接协议。达芬奇内插件仍为 v5.7。运行库准备步骤见 [README](../README.md#开发与构建)，尺寸、动画和验收规则见 [UI 开发规范](UI_SPEC.md)。
 
 ## 从操作找到代码
 
@@ -51,7 +51,7 @@ python tests/run_timeline_workspace.py
 python tests/run_jianying_page.py
 python tests/run_window_manager_page.py
 python tests/run_freeze_shortcuts.py --fixture-only
-python tests/run_desktop_package.py 'outputs/current/小鹿的妙妙工具箱_剧本对照优化版/小鹿的妙妙工具箱.exe'
+python tests/run_desktop_package.py 'outputs/current/小鹿的妙妙工具箱_独立EXE_v7.6.0_工作台与剧本核对版/小鹿的妙妙工具箱.exe'
 ```
 
 `run_desktop_workspace.py`、`run_tray_menu.py` 和 `run_combo_popup.py` 都支持 `--modes native virtual96 sim125 sim150`。工作台和菜单测试还支持 `lite`。`native` 采用系统 DPI，有第二台显示器时移动真实测试窗口并检查返回位置和尺寸。`virtual96` 使用 Windows 的 96 DPI 虚拟化。`sim125` 和 `sim150` 只对测试进程调整尺寸和字体，用于检查分数比例的布局。`lite` 编译无录屏配置。没有改动系统缩放选项。
