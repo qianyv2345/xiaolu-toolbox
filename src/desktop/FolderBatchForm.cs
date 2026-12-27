@@ -1,129 +1,287 @@
-﻿using System;
-using System.Collections.Generic;
+using System;
 using System.Drawing;
-using System.IO;
 using System.Linq;
-using System.Threading.Tasks;
 using System.Windows.Forms;
 
 namespace Xiaolu.Desktop {
     internal sealed partial class MainForm {
-        TextBox batchParent,batchInput,batchPrefix,batchSuffix;
-        ComboBox batchMode;NumericUpDown batchDigits;
-        DataGridView batchGrid;Label batchHint,batchMessage;
-        SoftButton batchCreate;
-        System.Windows.Forms.Timer batchPreviewTimer;
-        int batchRevision;
-        bool batchPreviewing;
-        readonly List<Control> batchInputs=new List<Control>();
+        FolderBatchPage fileTools;
         bool batchRunning;
+        TextBox batchInput { get { return fileTools.Input; } }
+        ComboBox batchMode { get { return fileTools.Mode; } }
 
-        void BuildFileTools(){
-            var layout=UI.Stack(Page("文件工具"),50,260,0,38);
-            batchMode=UI.Combo(260,"编号范围","自定义名称（每行一个）");
-            var header=new TableLayoutPanel{Dock=DockStyle.Fill,ColumnCount=2,Margin=Padding.Empty};
-            header.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));header.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute,280));
-            header.Controls.Add(new Label{Text="文件工具 · 批量新建文件夹",Dock=DockStyle.Fill,Font=new Font(Font.FontFamily,18,FontStyle.Bold)},0,0);
-            header.Controls.Add(UI.Row(batchMode),1,0);layout.Controls.Add(header,0,0);
-            RoundCardPanel batchCard;
-            var cardTable=UI.CardStack(out batchCard,16,10,true,12,46,74,46,26,48);
-            batchParent=UI.Text(300);
-            var browse=UI.Button("选择目录",async(s,e)=>{try{string path=await PathPicker.ChooseFolderAsync(this,"选择新文件夹的存放目录",batchParent.Text);if(path!=null)batchParent.Text=path;}catch(Exception error){SetStatus(error.Message);}},120);
-            browse.Icon=Icons.Folder;
-            cardTable.Controls.Add(UI.FlexRow(new Control[]{UI.Label("目标目录",100),batchParent,browse},0,100,0),0,0);
-            // A multiline field needs its own tall frame; ordinary input rows are single-line.
-            var inputCard=new RoundedTextArea{Margin=new Padding(0,4,8,4)};batchInput=inputCard.Editor;batchInput.Text="1-3,6-8";
-            var inputRow=new TableLayoutPanel{Dock=DockStyle.Fill,ColumnCount=2,RowCount=1,Margin=Padding.Empty};
-            inputRow.RowStyles.Add(new RowStyle(SizeType.Percent,100));
-            inputRow.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute,108));inputRow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));
-            inputRow.Controls.Add(UI.Label("编号 / 名称",100),0,0);
-            inputRow.Controls.Add(inputCard,1,0);cardTable.Controls.Add(inputRow,0,1);
-            batchPrefix=UI.Text(160);batchSuffix=UI.Text(160);batchDigits=UI.Number(1,1,9,76);
-            cardTable.Controls.Add(UI.Row(UI.Label("名称前缀",100),batchPrefix,UI.Label("后缀",48),batchSuffix,UI.Label("编号位数",86),batchDigits),0,2);
-            batchHint=new Label{Dock=DockStyle.Fill,Text="编号示例：1-3,6-8 或 1.2.3",Padding=new Padding(0,4,0,0)};
-            cardTable.Controls.Add(batchHint,0,3);
-            batchCreate=UI.Button("创建勾选文件夹",async(s,e)=>await CreateFolderBatchAsync(),160,true);batchCreate.Enabled=false;
-            var select=UI.Button("勾选可创建",(s,e)=>SelectFolderBatch(true),120);
-            var clear=UI.Button("取消勾选",(s,e)=>SelectFolderBatch(false),100);
-            cardTable.Controls.Add(UI.WrapRow(48,batchCreate,select,clear,UI.Button("打开目标目录",(s,e)=>{if(Directory.Exists(batchParent.Text))OpenFolder(batchParent.Text);else batchMessage.Text="目标目录不存在，请先选择已有文件夹。";},140)),0,4);
-            layout.Controls.Add(batchCard,0,1);
-            batchGrid=UI.Grid();UI.CheckColumn(batchGrid);UI.Column(batchGrid,"name","文件夹名称",180);UI.Column(batchGrid,"path","完整路径",420);UI.Column(batchGrid,"state","状态",180);
-            batchGrid.CellMouseDown+=(s,e)=>{if(!batchRunning&&e.RowIndex>=0&&e.ColumnIndex==0){var row=batchGrid.Rows[e.RowIndex];if(((FolderBatchItem)row.Tag).Ready)row.Cells[0].Value=!Convert.ToBoolean(row.Cells[0].Value);}};
-            batchGrid.ColumnHeaderMouseClick+=(s,e)=>{if(!batchRunning&&e.ColumnIndex==0)SelectFolderBatch(batchGrid.Rows.Cast<DataGridViewRow>().Any(r=>((FolderBatchItem)r.Tag).Ready&&!Convert.ToBoolean(r.Cells[0].Value)));};
-            layout.Controls.Add(batchGrid,0,2);
-            batchMessage=new Label{Text="",Dock=DockStyle.Fill,Padding=new Padding(0,8,0,0),UseMnemonic=false,AutoEllipsis=true};
-            layout.Controls.Add(batchMessage,0,3);
-            batchInputs.AddRange(new Control[]{batchParent,batchMode,batchInput,batchPrefix,batchSuffix,batchDigits,browse,select,clear});
-            batchPreviewTimer=new System.Windows.Forms.Timer{Interval=300};
-            batchPreviewTimer.Tick+=async(s,e)=>{batchPreviewTimer.Stop();await PreviewFolderBatchAsync();};
-            Disposed+=(s,e)=>{batchRevision++;batchPreviewTimer.Stop();batchPreviewTimer.Dispose();};
-            foreach(var input in new[]{batchParent,batchInput,batchPrefix,batchSuffix})input.TextChanged+=(s,e)=>ScheduleFolderBatchPreview();
-            batchDigits.ValueChanged+=(s,e)=>ScheduleFolderBatchPreview();
-            batchMode.SelectedIndexChanged+=(s,e)=>{
-                bool numbered=batchMode.SelectedIndex==0;
-                batchPrefix.Enabled=batchSuffix.Enabled=batchDigits.Enabled=numbered;
-                batchHint.Text=numbered?"编号示例：1-3,6-8 或 1.2.3":"每行一个文件夹名称。";
-                ScheduleFolderBatchPreview();
+        void BuildFileTools() {
+            fileTools = new FolderBatchPage(this, Page("文件工具"), active => batchRunning = active);
+        }
+    }
+
+    internal sealed partial class FolderBatchPage {
+        readonly MainForm owner;
+        readonly Action<bool> runningChanged;
+        readonly Font headingFont = new Font("Microsoft YaHei UI", 12.5f, FontStyle.Bold);
+        readonly Font noteFont = new Font("Microsoft YaHei UI", 9.5f);
+        internal readonly TextBox ParentPath = UI.Text(320), Prefix = UI.Text(96), Suffix = UI.Text(96);
+        internal readonly NumericUpDown Digits = UI.Number(1, 1, 9, 74);
+        internal readonly ComboBox Mode = UI.Combo(200, "编号范围", "自定义名称");
+        internal readonly RoundedGrid Grid = (RoundedGrid)UI.Grid();
+        internal readonly SoftButton Create = UI.Button("创建文件夹", null, 174, true);
+        internal readonly SoftButton Stop = UI.Button("停止创建", null, 110);
+        internal readonly SoftButton Refresh = UI.Button("刷新预览", null, 110);
+        internal readonly SoftButton SelectAll = UI.Button("全选", null, 66);
+        internal readonly SoftButton Clear = UI.Button("取消全选", null, 92);
+        readonly SoftButton browse = UI.Button("选择目录", null, 118);
+        readonly SoftButton open = UI.Button("打开目录", null, 100);
+        readonly Label inputLabel = UI.Label("编号列表"), hint = UI.Label(""), example = UI.Label("");
+        internal readonly Label Message = UI.Label("");
+        internal readonly StatusBadge Stage = new StatusBadge {
+            Name = "FolderBatchStage", AccessibleName = "批量新建状态", Height = 26,
+            Margin = Padding.Empty, Anchor = AnchorStyles.Right
+        };
+        internal TextBox Input { get; private set; }
+        TableLayoutPanel numbering;
+
+        internal FolderBatchPage(MainForm owner, Panel page, Action<bool> runningChanged) {
+            this.owner = owner;
+            this.runningChanged = runningChanged;
+            var layout = UI.Stack(page, 80, 0);
+            layout.Padding = new Padding(18, 12, 18, 12);
+            var destination = BuildDestination();
+            layout.Controls.Add(destination, 0, 0);
+            var work = new TableLayoutPanel {
+                Dock = DockStyle.Fill, Margin = Padding.Empty, RowCount = 1, ColumnCount = 2
+            };
+            work.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 39));
+            work.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 61));
+            work.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+            TableLayoutPanel rules;
+            var card = BuildRules(out rules);
+            work.Controls.Add(card, 0, 0);
+            work.Controls.Add(BuildPreview(), 1, 0);
+            layout.Controls.Add(work, 0, 1);
+            FitShortWorkspace(page, layout, destination, card, rules);
+            BindEvents(page);
+            UpdateMode();
+        }
+
+        // A 1080p work area at 200% can be shorter than the nominal minimum.
+        // Reclaim spacing and the extra hint row, keeping the editor and actions.
+        void FitShortWorkspace(Panel page, TableLayoutPanel layout, Control destination, Control card, TableLayoutPanel rules) {
+            bool compact = false;
+            EventHandler fit = (s, e) => {
+                if (!page.Visible || page.Height == 0) return;
+                bool shortPage = page.Height < UI.Px(page, 450);
+                if (compact == shortPage) return;
+                compact = shortPage;
+                Func<int, int, int> px = (normal, small) => UI.Px(page, compact ? small : normal);
+                layout.SuspendLayout();
+                rules.SuspendLayout();
+                try {
+                    layout.Padding = new Padding(px(18, 14), px(12, 4), px(18, 14), px(12, 4));
+                    layout.RowStyles[0].Height = px(80, 52);
+                    destination.Margin = new Padding(0, 0, 0, px(14, 6));
+                    destination.Padding = new Padding(px(16, 12), px(10, 0), px(16, 12), px(10, 0));
+                    card.Padding = new Padding(px(16, 12), px(12, 4), px(16, 12), px(12, 4));
+                    rules.RowStyles[0].Height = px(38, 28);
+                    rules.RowStyles[2].Height = px(36, 24);
+                    rules.RowStyles[4].Height = px(46, 0);
+                    hint.Visible = !compact;
+                } finally {
+                    rules.ResumeLayout(true);
+                    layout.ResumeLayout(true);
+                }
+            };
+            page.VisibleChanged += fit;
+            page.SizeChanged += fit;
+        }
+
+        internal void ApplyTheme(Palette palette) {
+            hint.ForeColor = example.ForeColor = palette.SecondaryText;
+        }
+
+        Label Heading(string text) {
+            var label = UI.Label(text, 140);
+            label.Dock = DockStyle.Fill;
+            label.Font = headingFont;
+            return label;
+        }
+
+        Control BuildDestination() {
+            var card = UI.Card(16, 10);
+            card.Margin = new Padding(0, 0, 0, 14);
+            ParentPath.Name = "FolderBatchParent";
+            ParentPath.AccessibleName = "目标目录";
+            browse.Name = "FolderBatchBrowse";
+            browse.Icon = Icons.Folder;
+            open.Name = "FolderBatchOpen";
+            open.Ghost = true;
+            card.Controls.Add(UI.FlexRow(new Control[] {
+                UI.Label("目标目录", 72), ParentPath, browse, open
+            }, 0, 100, 0, 0));
+            return card;
+        }
+
+        Control BuildRules(out TableLayoutPanel rules) {
+            RoundCardPanel card;
+            rules = UI.CardStack(out card, 16, 12, true, 12, 38, 46, 36, 0, 46, 0);
+            card.Margin = new Padding(0, 0, 8, 0);
+            var heading = new TableLayoutPanel {
+                Dock = DockStyle.Fill, Margin = Padding.Empty, ColumnCount = 2, RowCount = 1
+            };
+            heading.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+            heading.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+            heading.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+            heading.Controls.Add(Heading("批量新建文件夹"), 0, 0);
+            heading.Controls.Add(Stage, 1, 0);
+            rules.Controls.Add(heading, 0, 0);
+            Mode.Name = "FolderBatchMode";
+            Mode.AccessibleName = "命名方式";
+            rules.Controls.Add(UI.FlexRow(new Control[] { UI.Label("命名方式", 68), Mode }, 0, 100), 0, 1);
+            inputLabel.Dock = DockStyle.Fill;
+            rules.Controls.Add(inputLabel, 0, 2);
+            var area = new RoundedTextArea { Margin = Padding.Empty };
+            Input = area.Editor;
+            Input.Name = "FolderBatchInput";
+            // Keep one excess character so an oversized paste is rejected as a
+            // whole instead of silently accepting the editor's 32K prefix.
+            Input.MaxLength = FolderBatch.InputLimit + 1;
+            rules.Controls.Add(area, 0, 3);
+            hint.Dock = DockStyle.Fill;
+            hint.Margin = Padding.Empty;
+            hint.Font = noteFont;
+            hint.Name = "FolderBatchHint";
+            rules.Controls.Add(hint, 0, 4);
+
+            // AutoSize reclaims both rows for the multiline editor in custom mode.
+            rules.RowStyles[5].SizeType = SizeType.AutoSize;
+            numbering = new TableLayoutPanel {
+                Dock = DockStyle.Fill, AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink,
+                Margin = Padding.Empty, RowCount = 2, ColumnCount = 1
+            };
+            numbering.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+            numbering.RowStyles.Add(new RowStyle(SizeType.Absolute, 46));
+            numbering.RowStyles.Add(new RowStyle(SizeType.Absolute, 46));
+            Prefix.Name = "FolderBatchPrefix";
+            Suffix.Name = "FolderBatchSuffix";
+            Digits.Name = "FolderBatchDigits";
+            Prefix.AccessibleName = "名称前缀";
+            Suffix.AccessibleName = "名称后缀";
+            Digits.AccessibleName = "编号位数";
+            numbering.Controls.Add(UI.FlexRow(new Control[] {
+                UI.Label("前缀", 42), Prefix, UI.Label("后缀", 42), Suffix
+            }, 0, 50, 0, 50), 0, 0);
+            example.AutoEllipsis = true;
+            example.Font = noteFont;
+            numbering.Controls.Add(UI.FlexRow(new Control[] {
+                UI.Label("编号位数", 68), Digits, example
+            }, 0, 0, 100), 0, 1);
+            rules.Controls.Add(numbering, 0, 5);
+            return card;
+        }
+
+        Control BuildPreview() {
+            var layout = new TableLayoutPanel {
+                Dock = DockStyle.Fill, Margin = new Padding(8, 8, 0, 0), RowCount = 3, ColumnCount = 1
+            };
+            layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+            layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 46));
+            layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+            layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 50));
+
+            var action = new Panel { Width = 110, Height = 38, Margin = Padding.Empty };
+            Refresh.Name = "FolderBatchRefresh";
+            Refresh.Icon = Icons.Refresh;
+            Stop.Name = "FolderBatchStop";
+            Stop.Visible = false;
+            Stop.Danger = true;
+            Stop.Icon = Icons.Stop;
+            Refresh.Dock = Stop.Dock = DockStyle.Fill;
+            action.Controls.Add(Refresh);
+            action.Controls.Add(Stop);
+            SelectAll.Name = "FolderBatchSelectAll";
+            Clear.Name = "FolderBatchClear";
+            layout.Controls.Add(UI.FlexRow(new Control[] {
+                Heading("创建预览"), SelectAll, Clear, action
+            }, 100, 0, 0, 0), 0, 0);
+
+            Grid.Name = "FolderBatchGrid";
+            Grid.AccessibleName = "文件夹创建预览";
+            Grid.AccessibleDescription = "按空格切换勾选，按回车查看完整路径和结果。";
+            UI.CheckColumn(Grid);
+            UI.Column(Grid, "name", "文件夹名称", 31);
+            UI.Column(Grid, "path", "完整路径", 39);
+            UI.Column(Grid, "state", "状态", 30);
+            Grid.Columns[0].HeaderText = "勾选";
+            Grid.Columns[0].ToolTipText = "全选或取消勾选可创建的文件夹";
+            Grid.Margin = new Padding(0, 0, 0, 8);
+            layout.Controls.Add(Grid, 0, 1);
+
+            var footer = new TableLayoutPanel {
+                Dock = DockStyle.Fill, Margin = Padding.Empty, RowCount = 1, ColumnCount = 2
+            };
+            footer.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+            footer.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, Create.Width));
+            footer.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+            Message.Name = "FolderBatchMessage";
+            Message.Dock = DockStyle.Fill;
+            Message.Margin = new Padding(0, 0, 8, 0);
+            Message.AutoEllipsis = true;
+            Create.Name = "FolderBatchCreate";
+            Create.Icon = Icons.Check;
+            Create.Anchor = AnchorStyles.Right;
+            Create.Margin = Padding.Empty;
+            footer.Controls.Add(Message, 0, 0);
+            footer.Controls.Add(Create, 1, 0);
+            layout.Controls.Add(footer, 0, 2);
+            return layout;
+        }
+
+        void BindEvents(Panel page) {
+            ParentPath.TextChanged += (s, e) => SchedulePreview(true);
+            foreach (var input in new[] { Input, Prefix, Suffix }) input.TextChanged += (s, e) => SchedulePreview(false);
+            Digits.ValueChanged += (s, e) => SchedulePreview(false);
+            Mode.SelectedIndexChanged += (s, e) => UpdateMode();
+            browse.Click += async (s, e) => await BrowseAsync();
+            open.Click += async (s, e) => await OpenAsync();
+            Refresh.Click += async (s, e) => await PreviewAsync();
+            SelectAll.Click += (s, e) => SelectReady(true);
+            Clear.Click += (s, e) => SelectReady(false);
+            Create.Click += async (s, e) => await CreateAsync();
+            Stop.Click += (s, e) => StopAfterCurrent();
+            Grid.CellMouseDown += (s, e) => {
+                if (e.Button == MouseButtons.Left && e.RowIndex >= 0 && e.ColumnIndex == 0)
+                    ToggleRows(new[] { Grid.Rows[e.RowIndex] });
+            };
+            Grid.ColumnHeaderMouseClick += (s, e) => {
+                if (e.Button == MouseButtons.Left && e.ColumnIndex == 0) SelectReady(selection.Count < selection.Available);
+            };
+            Grid.CellDoubleClick += (s, e) => {
+                if (e.ColumnIndex > 0 && e.RowIndex >= 0) ShowDetails(Grid.Rows[e.RowIndex]);
+            };
+            Grid.KeyDown += (s, e) => {
+                if (e.Modifiers != Keys.None || Grid.CurrentRow == null) return;
+                if (e.KeyCode == Keys.Space) {
+                    e.SuppressKeyPress = true;
+                    ToggleRows(Grid.SelectedRows.Count > 0 ? Grid.SelectedRows.Cast<DataGridViewRow>().ToArray() : new[] { Grid.CurrentRow });
+                } else if (e.KeyCode == Keys.Enter) {
+                    e.SuppressKeyPress = true;
+                    ShowDetails(Grid.CurrentRow);
+                }
+            };
+            previewTimer.Tick += async (s, e) => {
+                previewTimer.Stop();
+                await PreviewAsync();
+            };
+            page.Disposed += (s, e) => {
+                DisposePreview();
+                headingFont.Dispose();
+                noteFont.Dispose();
             };
         }
-        void ScheduleFolderBatchPreview(){
-            if(batchRunning||batchGrid==null)return;
-            batchRevision++;batchPreviewTimer.Stop();
-            batchGrid.Rows.Clear();batchCreate.Enabled=false;
-            if(String.IsNullOrWhiteSpace(batchParent.Text)){batchMessage.Text="请选择目标目录，名称列表会自动刷新。";return;}
-            if(String.IsNullOrWhiteSpace(batchInput.Text)){batchMessage.Text="请输入编号范围或文件夹名称，列表会自动刷新。";return;}
-            batchMessage.Text="正在更新预览…";batchPreviewTimer.Start();
-        }
-        void SelectFolderBatch(bool value){foreach(DataGridViewRow row in batchGrid.Rows)row.Cells[0].Value=value&&((FolderBatchItem)row.Tag).Ready;}
-        async Task PreviewFolderBatchAsync(){
-            if(batchRunning||IsDisposed||Disposing)return;
-            batchPreviewTimer.Stop();
-            if(batchPreviewing)return;
-            int revision=batchRevision;batchPreviewing=true;
-            batchGrid.Rows.Clear();batchCreate.Enabled=false;
-            string input=batchInput.Text,parent=batchParent.Text,prefix=batchPrefix.Text,suffix=batchSuffix.Text;
-            bool custom=batchMode.SelectedIndex==1;int digits=(int)batchDigits.Value;
-            batchMessage.Text="正在检查名称和目标目录…";
-            try{
-                var plan=await Task.Run(()=>FolderBatch.Plan(parent,FolderBatch.Names(input,custom,prefix,suffix,digits)));
-                if(IsDisposed||Disposing||revision!=batchRevision)return;
-                foreach(var item in plan){int i=batchGrid.Rows.Add(item.Ready,item.Name,item.Path,item.State);batchGrid.Rows[i].Tag=item;}
-                int ready=plan.Count(p=>p.Ready);batchCreate.Enabled=ready>0;
-                batchMessage.Text="共 "+plan.Count+" 个名称，可创建 "+ready+" 个，已存在或同名冲突 "+(plan.Count-ready)+" 个。勾选后点击创建。";
-            }catch(Exception error){if(!IsDisposed&&!Disposing&&revision==batchRevision)batchMessage.Text=error.Message;}
-            finally{
-                batchPreviewing=false;
-                // Coalesce edits during a slow disk check; only one check runs at a time.
-                if(!IsDisposed&&!Disposing&&revision!=batchRevision&&!batchRunning&&
-                    !String.IsNullOrWhiteSpace(batchParent.Text)&&!String.IsNullOrWhiteSpace(batchInput.Text)){
-                    batchPreviewTimer.Stop();batchPreviewTimer.Start();
-                }
-            }
-        }
-        async Task CreateFolderBatchAsync(){
-            if(batchRunning||batchPreviewing||batchPreviewTimer.Enabled)return;
-            var selected=batchGrid.Rows.Cast<DataGridViewRow>().Where(r=>Convert.ToBoolean(r.Cells[0].Value)&&((FolderBatchItem)r.Tag).Ready).ToArray();
-            if(selected.Length==0){batchMessage.Text="请先勾选要创建的文件夹。";return;}
-            batchRunning=true;batchCreate.Enabled=false;
-            foreach(var input in batchInputs)input.Enabled=false;
-            try{
-                int created=0,skipped=0,failed=0;
-                foreach(var row in selected){
-                    var item=(FolderBatchItem)row.Tag;
-                    string state=await Task.Run(()=>FolderBatch.Create(item));
-                    if(IsDisposed)return;
-                    item.State=state;row.Cells[0].Value=false;row.Cells[3].Value=state;
-                    if(state=="已创建")created++;else if(state.StartsWith("失败"))failed++;else skipped++;
-                    batchMessage.Text="已处理 "+(created+skipped+failed)+" / "+selected.Length+"；创建 "+created+"，跳过 "+skipped+"，失败 "+failed+"。";
-                }
-            }finally{
-                batchRunning=false;
-                if(!IsDisposed){
-                    foreach(var input in batchInputs)input.Enabled=true;
-                    batchPrefix.Enabled=batchSuffix.Enabled=batchDigits.Enabled=batchMode.SelectedIndex==0;
-                    batchCreate.Enabled=batchGrid.Rows.Cast<DataGridViewRow>().Any(r=>((FolderBatchItem)r.Tag).Ready);
-                }
-            }
+
+        void ShowDetails(DataGridViewRow row) {
+            var item = row.Tag as FolderBatchItem;
+            if (item == null) return;
+            UI.ShowInfo(owner, owner.CurrentPalette, "文件夹详情", item.Name + "\r\n" + item.Path + "\r\n" + item.State);
         }
     }
 }

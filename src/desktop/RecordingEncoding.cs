@@ -18,7 +18,7 @@ namespace Xiaolu.Desktop {
             })){if(dialog.ShowDialog(this)==DialogResult.OK)WarmCaptureEncoding();}}
             finally{captureEditingHotkeys=false;}
         }
-        async void WarmCaptureEncoding(){if(testMode&&String.IsNullOrEmpty(Environment.GetEnvironmentVariable("XIAOLU_RECORDING_DIAGNOSTICS")))return;try{EnsureCapture();await capture.PrepareEncoderAsync(captureEncoding);}catch(Exception error){captureNotice=error.Message;UpdateCaptureUi();}}
+        async void WarmCaptureEncoding(){if(!CaptureBackendAllowed)return;try{EnsureCapture();await capture.PrepareEncoderAsync(captureEncoding);}catch(Exception error){captureNotice=error.Message;UpdateCaptureUi();}}
     }
     internal sealed class CaptureEncodingDialog:ThemedForm {
         internal readonly ComboBox Encoder,Codec,Rate,Preset,Quality,Keyframe;readonly Label message;

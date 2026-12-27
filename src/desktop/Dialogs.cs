@@ -24,9 +24,14 @@ namespace Xiaolu.Desktop {
             var initial=Chosen();string projectId=CurrentId;var dialog=UI.Dialog(this,"小鹿的妙妙工具箱 · 时间线管理",1180,760);dialog.MinimumSize=new Size(900,620);
             var layout=UI.Stack(dialog,48,48,48,48,48,0,52,50);
             var operation=UI.Combo(148,"批量改名","批量复制");var scope=UI.Combo(162,"已勾选时间线","当前显示列表","全部时间线");var mode=UI.Combo(172,"直接改名","前缀 / 后缀","查找替换","顺序连续编号");mode.SelectedIndex=3;var sorting=UI.Combo(224,"原名称升序（数字顺序）","原名称降序（数字顺序）","按编号","手动顺序");
-            layout.Controls.Add(UI.WrapRow(48,UI.Label("操作",44),operation,UI.Label("范围",44),scope,UI.Label("方式",44),mode,sorting),0,0);
+            layout.Controls.Add(UI.FlexRow(new Control[] {
+                UI.Label("操作", 44), operation, UI.Label("范围", 44), scope, UI.Label("方式", 44), mode, sorting
+            }, 0, 19, 0, 23, 0, 24, 34), 0, 0);
             var prefix=UI.Text(180);var suffix=UI.Text(180);var start=UI.Number(1);start.Name="RenameStart";var digits=UI.Number(0,0,10,85);var count=UI.Number(10,1,999,85);operation.Name="ManagementOperation";
-            layout.Controls.Add(UI.WrapRow(48,UI.Label("前缀",44),prefix,UI.Label("后缀",44),suffix,UI.Label("起始编号",78),start,UI.Label("编号位数",78),digits),0,1);
+            layout.Controls.Add(UI.FlexRow(new Control[] {
+                UI.Label("前缀", 44), prefix, UI.Label("后缀", 44), suffix,
+                UI.Label("起始编号", 78), start, UI.Label("编号位数", 78), digits
+            }, 0, 50, 0, 50, 0, 0, 0, 0), 0, 1);
             var name=UI.Text(200);var find=UI.Text(180);var replacement=UI.Text(180);
             layout.Controls.Add(UI.FlexRow(new Control[]{UI.Label("新名称",70),name,UI.Label("查找",44),find,UI.Label("替换为",70),replacement},0,36,0,32,0,32),0,2);
             var source=UI.Combo(260);source.Items.AddRange(Timelines.OrderBy(t=>t.Name,new NaturalComparer()).ToArray());source.SelectedItem=initial[0];var target=UI.Combo(240);target.Items.Add(new MediaFolder{Id="",Path="源时间线所在文件夹"});target.Items.AddRange(Folders.ToArray());target.SelectedIndex=0;
@@ -41,7 +46,7 @@ namespace Xiaolu.Desktop {
                 if(updating)return;updating=true;
                 try{
                     bool copy=operation.SelectedIndex==1;copyRow.Visible=copy;manualRow.Visible=!copy;scope.Enabled=!copy;mode.Enabled=!copy;sorting.Enabled=!copy;apply.Text=copy?"复制并命名":"应用改名";
-                    float dpiScale=dialog.DeviceDpi/96f;int visibleRow=(int)Math.Round(46*dpiScale);
+                    int visibleRow=UI.RowHeight(dialog,46);
                     layout.RowStyles[2].Height=!copy&&(mode.SelectedIndex==0||mode.SelectedIndex==2)?visibleRow:0;layout.RowStyles[3].Height=copy?visibleRow:0;layout.RowStyles[4].Height=copy?0:visibleRow;
                     prefix.Enabled=copy||mode.SelectedIndex==1||mode.SelectedIndex==3;suffix.Enabled=prefix.Enabled;start.Enabled=copy||mode.SelectedIndex==3;digits.Enabled=start.Enabled;name.Enabled=!copy&&mode.SelectedIndex==0;find.Enabled=!copy&&mode.SelectedIndex==2;replacement.Enabled=find.Enabled;
                     if(!copy){if(sorting.SelectedIndex==0)ordered=ordered.OrderBy(t=>t.Name,new NaturalComparer()).ToList();else if(sorting.SelectedIndex==1)ordered=ordered.OrderByDescending(t=>t.Name,new NaturalComparer()).ToList();else if(sorting.SelectedIndex==2)ordered=ordered.OrderBy(t=>t.Index).ToList();}

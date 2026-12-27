@@ -12,6 +12,7 @@ namespace Xiaolu.Desktop {
             var dialog=UI.Dialog(this,"小鹿的妙妙工具箱 · 分轨 WAV",1000,720);
             var layout=UI.Stack(dialog,36,166,46,70,0,52);
             var header=new TableLayoutPanel{Dock=DockStyle.Fill,ColumnCount=2,RowCount=1,Margin=Padding.Empty};
+            header.RowStyles.Add(new RowStyle(SizeType.Percent,100));
             header.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));header.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
             header.Controls.Add(new Label{Dock=DockStyle.Fill,TextAlign=ContentAlignment.MiddleLeft,Text="已勾选 "+selected.Count+" 条时间线 · 共 "+selected.Count*3+" 个整集 WAV · 预设：音频"},0,0);
             var autoStart=new SoftCheckBox{Name="AudioStemsAutoStart",Text="添加完成后自动渲染本批",AutoSize=true,Checked=true,Anchor=AnchorStyles.Right};

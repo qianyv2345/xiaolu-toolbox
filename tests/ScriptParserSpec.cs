@@ -402,7 +402,7 @@ internal static class ScriptParserSpec {
         Settings.FilePath = Path.Combine(Settings.Folder, "设置.json");
         var prefs = new Settings { ScriptSearchDirs = suiteRoot };
         string mockTimeline = "2_竖屏对齐";
-        using (var hud = new ScriptOverlayForm(prefs, Palette.Find("浅樱粉"), SystemIcons.Application, false, null, null, null, null, null, () => mockTimeline)) {
+        using (var hud = new ScriptOverlayForm(prefs, Palette.Find("浅樱粉"), SystemIcons.Application, false, null, null, null, null, null, () => mockTimeline, offlineLayout:true)) {
             hud.LoadParsedDocument(doc, null, true, false);
             hud.ShowOverlay();
             Application.DoEvents();
@@ -483,7 +483,7 @@ internal static class ScriptParserSpec {
             hud.SetFocusMode(false);
             hud.SetBilingualMode(false);
             Application.DoEvents();
-            Check(!hud.FocusMode && hud.VisibleTopBarControlCountForTest == 9 && hud.MinimumSize.Width >= 600, "exiting focus mode restores full toolbar and width constraints");
+            Check(!hud.FocusMode && hud.VisibleTopBarControlCountForTest == 9 && hud.Width == 720 && hud.MinimumSize.Width > 240, "exiting focus mode restores full toolbar and previous custom width");
 
             // Test independent full-episode preview window: visited marks, skipped-line gap detection, filter & persistence
             hud.LoadParsedDocument(doc, "第2集", false, false);
@@ -681,7 +681,90 @@ internal static class ScriptParserSpec {
         Check(reloaded.ScriptOverlayFontMode == 1 && reloaded.ScriptSearchDirs == suiteRoot, "settings persisted font mode and search dirs");
         Check(!reloaded.ScriptOverlayBilingualMode && !reloaded.ScriptOverlayFocusMode && reloaded.ScriptOverlayFocusW == 250, "settings persisted focus width and toggles");
         Check(reloaded.ScriptPreviewFollowMatch && reloaded.ScriptPreviewShowEnglish && reloaded.ScriptPreviewTopMost, "settings persisted episode preview defaults");
+        TestEpisodeMenuSwitch(workDir);
         TestProjectIsolation(workDir);
+    }
+
+    static T Field<T>(object owner, string name) {
+        return (T)owner.GetType().GetField(name, System.Reflection.BindingFlags.Instance |
+            System.Reflection.BindingFlags.NonPublic).GetValue(owner);
+    }
+
+    static void TestEpisodeMenuSwitch(string workDir) {
+        Settings.Folder = Path.Combine(workDir, "menu-settings");
+        Settings.FilePath = Path.Combine(Settings.Folder, "设置.json");
+        var prefs = new Settings();
+        var first = ScriptParser.ParseLines(Enumerable.Range(1, 30).SelectMany(i => new[] {
+            "第" + i + "集", "林青：第一部开场。"
+        }));
+        var second = ScriptParser.ParseLines(new[] { "第1集", "夏月：第二部开场。", "第2集", "夏月：第二部结束。" });
+        using (var hud = new ScriptOverlayForm(prefs, Palette.Find("浅樱粉"), SystemIcons.Application, false, offlineLayout:true)) {
+            hud.LoadParsedDocument(first, "第2集", false);
+            hud.ShowOverlay();
+            var preview = hud.PreviewWindow;
+            preview.ShowPreview(hud.Bounds);
+            var picker = Field<ComboBox>(hud, "epCombo");
+            var previewPicker = Field<ComboBox>(preview, "epCombo");
+            var menu = Field<ContextMenuStrip>(hud, "moreMenu");
+            var episodes = Field<ToolStripMenuItem>(hud, "epMenuRoot");
+            var rows = Field<ContextMenuStrip>(preview, "rowMenu");
+            menu.Show(hud, Point.Empty);
+            episodes.ShowDropDown();
+            Application.DoEvents();
+            var sameName = episodes.DropDownItems[1];
+            var removed = episodes.DropDownItems[3];
+            Check(menu.Visible && episodes.DropDown.Visible, "HUD episode submenu opened");
+            Check(episodes.DropDownItems.Count == picker.Items.Count &&
+                episodes.DropDownItems.Cast<ToolStripMenuItem>().Single(i => i.Checked).Text == picker.Text,
+                "full episode range remains accessible from the focus menu and shows selection");
+            var scripts = menu.Items.OfType<ToolStripMenuItem>().Single(i => i.Text == "剧本与匹配");
+            var display = menu.Items.OfType<ToolStripMenuItem>().Single(i => i.Text == "显示设置");
+            Check(scripts.DropDownItems.OfType<ToolStripMenuItem>().Any(i => i.Text.Contains("自动切集")) &&
+                display.DropDownItems.OfType<ToolStripMenuItem>().Any(i => i.Text == "台词字号"),
+                "script matching and display settings are grouped under their respective menus");
+            hud.LoadParsedDocument(second, "第2集", false);
+            Check(!menu.Visible && !episodes.DropDown.Visible, "replacing script closes both HUD menus");
+            sameName.PerformClick();
+            removed.PerformClick();
+            Check(picker.Text == "第2集" && preview.SelectedEpisodeForTest == "第2集",
+                "old episode commands ignore a new script even with reused names and fewer episodes");
+
+            menu.Show(hud, Point.Empty);
+            var chooseFirst = episodes.DropDownItems[1];
+            picker.Items[1] = "第3集";
+            chooseFirst.PerformClick();
+            Check(picker.Text == "第2集", "a renamed episode cannot inherit the old command by index");
+            picker.Items[1] = "第1集";
+            chooseFirst.PerformClick();
+            menu.Close();
+            Check(picker.Text == "第1集" && preview.SelectedEpisodeForTest == "第1集", "fresh episode command still works");
+            int invoked = 0;
+            preview.AuditEpisode = preview.WriteClipboard = value => invoked++;
+            var panel = Field<Control>(preview, "listPanel");
+            MouseMessage(panel.Handle, 0x204, new IntPtr(2), new IntPtr((20 << 16) | 24));
+            Application.DoEvents();
+            var oldRows = rows.Items.OfType<ToolStripMenuItem>().ToArray();
+            Check(rows.Visible && oldRows.Length >= 4, "preview entry actions opened");
+            hud.LoadParsedDocument(first, "第2集", false);
+            Check(!rows.Visible, "script change closes preview entry actions");
+            foreach (var item in oldRows) item.PerformClick();
+            Check(invoked == 0 && preview.ActiveLineIndexForTest == -1 && preview.VisitedCountForTest == 0 &&
+                picker.Text == "第2集", "old preview commands cannot copy, mark, audit or anchor in another script");
+
+            foreach (var box in new[] { picker, previewPicker }) {
+                box.DroppedDown = true;
+                Application.DoEvents();
+                Check(box.DroppedDown, "episode list opened");
+                hud.LoadParsedDocument(hud.Document == first ? second : first, "第1集", false);
+                Check(!box.DroppedDown && box.Text == "第1集", "script replacement closes open episode list");
+            }
+            Check(hud.SyncEpisodeFromTimeline("第2集", true) && preview.SelectedEpisodeForTest == "第2集",
+                "automatic timeline selection still follows the current script");
+            MouseMessage(panel.Handle, 0x204, new IntPtr(2), new IntPtr((20 << 16) | 24));
+            rows.Items.OfType<ToolStripMenuItem>().Single(i => i.Text == "复制中文台词").PerformClick();
+            Check(invoked == 1, "current preview row still accepts copy");
+            rows.Close();
+        }
     }
 
     static object Snapshot(string id, int episode) {
@@ -715,7 +798,53 @@ internal static class ScriptParserSpec {
         main.ApplySnapshot(Snapshot("A", 1));
         using (var overlay = main.EnsureScriptOverlay(false)) {
             Check(overlay.Document == null || overlay.Document.Lines.Count == 0, "connected project does not restore an unrelated global script");
-            overlay.LoadScriptFile(firstPath);
+            var tools = Field<List<ToolDestination>>(main, "tools");
+            var viewer = ToolDestination.Find(tools, "全集预览").First();
+            main.Preferences.ScriptPreviewTopMost = false;
+            viewer.Open();
+            var preview = overlay.PreviewWindow;
+            Check(overlay.PreviewVisible && !overlay.Visible && preview.ImportDocument != null,
+                "opening preview via search does not require the other floating window");
+            viewer.Open();
+            Check(overlay.PreviewVisible && preview == overlay.PreviewWindow, "repeat search reuses the open viewer");
+            var import = Field<SoftButton>(preview, "btnImport");
+            var filters = Field<Panel>(preview, "controlsPanel");
+            Check(import.Visible && import.Primary && import.Enabled && Field<SoftButton>(overlay, "btnImport").Primary &&
+                !filters.Visible && !Field<SoftButton>(preview, "btnLocate").Visible, "empty viewer offers only relevant actions");
+            var originalImport = preview.ImportDocument;
+            string picked = "none";
+            preview.ImportDocument = path => picked = path;
+            import.PerformClick();
+            Check(picked == null && import.Visible, "import button requests a picker; cancellation retains the empty state");
+            preview.ImportDocument = originalImport;
+            Func<string, DragEventArgs> dropping = path => new DragEventArgs(
+                new DataObject(DataFormats.FileDrop, new[] { path }), 0, 0, 0, DragDropEffects.Copy, DragDropEffects.None);
+            Action<string, DragEventArgs> drag = (evt, arg) => typeof(Control).GetMethod(evt,
+                System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance).Invoke(preview, new object[] { arg });
+            var invalid = dropping("unsupported.mp4");
+            drag("OnDragEnter", invalid);
+            Check(invalid.Effect == DragDropEffects.None, "preview rejects non-script files");
+            var supported = dropping(firstPath);
+            drag("OnDragEnter", supported);
+            Check(supported.Effect == DragDropEffects.Copy && preview.AllowDrop, "preview accepts a dropped text script");
+            drag("OnDragDrop", supported);
+            Check(overlay.Document.FilePath == firstPath && !import.Visible && Field<SoftButton>(overlay, "btnAudit").Primary &&
+                !Field<SoftButton>(overlay, "btnImport").Primary && filters.Visible, "successful import moves emphasis to review");
+            var replacing = dropping(secondPath);
+            drag("OnDragEnter", replacing);
+            drag("OnDragDrop", replacing);
+            Check(replacing.Effect == DragDropEffects.None && overlay.Document.FilePath == firstPath, "the populated viewer ignores an accidental drop");
+            string empty = Path.Combine(workDir, "empty.md");
+            File.WriteAllText(empty, "", Encoding.UTF8);
+            var previousDoc = overlay.Document;
+            preview.ApplyMonitorStatus(new ScriptOcrStatus {State=ScriptWatchState.Matched, OcrText="第一部开场。",
+                Match=ScriptFuzzyMatcher.Match("第一部开场。",previousDoc.Lines,"第1集")});
+            int visited = preview.VisitedCountForTest;
+            bool rejected = false;
+            try { overlay.LoadScriptFile(empty); } catch (InvalidDataException) { rejected = true; }
+            Check(rejected && overlay.Document == previousDoc && visited > 0 && preview.VisitedCountForTest == visited &&
+                main.Preferences.ScriptOverlayFile == firstPath, "an empty script cannot erase the current script or marks");
+            overlay.TogglePreviewWindow();
             Check(Data.Text(main.Preferences.Project("A"), "scriptFile") == firstPath, "manual selection binds only to current project");
             main.Preferences.Projects["B"] = Data.Map("scriptFile", secondPath, "scriptEpisode", "第1集");
             main.ApplySnapshot(Snapshot("B", 2));

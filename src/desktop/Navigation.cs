@@ -10,6 +10,16 @@ namespace Xiaolu.Desktop {
         [System.Runtime.InteropServices.DllImport("user32.dll")]
         static extern bool SystemParametersInfo(uint action,uint parameter,out int value,uint flags);
         internal static bool Enabled {get{int enabled;return !SystemParametersInfo(0x1042,0,out enabled,0)||enabled!=0;}}
+
+        internal const int FrameInterval = 15;
+
+        // WM_TIMER is delivered after a pending repaint. On a large display,
+        // the first native paint can consume most of a short transition.
+        // Count one frame on the first tick, then use elapsed wall time.
+        internal static double Progress(Stopwatch elapsed, double duration) {
+            if (!elapsed.IsRunning) elapsed.Start();
+            return (FrameInterval + elapsed.Elapsed.TotalMilliseconds) / duration;
+        }
     }
     internal sealed class BufferedPanel:Panel {
         internal BufferedPanel(){DoubleBuffered=true;ResizeRedraw=true;}
@@ -18,33 +28,60 @@ namespace Xiaolu.Desktop {
     // Move the real page, rather than capturing/repainting a bitmap each frame.
     // Pages keep a fixed size while moving, so child layouts do not run per frame.
     internal sealed class PageHost:Panel {
-        readonly Timer motion=new Timer{Interval=10},warmup=new Timer{Interval=30};
+        readonly Timer motion = new Timer { Interval = NavigationEffects.FrameInterval };
+        readonly Timer warmup = new Timer { Interval = 15 };
         readonly Stopwatch elapsed=new Stopwatch();
         readonly Queue<Control> pending=new Queue<Control>();
         Control active;Form owner;int offset;bool disposed;
         internal bool Animating {get{return motion.Enabled;}}
-        internal bool Prepared {get{return pending.Count==0;}}
+        internal bool Prepared { get { return pending.Count == 0; } }
+        internal bool Preparing { get { return warmup.Enabled; } }
         internal PageHost(){
             DoubleBuffered=true;ResizeRedraw=true;
             motion.Tick+=(s,e)=>{
-                double t=elapsed.Elapsed.TotalMilliseconds/180;
+                double t = NavigationEffects.Progress(elapsed, 180);
                 if(t>=1){Finish();return;}
                 active.Left=(int)Math.Round(offset*Math.Pow(1-t,3));
             };
-            warmup.Tick+=(s,e)=>{
-                var budget=Stopwatch.StartNew();
-                while(pending.Count>0&&budget.ElapsedMilliseconds<4){
-                    var control=pending.Dequeue();
-                    if(!control.IsDisposed){var handle=control.Handle;}
+            warmup.Tick += PrepareNextControls;
+        }
+
+        internal void PreparePages() {
+            foreach (Control page in Controls) Enqueue(page);
+            UpdateWarmup();
+        }
+
+        void Enqueue(Control control) {
+            if (!control.IsHandleCreated) pending.Enqueue(control);
+            foreach (Control child in control.Controls) Enqueue(child);
+        }
+
+        void UpdateWarmup() {
+            if (disposed) return;
+            bool run = pending.Count > 0 && Visible && IsHandleCreated &&
+                owner != null && owner.Visible && owner.WindowState != FormWindowState.Minimized;
+            if (warmup.Enabled != run) warmup.Enabled = run;
+        }
+
+        void PrepareNextControls(object sender, EventArgs e) {
+            // Leave input and transitions responsive. One UI timer drains the
+            // queue in small slices and stops when hidden or all handles exist.
+            if (disposed || Animating) return;
+            var budget = Stopwatch.StartNew();
+            while (pending.Count > 0 && budget.ElapsedMilliseconds < 4) {
+                var control = pending.Dequeue();
+                if (control.IsDisposed || control.IsHandleCreated) continue;
+                var host = control.Parent as PageHost;
+                if (host != null && control != host.active && !host.ClientSize.IsEmpty) {
+                    // Prepare at the actual page size, not the initial 200 x 100
+                    // preferred size. No hidden page is made visible to do this.
+                    control.Size = host.ClientSize;
                 }
-                if(pending.Count==0)warmup.Stop();
-            };
+                var handle = control.Handle;
+            }
+            if (pending.Count == 0) warmup.Stop();
         }
-        internal void PreparePages(){
-            foreach(Control page in Controls)Enqueue(page);
-            if(Visible&&pending.Count>0)warmup.Start();
-        }
-        void Enqueue(Control control){pending.Enqueue(control);foreach(Control child in control.Controls)Enqueue(child);}
+
         internal void Switch(Control next,bool animate,int direction){
             if(next==active)return;
             Finish();var previous=active;
@@ -56,9 +93,9 @@ namespace Xiaolu.Desktop {
                 next.Visible=true;next.BringToFront();
                 if(previous!=null)previous.Visible=false;
             }finally{ResumeLayout(false);}
-            if(animate&&Visible&&IsHandleCreated){elapsed.Restart();motion.Start();}else Finish();
+            if(animate&&Visible&&IsHandleCreated){elapsed.Reset();motion.Start();}else Finish();
         }
-        double DeviceScale {get{return DeviceDpi/96.0;}}
+        double DeviceScale {get{return UI.ScaleFor(this);}}
         internal void Finish(){
             if(disposed)return;
             motion.Stop();elapsed.Reset();
@@ -67,14 +104,16 @@ namespace Xiaolu.Desktop {
         protected override void OnSizeChanged(EventArgs e){base.OnSizeChanged(e);Finish();}
         protected override void OnVisibleChanged(EventArgs e){
             base.OnVisibleChanged(e);Finish();
-            if(Visible&&pending.Count>0)warmup.Start();else warmup.Stop();
+            UpdateWarmup();
         }
         protected override void OnHandleCreated(EventArgs e){
             base.OnHandleCreated(e);owner=FindForm();
             if(owner!=null){owner.Resize+=OwnerResize;owner.VisibleChanged+=OwnerResize;}
+            UpdateWarmup();
         }
         void OwnerResize(object sender,EventArgs e){
-            Finish();if(owner!=null&&owner.Visible&&owner.WindowState!=FormWindowState.Minimized&&pending.Count>0)warmup.Start();else warmup.Stop();
+            Finish();
+            UpdateWarmup();
         }
         protected override void OnHandleDestroyed(EventArgs e){
             if(owner!=null){owner.Resize-=OwnerResize;owner.VisibleChanged-=OwnerResize;owner=null;}
@@ -93,7 +132,7 @@ namespace Xiaolu.Desktop {
     // One short-lived timer drives the sidebar, including interrupted transitions.
     internal sealed class NavigationRail:FlowLayoutPanel {
         const double Duration=200;
-        readonly Timer animation=new Timer{Interval=10};
+        readonly Timer animation = new Timer { Interval = NavigationEffects.FrameInterval };
         readonly Stopwatch watch=new Stopwatch();
         readonly Dictionary<SoftButton,float> starts=new Dictionary<SoftButton,float>();
         SoftButton selected;
@@ -106,7 +145,7 @@ namespace Xiaolu.Desktop {
 
         internal NavigationRail(){
             DoubleBuffered=true;ResizeRedraw=true;
-            animation.Tick+=(s,e)=>{Advance(watch.Elapsed.TotalMilliseconds/Duration);};
+            animation.Tick+=(s,e)=>{Advance(NavigationEffects.Progress(watch, Duration));};
         }
         float TargetTop {get{return selected==null?0:selected.Top+(selected.Height-IndicatorHeight)/2f;}}
         int IndicatorHeight {get{return selected==null?20:Math.Max(18,(int)(selected.Height*0.43f));}}
@@ -120,7 +159,7 @@ namespace Xiaolu.Desktop {
                 item.Active=item==selected;
             }
             if(!animate||!hadSelection||!Visible||!IsHandleCreated){Finish();return;}
-            fromTop=top;stretchRatio=0;watch.Restart();animation.Start();Invalidate();
+            fromTop=top;stretchRatio=0;watch.Reset();animation.Start();Invalidate();
         }
         void Advance(double progress){
             if(progress>=1){Finish();return;}

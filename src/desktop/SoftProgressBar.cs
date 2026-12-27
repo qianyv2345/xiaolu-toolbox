@@ -28,15 +28,14 @@ namespace Xiaolu.Desktop {
         protected override void OnPaint(PaintEventArgs e){
             base.OnPaint(e);var p=Palette??Xiaolu.Desktop.Palette.Find("浅樱粉");var g=e.Graphics;
             g.Clear(Parent==null?p.Background:Parent.BackColor);g.SmoothingMode=SmoothingMode.AntiAlias;
-            int labelWidth=style==ProgressBarStyle.Marquee?64:48;
-            var track=new Rectangle(0,Math.Max(0,(Height-10)/2),Math.Max(1,Width-labelWidth-8),Math.Min(10,Height));
+            int labelWidth=UI.Px(this,style==ProgressBarStyle.Marquee?64:48),barHeight=UI.Px(this,10);
+            var track=new Rectangle(0,Math.Max(0,(Height-barHeight)/2),Math.Max(1,Width-labelWidth-UI.Px(this,8)),Math.Min(barHeight,Height));
             if(track.Width<2||track.Height<2)return;
             using(var shape=RoundedTrayMenu.Shape(track,Math.Min(track.Height,track.Width)/2))using(var background=new SolidBrush(p.Selection)){
                 g.FillPath(background,shape);var state=g.Save();g.SetClip(shape,CombineMode.Intersect);
                 int fill=(int)Math.Round((double)track.Width*current/maximum),left=track.Left;
                 if(style==ProgressBarStyle.Marquee){
                     double t=(sweep.Elapsed.TotalMilliseconds%1350)/1350.0;
-                    double ease=0.5-0.5*Math.Cos(t*Math.PI);
                     fill=Math.Max(12,track.Width/3);
                     left=(int)((track.Width+fill)*t)-fill;
                     if(!NavigationEffects.Enabled)left=(track.Width-fill)/2;

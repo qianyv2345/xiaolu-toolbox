@@ -7,6 +7,7 @@ using System.Runtime.InteropServices;
 namespace Xiaolu.Desktop {
     internal sealed class RoundedInputFrame:Panel {
         internal readonly Control Input;internal Palette Palette;
+        internal bool ManualHeight;
         float appliedScale=1f,hoverRatio=0f,hoverFrom=0f,targetHover=0f;
         Timer hoverTimer;System.Diagnostics.Stopwatch hoverWatch;
         internal RoundedInputFrame(Control input){
@@ -41,148 +42,233 @@ namespace Xiaolu.Desktop {
         protected override void OnVisibleChanged(EventArgs e){base.OnVisibleChanged(e);if(!Visible){if(hoverTimer!=null)hoverTimer.Stop();hoverRatio=hoverFrom=targetHover=0;}}
         protected override void Dispose(bool disposing){if(disposing&&hoverTimer!=null){hoverTimer.Dispose();hoverTimer=null;}base.Dispose(disposing);}
         void SyncDpiSize(){
-            float scale=DeviceDpi/96f;
+            float scale=UI.ScaleFor(this);
             if(Math.Abs(scale-appliedScale)<0.01f)return;
             appliedScale=scale;
             int minH=Math.Max(28,(int)Math.Round(38*scale));
-            if(Height<minH&&Dock==DockStyle.None)Height=minH;
+            if(!ManualHeight&&Height<minH&&Dock==DockStyle.None)Height=minH;
         }
         protected override void OnHandleCreated(EventArgs e){base.OnHandleCreated(e);SyncDpiSize();}
         protected override void OnDpiChangedAfterParent(EventArgs e){base.OnDpiChangedAfterParent(e);SyncDpiSize();PerformLayout();}
+        protected override void OnMouseDown(MouseEventArgs e) {
+            base.OnMouseDown(e);
+            var box = Input as SoftComboBox;
+            if (box != null && box.Enabled && box.DropDownStyle == ComboBoxStyle.DropDownList &&
+                e.Button == MouseButtons.Left && box.Focus()) box.DroppedDown = !box.DroppedDown;
+        }
         protected override void OnLayout(LayoutEventArgs e){
             base.OnLayout(e);if(Input==null)return;
-            float scale=DeviceDpi/96f;
+            var combo = Input as SoftComboBox;
+            if (combo != null) {
+                // PreferredSize may reflect an unscaled font, but the native edit field
+                // always reports its actual fixed height after the handle is created.
+                int inset = UI.Px(this, 5);
+                combo.FitField(Height);
+                Input.SetBounds(inset, (Height - Input.Height) / 2, Math.Max(12, Width - inset * 2), Input.Height);
+                return;
+            }
+            float scale=UI.ScaleFor(this);
             int padX=Math.Max(8,(int)Math.Round(11*scale)),padY=Math.Max(2,(int)Math.Round(2*scale));
             int height=Input is ComboBox?Input.PreferredSize.Height:Math.Max((int)Math.Round(22*scale),Input.Font.Height+4);
             Input.SetBounds(padX,Math.Max(padY,(Height-height)/2),Math.Max(12,Width-padX*2),Math.Min(Math.Max(4,Height-padY*2),height));
         }
         protected override void OnPaint(PaintEventArgs e){
             var p=Palette??Xiaolu.Desktop.Palette.Find("浅樱粉");e.Graphics.SmoothingMode=SmoothingMode.AntiAlias;e.Graphics.Clear(Parent==null?p.Background:Parent.BackColor);
-            int radius=Math.Max(4,(int)Math.Round(9*(DeviceDpi/96f)));
+            int radius=Math.Max(4,(int)Math.Round(9*(UI.ScaleFor(this))));
+            var combo = Input as SoftComboBox;
+            if (combo != null && Width > 2 && Height > 2) {
+                bool active = combo.Highlighted;
+                float thickness = UI.ScaleFor(this) * (active ? 1.5f : 1f);
+                int inset = (int)Math.Floor(thickness / 2);
+                var bounds = new Rectangle(inset, inset, Width - 2 * inset - 1, Height - 2 * inset - 1);
+                var edge = active ? p.Accent : ModernUI.ColorLerp(p.Line, p.Accent, combo.Enabled ? hoverRatio * .60f : 0f);
+                int corner = Height < UI.Px(this, 34) ? UI.Px(this, 6) : radius;
+                using (var shape = RoundedTrayMenu.Shape(bounds, corner))
+                using (var brush = new SolidBrush(combo.FieldColor))
+                using (var pen = new Pen(edge, thickness)) {
+                    e.Graphics.FillPath(brush, shape);
+                    e.Graphics.DrawPath(pen, shape);
+                }
+                return;
+            }
             Color border=ContainsFocus?p.Accent:ModernUI.ColorLerp(p.Line,p.Accent,hoverRatio*0.55f);
             using(var shape=RoundedTrayMenu.Shape(new Rectangle(0,0,Width-1,Height-1),radius))using(var brush=new SolidBrush(p.Surface))using(var pen=new Pen(border,ContainsFocus?1.5f:1f)){
                 e.Graphics.FillPath(brush,shape);e.Graphics.DrawPath(pen,shape);
             }
         }
     }
-    internal sealed class SoftComboBox:ComboBox {
+    internal sealed class SoftComboBox : ComboBox {
         [StructLayout(LayoutKind.Sequential)]
-        struct PAINTSTRUCT {
-            internal IntPtr hdc;
-            internal bool fErase;
-            internal RoundedComboPopup.Rect rcPaint;
-            internal bool fRestore;
-            internal bool fIncUpdate;
-            [MarshalAs(UnmanagedType.ByValArray, SizeConst = 32)]
-            internal byte[] rgbReserved;
+        struct PaintStruct {
+            internal IntPtr dc;
+            internal bool erase;
+            internal RoundedComboPopup.Rect area;
+            internal bool restore, update;
+            [MarshalAs(UnmanagedType.ByValArray, SizeConst = 32)] internal byte[] reserved;
         }
-        [DllImport("user32.dll")]static extern IntPtr BeginPaint(IntPtr hWnd, out PAINTSTRUCT lpPaint);
-        [DllImport("user32.dll")]static extern bool EndPaint(IntPtr hWnd, ref PAINTSTRUCT lpPaint);
+        [DllImport("user32.dll")] static extern IntPtr BeginPaint(IntPtr hWnd, out PaintStruct ps);
+        [DllImport("user32.dll")] static extern bool EndPaint(IntPtr hWnd, ref PaintStruct ps);
+        [DllImport("user32.dll")] static extern IntPtr SendMessageW(IntPtr window, int msg, IntPtr param, IntPtr data);
 
-        internal Palette Palette;
-        readonly RoundedComboPopup popup=new RoundedComboPopup();
-        internal bool PopupRounded {get{return popup.Rounded;}}
-        internal bool PopupBorderless {get{return popup.Borderless;}}
-        protected override void OnDropDown(EventArgs e){
-            base.OnDropDown(e);var info=new RoundedComboPopup.ComboInfo();info.size=Marshal.SizeOf(info);
-            if(RoundedComboPopup.GetComboBoxInfo(Handle,ref info)&&info.list!=IntPtr.Zero){popup.Palette=Palette??Tag as Palette??Xiaolu.Desktop.Palette.Find("浅樱粉");popup.Attach(info.list);popup.Round(true);}
+        readonly RoundedComboPopup popup;
+        Palette palette;
+        bool hovered;
+        internal SoftComboBox() { popup = new RoundedComboPopup(this); }
+        internal bool PopupRounded { get { return popup.Rounded; } }
+        internal bool PopupBorderless { get { return popup.Borderless; } }
+        internal Palette Palette {
+            get { return palette ?? Tag as Palette ?? Xiaolu.Desktop.Palette.Find("浅樱粉"); }
+            set { palette = value; popup.RefreshTheme(); Invalidate(); }
         }
-        protected override void OnSelectedIndexChanged(EventArgs e){base.OnSelectedIndexChanged(e);Invalidate();}
-        protected override void Dispose(bool disposing){if(disposing)popup.Detach();base.Dispose(disposing);}
-        protected override void WndProc(ref Message m){
-            if(m.Msg==0x0014){m.Result=(IntPtr)1;return;}
-            if(m.Msg==0x000f&&DropDownStyle==ComboBoxStyle.DropDownList&&IsHandleCreated){
-                PAINTSTRUCT ps;
-                IntPtr hdc=BeginPaint(Handle,out ps);
-                if(hdc!=IntPtr.Zero){
-                    try{
-                        using(var g=Graphics.FromHdc(hdc))PaintClosed(g);
-                    }finally{
-                        EndPaint(Handle,ref ps);
+        internal Color FieldColor {
+            get { return Enabled ? Palette.Surface : ModernUI.ColorLerp(Palette.Surface, Palette.Background, .56f); }
+        }
+        internal bool Highlighted { get { return Enabled && (Focused || popup.Open); } }
+
+        internal void FitField(int height) {
+            // Compact script toolbars are only 28 logical pixels tall. Fit just
+            // the native selection field so it never obscures the frame.
+            if (!IsHandleCreated || popup.Open || height < UI.Px(this, 20)) return;
+            const int GetItemHeight = 0x0154, SetItemHeight = 0x0153;
+            int original = (int)SendMessageW(Handle, GetItemHeight, (IntPtr)(-1), IntPtr.Zero);
+            if (original < 1) return;
+            int available = height - 2 * UI.Px(this, 2) - (Height - original);
+            int desired = Math.Min(ItemHeight, available);
+            if (desired > 0 && desired != original)
+                SendMessageW(Handle, SetItemHeight, (IntPtr)(-1), (IntPtr)desired);
+        }
+
+        internal string ItemLabel(int index) {
+            return index >= 0 && index < Items.Count ? GetItemText(Items[index]) : "";
+        }
+        protected override void OnDropDown(EventArgs e) {
+            // Recording and folder pickers may populate their choices in this event.
+            base.OnDropDown(e);
+            if (IsDisposed || !IsHandleCreated || DropDownStyle != ComboBoxStyle.DropDownList) return;
+            popup.ShowList();
+            InvalidateFrame();
+        }
+        protected override void OnDropDownClosed(EventArgs e) {
+            popup.CloseList();
+            InvalidateFrame();
+            base.OnDropDownClosed(e);
+        }
+        protected override void OnSelectedIndexChanged(EventArgs e) {
+            if (popup != null) popup.SetSelection(SelectedIndex);
+            base.OnSelectedIndexChanged(e);
+            Invalidate();
+        }
+        protected override void OnDrawItem(DrawItemEventArgs e) {
+            if (DropDownStyle == ComboBoxStyle.DropDownList && e.Bounds.Width > 0 &&
+                (e.State & DrawItemState.ComboBoxEdit) == 0) popup.DrawItem(e);
+            base.OnDrawItem(e);
+        }
+        protected override void OnHandleDestroyed(EventArgs e) {
+            popup.Detach();
+            base.OnHandleDestroyed(e);
+        }
+        protected override void Dispose(bool disposing) {
+            if (disposing) popup.Detach();
+            base.Dispose(disposing);
+        }
+        protected override void OnMouseEnter(EventArgs e) { hovered = true; Invalidate(); base.OnMouseEnter(e); }
+        protected override void OnMouseLeave(EventArgs e) { hovered = false; Invalidate(); base.OnMouseLeave(e); }
+        protected override void OnGotFocus(EventArgs e) { base.OnGotFocus(e); InvalidateFrame(); }
+        protected override void OnLostFocus(EventArgs e) { base.OnLostFocus(e); InvalidateFrame(); }
+        protected override void OnEnabledChanged(EventArgs e) {
+            base.OnEnabledChanged(e);
+            if (!Enabled) hovered = false;
+            InvalidateFrame();
+        }
+        void InvalidateFrame() {
+            Invalidate();
+            if (Parent is RoundedInputFrame) Parent.Invalidate();
+        }
+        protected override void WndProc(ref Message m) {
+            if (DropDownStyle == ComboBoxStyle.DropDownList && IsHandleCreated) {
+                if (m.Msg == 0x0014) { m.Result = (IntPtr)1; return; } // WM_ERASEBKGND
+                if (m.Msg == 0x000f) {
+                    PaintStruct ps;
+                    IntPtr dc = BeginPaint(Handle, out ps);
+                    if (dc != IntPtr.Zero) {
+                        try { using (var g = Graphics.FromHdc(dc)) PaintClosed(g); }
+                        finally { EndPaint(Handle, ref ps); }
                     }
+                    m.Result = IntPtr.Zero;
+                    return;
                 }
-                m.Result=IntPtr.Zero;
-                return;
-            }
-            if((m.Msg==0x0317||m.Msg==0x0318)&&DropDownStyle==ComboBoxStyle.DropDownList&&IsHandleCreated){
-                if(m.WParam!=IntPtr.Zero){
-                    using(var g=Graphics.FromHdc(m.WParam))PaintClosed(g);
+                if ((m.Msg == 0x0317 || m.Msg == 0x0318) && m.WParam != IntPtr.Zero) {
+                    using (var g = Graphics.FromHdc(m.WParam)) PaintClosed(g);
+                    m.Result = IntPtr.Zero;
+                    return;
                 }
-                m.Result=IntPtr.Zero;
-                return;
             }
             base.WndProc(ref m);
         }
-        void PaintClosed(Graphics g){
-            var p=Palette??Tag as Palette??Xiaolu.Desktop.Palette.Find("浅樱粉");using(var brush=new SolidBrush(p.Surface))g.FillRectangle(brush,ClientRectangle);
-            string value=SelectedIndex>=0?Convert.ToString(Items[SelectedIndex]):"";
-            TextRenderer.DrawText(g,value,Font,new Rectangle(0,0,Math.Max(1,Width-25),Height),Enabled?p.Text:p.Muted,TextFormatFlags.VerticalCenter|TextFormatFlags.EndEllipsis|TextFormatFlags.NoPrefix|TextFormatFlags.SingleLine);
-            g.SmoothingMode=SmoothingMode.AntiAlias;int x=Width-13,y=Height/2;
-            using(var pen=new Pen(p.Muted,1.5f))g.DrawLines(pen,new[]{new Point(x-4,y-2),new Point(x,y+2),new Point(x+4,y-2)});
-        }
-    }
-    internal sealed class RoundedComboPopup:NativeWindow {
-        [StructLayout(LayoutKind.Sequential)]internal struct Rect{internal int left,top,right,bottom;}
-        [StructLayout(LayoutKind.Sequential)]internal struct ComboInfo{internal int size;internal Rect item,button;internal uint buttonState;internal IntPtr combo,edit,list;}
-        [DllImport("user32.dll")]internal static extern bool GetComboBoxInfo(IntPtr combo,ref ComboInfo info);
-        [DllImport("user32.dll")]static extern bool GetWindowRect(IntPtr window,out Rect rect);
-        [DllImport("gdi32.dll")]static extern IntPtr CreateRoundRectRgn(int left,int top,int right,int bottom,int width,int height);
-        [DllImport("user32.dll")]static extern int SetWindowRgn(IntPtr window,IntPtr region,bool redraw);
-        [DllImport("gdi32.dll")]static extern bool DeleteObject(IntPtr region);
-        [DllImport("user32.dll")]static extern IntPtr GetWindowDC(IntPtr window);
-        [DllImport("user32.dll")]static extern int ReleaseDC(IntPtr window,IntPtr dc);
-        [DllImport("user32.dll")]static extern int GetWindowLong(IntPtr window,int index);
-        [DllImport("user32.dll")]static extern int SetWindowLong(IntPtr window,int index,int value);
-        [DllImport("user32.dll")]static extern bool SetWindowPos(IntPtr window,IntPtr after,int x,int y,int width,int height,uint flags);
-        [DllImport("dwmapi.dll")]static extern int DwmSetWindowAttribute(IntPtr window,int attribute,ref int value,int size);
-        const int NativeBorder=0x00800000,NativeEdges=0x00020301;
-        internal bool Borderless {get{return Handle!=IntPtr.Zero&&(GetWindowLong(Handle,-16)&NativeBorder)==0&&(GetWindowLong(Handle,-20)&NativeEdges)==0;}}
-        internal Palette Palette;
-        bool applying;int lastWidth,lastHeight;internal bool Rounded;
-        internal void Attach(IntPtr handle){if(Handle==handle)return;Detach();AssignHandle(handle);lastWidth=lastHeight=0;}
-        internal void Detach(){if(Handle!=IntPtr.Zero)ReleaseHandle();Rounded=false;}
-        internal void Round(bool force=false){
-            if(applying||Handle==IntPtr.Zero)return;Rect bounds;if(!GetWindowRect(Handle,out bounds))return;
-            int width=bounds.right-bounds.left,height=bounds.bottom-bounds.top;if(width<24||height<20||(!force&&width==lastWidth&&height==lastHeight))return;
-            applying=true;try{
-                // Remove the frame itself: painting over it leaves a dark edge
-                // during the native dropdown's show animation and theme redraw.
-                int style=GetWindowLong(Handle,-16),extended=GetWindowLong(Handle,-20);
-                if((style&NativeBorder)!=0||(extended&NativeEdges)!=0){
-                    SetWindowLong(Handle,-16,style&~NativeBorder);SetWindowLong(Handle,-20,extended&~NativeEdges);
-                    SetWindowPos(Handle,IntPtr.Zero,0,0,0,0,0x0037);
-                }
-                int disabled=1;DwmSetWindowAttribute(Handle,2,ref disabled,4);DwmSetWindowAttribute(Handle,3,ref disabled,4);
-                GetWindowRect(Handle,out bounds);width=bounds.right-bounds.left;height=bounds.bottom-bounds.top;
-                IntPtr region=CreateRoundRectRgn(0,0,width+1,height+1,20,20);
-                if(region!=IntPtr.Zero){if(SetWindowRgn(Handle,region,true)!=0){Rounded=true;lastWidth=width;lastHeight=height;}else DeleteObject(region);}
-            }finally{applying=false;}
-        }
-        void PaintBorder(){
-            Rect bounds;if(Handle==IntPtr.Zero||!GetWindowRect(Handle,out bounds))return;IntPtr dc=GetWindowDC(Handle);if(dc==IntPtr.Zero)return;
-            try{using(var g=Graphics.FromHdc(dc)){
-                var p=Palette??Xiaolu.Desktop.Palette.Find("浅樱粉");g.SmoothingMode=SmoothingMode.AntiAlias;
-                using(var path=RoundedTrayMenu.Shape(new Rectangle(0,0,bounds.right-bounds.left-1,bounds.bottom-bounds.top-1),10))using(var pen=new Pen(p.Line,2))g.DrawPath(pen,path);
-            }}finally{ReleaseDC(Handle,dc);}
-        }
-        protected override void WndProc(ref Message m){
-            // The native list's nonclient paint uses the Windows highlight blue.
-            if(m.Msg==0x0085){PaintBorder();m.Result=IntPtr.Zero;return;}
-            base.WndProc(ref m);if(m.Msg==0x0047||m.Msg==0x0005||m.Msg==0x0018)Round();
-            if(m.Msg==0x000f||m.Msg==0x0086)PaintBorder();
+        void PaintClosed(Graphics g) {
+            var p = Palette;
+            using (var brush = new SolidBrush(FieldColor)) g.FillRectangle(brush, ClientRectangle);
+            int start = UI.Px(this, 6), end = UI.Px(this, 22);
+            var text = new Rectangle(start, 0, Math.Max(1, Width - start - end), Height);
+            string value = ItemLabel(popup.Open ? popup.Selection : SelectedIndex);
+            TextRenderer.DrawText(g, value, Font, text, Enabled ? p.Text : p.Muted,
+                TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix |
+                TextFormatFlags.SingleLine | TextFormatFlags.NoPadding);
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            int x = Width - UI.Px(this, 12), y = Height / 2;
+            float scale = UI.ScaleFor(this), dx = 4.5f * scale, dy = (popup.Open ? -2.25f : 2.25f) * scale;
+            Color arrow = Highlighted || (Enabled && hovered) ? p.AccentText : p.Muted;
+            using (var pen = new Pen(arrow, 1.65f * scale) {
+                StartCap = LineCap.Round, EndCap = LineCap.Round, LineJoin = LineJoin.Round
+            }) g.DrawLines(pen, new[] { new PointF(x - dx, y - dy), new PointF(x, y + dy), new PointF(x + dx, y - dy) });
         }
     }
     internal sealed class RoundedGrid:DataGridView {
         readonly GridScrollThumb thumb;bool repaintQueued;float appliedScale=1f;int hoveredRow=-1;
+        string emptyMessage = "";
+        internal string EmptyMessage {
+            get { return emptyMessage; }
+            set {
+                value = value ?? "";
+                if (value == emptyMessage) return;
+                emptyMessage = value;
+                if (RowCount == 0) Invalidate();
+            }
+        }
+        void DrawEmptyState(Graphics graphics, Palette palette, int right) {
+            if (RowCount != 0 || emptyMessage.Length == 0) return;
+            int inset = UI.Px(this, 12);
+            int top = ColumnHeadersVisible ? ColumnHeadersHeight : 0;
+            var area = new Rectangle(inset, top, right - 2 * inset, Height - top);
+            if (area.Width < 1 || area.Height < Font.Height) return;
+            var flags = TextFormatFlags.HorizontalCenter | TextFormatFlags.WordBreak
+                | TextFormatFlags.NoPrefix | TextFormatFlags.EndEllipsis | TextFormatFlags.TextBoxControl;
+            int height = TextRenderer.MeasureText(graphics, emptyMessage, Font, area.Size, flags).Height;
+            area.Y += Math.Max(0, (area.Height - height) / 2);
+            area.Height = Math.Min(area.Height, height);
+            TextRenderer.DrawText(graphics, emptyMessage, Font, area,
+                ModernUI.ColorLerp(palette.Muted, palette.Text, .35f), flags);
+        }
+
         internal RoundedGrid(){DoubleBuffered=true;SetStyle(ControlStyles.ResizeRedraw,true);thumb=new GridScrollThumb(this);Controls.Add(thumb);}
         void SyncDpiMetrics(){
-            float scale=DeviceDpi/96f;if(Math.Abs(scale-appliedScale)<0.01f)return;
+            float scale=UI.ScaleFor(this);if(Math.Abs(scale-appliedScale)<0.01f)return;
             float factor=scale/appliedScale;appliedScale=scale;
             RowTemplate.Height=Math.Max(24,(int)Math.Round(RowTemplate.Height*factor));
             ColumnHeadersHeight=Math.Max(28,(int)Math.Round(ColumnHeadersHeight*factor));
-            foreach(DataGridViewColumn col in Columns)if(col is DataGridViewCheckBoxColumn&&col.AutoSizeMode==DataGridViewAutoSizeColumnMode.None)col.Width=Math.Max(40,(int)Math.Round(col.Width*factor));
+            foreach (DataGridViewColumn col in Columns)
+                if (col.AutoSizeMode == DataGridViewAutoSizeColumnMode.None)
+                    col.Width = Math.Max(col.MinimumWidth, (int)Math.Round(col.Width * factor));
+            // Some dialogs populate the grid before a native handle exists.
+            for (int i = 0; i < RowCount; i++) {
+                var row = Rows.SharedRow(i);
+                if (row.Index >= 0) row.Height = Math.Max(row.MinimumHeight, (int)Math.Round(row.Height * factor));
+            }
         }
-        protected override void OnHandleCreated(EventArgs e){base.OnHandleCreated(e);SyncDpiMetrics();}
+        protected override void OnVisibleChanged(EventArgs e) {
+            base.OnVisibleChanged(e);
+            if (Visible && Parent != null) SyncDpiMetrics();
+        }
         protected override void OnDpiChangedAfterParent(EventArgs e){base.OnDpiChangedAfterParent(e);SyncDpiMetrics();}
         protected override void OnLayout(LayoutEventArgs e){base.OnLayout(e);UpdateThumb();}
         void SetHoveredRow(int next){
@@ -217,7 +303,7 @@ namespace Xiaolu.Desktop {
         }
         protected override void OnSizeChanged(EventArgs e){
             base.OnSizeChanged(e);if(Width<24||Height<24)return;
-            int radius=Math.Max(4,(int)Math.Round(10*(DeviceDpi/96f)));
+            int radius=Math.Max(4,(int)Math.Round(10*(UI.ScaleFor(this))));
             using(var shape=RoundedTrayMenu.Shape(new Rectangle(0,0,Width,Height),radius)){
                 Region previous=Region;Region=new Region(shape);if(previous!=null)previous.Dispose();
             }
@@ -235,9 +321,10 @@ namespace Xiaolu.Desktop {
                     Color baseFill=rowIndex%2==1?p.SubtleRow:p.Surface;
                     Color fill=row.Selected?p.Selection:rowIndex==hoveredRow?ModernUI.ColorLerp(baseFill,p.Selection,0.52f):baseFill;
                     bool imageColumn=column is DataGridViewImageColumn,actionColumn=column is DataGridViewButtonColumn;
-                    DrawFlatCell(g,rect,fill,p.Text,imageColumn||actionColumn?"":Convert.ToString(cell.FormattedValue),column is DataGridViewCheckBoxColumn,Convert.ToString(cell.Value)=="True",p,rowIndex==hoveredRow,column.DefaultCellStyle.WrapMode==DataGridViewTriState.True);
+                    DrawFlatCell(g,rect,fill,p.Text,imageColumn||actionColumn?"":Convert.ToString(cell.FormattedValue),column is DataGridViewCheckBoxColumn,Convert.ToString(cell.Value)=="True",p,rowIndex==hoveredRow,
+                        column.DefaultCellStyle.WrapMode==DataGridViewTriState.True,cell.HasStyle?cell.Style.Font:null);
                     if(imageColumn&&cell.Value is Image){
-                        int size=Math.Max(1,Math.Min(Math.Min(rect.Width,rect.Height)-4,(int)Math.Round(20*DeviceDpi/96.0)));
+                        int size=Math.Max(1,Math.Min(Math.Min(rect.Width,rect.Height)-4,(int)Math.Round(20*UI.ScaleFor(this))));
                         g.DrawImage((Image)cell.Value,new Rectangle(rect.X+(rect.Width-size)/2,rect.Y+(rect.Height-size)/2,size,size));
                     }else if(actionColumn&&!String.IsNullOrEmpty(Convert.ToString(cell.Value))){
                         Rectangle action=Rectangle.Inflate(rect,-4,-4);
@@ -250,34 +337,38 @@ namespace Xiaolu.Desktop {
                     g.Restore(state);
                 }
             }
+            DrawEmptyState(g,p,right);
             if(ColumnHeadersVisible&&ColumnHeadersHeight>1&&right>2)using(var pen=new Pen(Color.FromArgb(140,p.Line),1f))g.DrawLine(pen,0,ColumnHeadersHeight-1,right,ColumnHeadersHeight-1);
             g.Restore(saved);
         }
-        void DrawFlatCell(Graphics g,Rectangle rect,Color fill,Color text,string value,bool check,bool on,Palette p,bool hover,bool multiline=false){
+        void DrawFlatCell(Graphics g,Rectangle rect,Color fill,Color text,string value,bool check,bool on,Palette p,bool hover,bool multiline=false,Font cellFont=null){
             if(rect.Width<=0||rect.Height<=0)return;var background=rect;background.Inflate(1,1);using(var brush=new SolidBrush(fill))g.FillRectangle(brush,background);
             if(check){
-                int boxSize=Math.Max(14,(int)Math.Round(16*(DeviceDpi/96f)));
+                int boxSize=Math.Max(14,(int)Math.Round(16*(UI.ScaleFor(this))));
                 var box=new Rectangle(rect.Left+(rect.Width-boxSize)/2,rect.Top+(rect.Height-boxSize)/2,boxSize,boxSize);g.SmoothingMode=SmoothingMode.AntiAlias;
                 Color border=on?p.Accent:hover?ModernUI.ColorLerp(p.Line,p.Accent,0.65f):p.Line;
                 using(var path=RoundedTrayMenu.Shape(box,4))using(var brush=new SolidBrush(on?p.Accent:p.Surface))using(var pen=new Pen(border)){g.FillPath(brush,path);g.DrawPath(pen,path);}
-                if(on)using(var pen=new Pen(ModernUI.ContrastInk(p.Accent),Math.Max(1.7f,boxSize/8f))){pen.StartCap=pen.EndCap=LineCap.Round;pen.LineJoin=LineJoin.Round;g.DrawLines(pen,new[]{new PointF(box.Left+boxSize*0.23f,box.Top+boxSize*0.5f),new PointF(box.Left+boxSize*0.43f,box.Top+boxSize*0.7f),new PointF(box.Left+boxSize*0.79f,box.Top+boxSize*0.3f)});}
+                if(on)using(var pen=new Pen(p.OnAccent,Math.Max(1.7f,boxSize/8f))){pen.StartCap=pen.EndCap=LineCap.Round;pen.LineJoin=LineJoin.Round;g.DrawLines(pen,new[]{new PointF(box.Left+boxSize*0.23f,box.Top+boxSize*0.5f),new PointF(box.Left+boxSize*0.43f,box.Top+boxSize*0.7f),new PointF(box.Left+boxSize*0.79f,box.Top+boxSize*0.3f)});}
             }else{
-                int pad=Math.Max(4,(int)Math.Round(5*(DeviceDpi/96f)));
+                int pad=Math.Max(4,(int)Math.Round(5*(UI.ScaleFor(this))));
+                cellFont = cellFont ?? Font;
                 rect.Inflate(-pad,0);
                 if(rect.Width<=0)return;
-                var flags=TextFormatFlags.EndEllipsis|TextFormatFlags.NoPrefix;
+                bool path = !multiline && value != null && value.Length > 2 &&
+                    ((value[1] == ':' && (value[2] == '\\' || value[2] == '/')) || value.StartsWith(@"\\", StringComparison.Ordinal));
+                var flags = TextFormatFlags.NoPrefix | (path ? TextFormatFlags.PathEllipsis : TextFormatFlags.EndEllipsis);
                 if(multiline){
                     flags|=TextFormatFlags.WordBreak|TextFormatFlags.TextBoxControl;
-                    int h=TextRenderer.MeasureText(g,value,Font,new Size(rect.Width,Int32.MaxValue),flags).Height;
+                    int h=TextRenderer.MeasureText(g,value,cellFont,new Size(rect.Width,Int32.MaxValue),flags).Height;
                     rect.Y+=Math.Max(0,(rect.Height-h)/2);
                     rect.Height=Math.Min(h,rect.Height);
                 }else flags|=TextFormatFlags.VerticalCenter|TextFormatFlags.SingleLine;
-                TextRenderer.DrawText(g,value,Font,rect,text,flags);
+                TextRenderer.DrawText(g,value,cellFont,rect,text,flags);
             }
         }
         protected override void OnPaint(PaintEventArgs e){
             base.OnPaint(e);PaintFlatCells(e.Graphics);UpdateThumb();if(Width<24||Height<24)return;var palette=Tag as Palette??Palette.Find("浅樱粉");e.Graphics.SmoothingMode=SmoothingMode.AntiAlias;
-            int radius=Math.Max(4,(int)Math.Round(10*(DeviceDpi/96f)));
+            int radius=Math.Max(4,(int)Math.Round(10*(UI.ScaleFor(this))));
             using(var shape=RoundedTrayMenu.Shape(new Rectangle(0,0,Width-1,Height-1),radius)){
                 using(var corners=new Region(ClientRectangle)){corners.Exclude(shape);using(var brush=new SolidBrush(Parent==null?palette.Background:Parent.BackColor))e.Graphics.FillRegion(brush,corners);}
                 using(var pen=new Pen(palette.Line))e.Graphics.DrawPath(pen,shape);
@@ -290,7 +381,7 @@ namespace Xiaolu.Desktop {
         readonly RoundedGrid grid;internal VScrollBar Native;bool dragging,hover;int grab;
         internal GridScrollThumb(RoundedGrid owner){grid=owner;TabStop=false;SetStyle(ControlStyles.UserPaint|ControlStyles.AllPaintingInWmPaint|ControlStyles.OptimizedDoubleBuffer,true);}
         int Limit {get{return Native==null?0:Math.Max(Native.Minimum,Native.Maximum-Native.LargeChange+1);}}
-        int ThumbWidth {get{return Math.Max(6,(int)Math.Round(6*DeviceDpi/96.0));}}
+        int ThumbWidth {get{return Math.Max(6,(int)Math.Round(6*UI.ScaleFor(this)));}}
         Rectangle Thumb {
             get{int track=Math.Max(1,Height-12),w=Math.Min(Width-2,ThumbWidth);int size=Native==null?track:Math.Min(track,Math.Max(28,(int)((long)track*Native.LargeChange/Math.Max(1,Native.Maximum-Native.Minimum+1))));
                 int top=6+(Native==null||Limit<=Native.Minimum?0:(int)((long)(track-size)*(Native.Value-Native.Minimum)/(Limit-Native.Minimum)));

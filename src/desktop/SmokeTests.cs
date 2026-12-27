@@ -309,7 +309,7 @@ namespace Xiaolu.Desktop {
         }
         void CheckScriptOverlayUi(string folder){
             Preferences.ScriptOverlayExcludeCapture=true;
-            var hud=scriptOverlayForm=new ScriptOverlayForm(Preferences,CurrentPalette,Icon,true,SyncScriptOverlayState,restoreLastScript:false);
+            var hud=scriptOverlayForm=new ScriptOverlayForm(Preferences,CurrentPalette,Icon,true,SyncScriptOverlayState,restoreLastScript:false,offlineLayout:true);
             var doc=ScriptParser.ParseLines(new[]{
                 "第1集",
                 "Perla（OS）：我叫Perla……",
@@ -346,15 +346,21 @@ namespace Xiaolu.Desktop {
             Application.DoEvents();
             Check(hud.BilingualDisplay&&hud.TranslationVisible&&hud.Height>enHeight,"bilingual mode displays both Zh and En even on Chinese OCR");
             hud.SetFocusMode(true);
-            hud.Width=260;
+            // Compare the same cue in the same mode. The normal toolbar may occupy two rows.
+            hud.Width=UI.Px(hud,540);
             hud.ApplyMonitorStatus(new ScriptOcrStatus{State=ScriptWatchState.Matched,OcrText="Boss, why couldn't I reach you for so long?",Match=ScriptFuzzyMatcher.Match("Boss, why couldn't I reach you for so long?",doc.Lines,"第1集")});
             Application.DoEvents();
-            Check(hud.FocusMode&&hud.VisibleTopBarControlCountForTest==2&&hud.Width==260&&hud.Height>enHeight,"focus mode keeps only Settings/Close, allows 260px narrow width and wraps lines");
+            int wideFocusHeight=hud.Height;
+            hud.Width=UI.Px(hud,260);
+            Application.DoEvents();
             CaptureWindow(hud,Path.Combine(folder,"script-hud-focus.png"));
+            Check(hud.FocusMode&&hud.VisibleTopBarControlCountForTest==2,"focus mode keeps only Settings/Close");
+            Check(hud.Width==UI.Px(hud,260),"focus mode allows 260 logical pixels");
+            Check(hud.TranslationVisible&&hud.Height>wideFocusHeight,"narrow focus mode wraps bilingual lines: "+wideFocusHeight+" to "+hud.Height);
             hud.SetFocusMode(false);
             hud.SetBilingualMode(false);
             Application.DoEvents();
-            Check(!hud.FocusMode&&hud.VisibleTopBarControlCountForTest==9&&hud.Width>=628,"exiting focus mode restores full toolbar");
+            Check(!hud.FocusMode&&hud.VisibleTopBarControlCountForTest==9&&hud.Width==widened,"exiting focus mode restores full toolbar");
 
             // Full-episode floating preview window: gap detection + live status sync
             hud.TogglePreviewWindow();

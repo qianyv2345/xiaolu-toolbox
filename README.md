@@ -2,6 +2,10 @@
 
 面向短剧与影视后期剪辑的 Windows 桌面效率工具箱。把达芬奇批量操作、星酱声幕联动、高质量录屏、剪映批量字幕与文件整理集中在一个界面里，支持五套主题与关闭窗口托盘驻留。
 
+当前分支包含基于 v7.5.9 的桌面工作台优化。鼠标停在侧栏或「查找工具」上可查看快捷键。按 Ctrl+K 查找工具，按 Ctrl+1 至 Ctrl+7 切换模块，在达芬奇时间线页按 Ctrl+F 搜索。详见[工作台结构、构建与验证](docs/DESKTOP_WORKSPACE.md)。下方正式版下载信息继续指向已发布版本。
+
+在主窗口按 Ctrl+K 搜索「全集预览」就能导入或拖入剧本。剧本对照悬浮窗较窄时自动排成两行。在达芬奇中打开选定集数的时间线后，搜索「字幕核对」，用「仅看待复核」逐条对照剧本和字幕。点击时间码可定位播放头。核对不会写入字幕。
+
 ## 核心功能
 
 - **达芬奇工具箱**（需 Resolve Studio）：时间线批量改名／复制、按拆集表处理、轨道开关分组、批量渲染（含分轨 WAV）、批量导出（DRT／SRT／素材）、素材上轨、当前帧接片尾及多目录自动同步。
@@ -60,10 +64,10 @@
 
 界面修改请先阅读 [UI 开发规范](docs/UI_SPEC.md)。
 
-在 Windows x64 上使用 Python 3 和 .NET Framework 编译器构建。用 v7.0 完整包复用经过校验的运行库时，可在仓库根目录的 64 位 Windows PowerShell 中执行以下命令。首次构建会准备 Windows 资源管理器扩展所需的工具链。
+在 Windows x64 上使用 Python 3.9 或更新版本和 .NET Framework 编译器。先核对 v7.5.9 正式版压缩包的 SHA-256，再解压到独立目录。以下命令在仓库根目录运行，复用已有的剪映、OBS 和资源管理器组件。
 
 ```powershell
-$bundle = Read-Host '请输入已解压的 v7.0 完整包文件夹路径'
+$bundle = Read-Host '请输入已解压的 v7.5.9 正式版文件夹路径'
 $exe = (Get-Item -LiteralPath (Join-Path $bundle '小鹿的妙妙工具箱.exe')).FullName
 $cache = New-Item -ItemType Directory -Force -Path 'work/obs-payload'
 $payload = Join-Path $cache.FullName 'obs-payload-slim.zip'
@@ -74,9 +78,11 @@ if (-not (Test-Path -LiteralPath $payload)) {
         try { $stream.CopyTo($outFile) } finally { $outFile.Dispose() }
     } finally { $stream.Dispose() }
 }
-python build/build_desktop.py --jianying-runtime (Join-Path $bundle 'jianying-runtime')
+python build/build_desktop.py --jianying-runtime (Join-Path $bundle 'jianying-runtime') `
+    --explorer-runtime (Join-Path $bundle 'shell-extension') `
+    --output 'outputs/current/小鹿的妙妙工具箱_剧本对照优化版'
 ```
 
-默认生成 Windows 完整包和 ZIP，`--no-zip` 可跳过压缩。
+默认生成 Windows 完整包和 ZIP。省略 `--explorer-runtime` 时仍使用原有的本地扩展编译和签名流程。`--no-zip` 可跳过压缩。
 
 `outputs/current`、`outputs/archive` 及运行库、`work` 目录不随 Git 提交；源码位于 `src` 与 `plugins`。详见[项目状态](docs/PROJECT_STATUS.md)与[分支安排](docs/BRANCHES.md)。

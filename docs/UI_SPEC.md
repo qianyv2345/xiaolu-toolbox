@@ -41,6 +41,8 @@
 - 确认窗口依次呈现标题、必要事实、影响范围和按钮。按钮写“继续上轨”“取消”等具体动作，避免只写“是／否”。
 - 文件和文件夹选择器保留系统原生行为，不为统一圆角重做系统选择器。
 - 录屏悬浮球、胶囊和面板沿用已有拖动、命中区与工作区边界处理。拖动后松手不得触发录制，动画期间不得误触发重复开始／结束。
+- 剧本对照与全集台词预览采用便于压在画面上的深色底，强调色随主题切换。手动布局用 `UI.Px` 计算尺寸，用 `UI.FontPoints` 校正已有的 GDI 字体缩放。测量与绘制使用相同的文本边界。工具栏不足一行时分两行，专注模式可从齿轮菜单切换集数。
+- 「核对本集」沿用应用主题。表格保留时间码和核对结果，选中行的剧本、字幕、说明在下方并排。窄窗隐藏的分行数据放入字幕详情。整句缺失时说明定位的是邻近字幕。
 
 ### 缩放与空间不足
 
@@ -85,6 +87,7 @@
 | `Muted` | 次级说明、禁用文字 |
 | `Line` | 弱边框，不用于表格内部网格 |
 | `Accent` | 主操作、选中指示、焦点、交互反馈 |
+| `OnAccent` | 强调色实底上的白色文字、图标、焦点线和勾选标记 |
 | `Selection` | 选中行、悬停背景、强调色浅底 |
 
 | 主题 | 当前强调色 |
@@ -113,9 +116,17 @@
 
 ### 按钮
 
+侧栏各模块等距排列。标准模式间隔 8，紧凑模式间隔 5。侧栏及「查找工具」的快捷键放在悬停提示和可访问说明中，保留键盘操作。
+
+五套主题的主按钮在默认、悬停、按下和键盘聚焦时使用同一浅色前景。通过微调填充深浅反馈状态，禁用后切回弱化配色。
+
 一个操作区默认突出一个主操作；次要操作为表面色和弱边框，低优先级可无边框。删除、覆盖、清理与普通操作在颜色及文案上区分，说明对象；危险操作不能成为默认回车动作。
 
 提交后立即反馈真实执行状态、防止重复提交，停止／取消按业务能力保持可用。需要等当前条目结束才能停止时，明确显示等待状态。
+
+### 菜单
+
+复用 `RoundedTrayMenu`。菜单项更新后按字体、缩放和工作区重新测量，左侧对齐图标和勾选位置，右侧为子菜单箭头留出空间。长项在达到宽度上限时提供完整文字提示。保留原生键盘导航与菜单触发行为。
 
 ### 输入、下拉和复选框
 
@@ -206,12 +217,12 @@
 | 色板、按钮、表单工厂、表格创建 | `src/desktop/Widgets.cs`：`Palette`、`SoftButton`、`UI` |
 | 原生标题栏与窗口主题 | `src/desktop/WindowChrome.cs`：`ThemedForm`、`WindowChrome` |
 | 卡片、图标、焦点 | `src/desktop/ModernUI.cs` |
-| 输入、下拉、表格与表格滚动条 | `src/desktop/RoundedInputs.cs` |
+| 输入、下拉、表格与表格滚动条 | `src/desktop/RoundedInputs.cs`、`src/desktop/RoundedComboPopup.cs` |
 | 多行编辑与滚动条 | `src/desktop/RoundedTextArea.cs` |
 | 复选框和进度 | `src/desktop/SoftCheckBox.cs`、`src/desktop/SoftProgressBar.cs` |
 | 切页、导航、动画开关 | `src/desktop/Navigation.cs` |
-| 托盘菜单 | `src/desktop/Tray.cs` |
-| 主窗骨架、主题切换 | `src/desktop/MainForm.cs` |
+| 托盘与弹出菜单 | `src/desktop/Tray.cs`、`src/desktop/PopupMenuRenderer.cs`、`src/desktop/PopupMenuScroll.cs` |
+| 主窗骨架、主题切换 | `src/desktop/MainForm.cs`、`src/desktop/DesktopShell.cs` |
 | 录屏悬浮形态 | `src/desktop/CaptureFloatingWindow.cs` |
 
 自绘使用双缓冲和局部失效更新，正确清理圆角外背景。字体、画刷、画笔、Region、图像、定时器及事件订阅明确归属并及时释放，不每帧积累 GDI 对象。修改共享组件时检查引用页面，不另建重复体系。

@@ -13,7 +13,7 @@ namespace Xiaolu.Desktop {
         internal SoftCheckBox(){SetStyle(ControlStyles.UserPaint|ControlStyles.AllPaintingInWmPaint|ControlStyles.OptimizedDoubleBuffer|ControlStyles.ResizeRedraw,true);Cursor=Cursors.Hand;}
         void UpdateHover(bool enter){
             targetHover=enter?1f:0f;
-            if(!NavigationEffects.Enabled){hoverRatio=hoverFrom=targetHover;if(hoverTimer!=null)hoverTimer.Stop();Invalidate();return;}
+            if(!Enabled||!NavigationEffects.Enabled){hoverRatio=hoverFrom=targetHover;if(hoverTimer!=null)hoverTimer.Stop();Invalidate();return;}
             if(Math.Abs(hoverRatio-targetHover)<0.001f)return;
             hoverFrom=hoverRatio;
             if(hoverWatch==null)hoverWatch=new System.Diagnostics.Stopwatch();
@@ -38,7 +38,7 @@ namespace Xiaolu.Desktop {
             Color border=!Enabled?p.Muted:selected?p.Accent:ModernUI.ColorLerp(p.Line,p.Accent,hoverRatio);
             using(var path=RoundedTrayMenu.Shape(box,4))using(var brush=new SolidBrush(fill))using(var pen=new Pen(border,1)){g.FillPath(brush,path);g.DrawPath(pen,path);}
             if(selected){
-                Color ink=!Enabled?p.Muted:(p.Accent.R*0.2126+p.Accent.G*0.7152+p.Accent.B*0.0722>170?Color.FromArgb(32,36,45):Color.White);
+                Color ink=Enabled?p.OnAccent:p.Muted;
                 using(var pen=new Pen(ink,Math.Max(1.7f,size/8f))){pen.StartCap=pen.EndCap=LineCap.Round;pen.LineJoin=LineJoin.Round;
                     if(CheckState==CheckState.Indeterminate)g.DrawLine(pen,box.Left+size*.27f,box.Top+size*.5f,box.Left+size*.73f,box.Top+size*.5f);
                     else g.DrawLines(pen,new[]{new PointF(box.Left+size*.23f,box.Top+size*.5f),new PointF(box.Left+size*.43f,box.Top+size*.7f),new PointF(box.Left+size*.79f,box.Top+size*.3f)});
@@ -48,7 +48,19 @@ namespace Xiaolu.Desktop {
             TextRenderer.DrawText(g,Text,Font,textRect,Enabled?p.Text:p.Muted,TextFormatFlags.Left|TextFormatFlags.VerticalCenter|TextFormatFlags.SingleLine|TextFormatFlags.NoPadding|(ShowKeyboardCues?TextFormatFlags.Default:TextFormatFlags.HidePrefix));
             if(Focused&&ShowFocusCues)ModernUI.DrawKeyboardFocus(g,ClientRectangle,p.Accent,1);
         }
-        void FitAutoSize(){if(AutoSize)MinimumSize=GetPreferredSize(Size.Empty);}
+        // TextRenderer already measures the font in device pixels. A stored
+        // minimum from the design pass must not be scaled a second time.
+        protected override void ScaleControl(SizeF factor, BoundsSpecified specified) {
+            if (AutoSize) MinimumSize = Size.Empty;
+            base.ScaleControl(factor, specified);
+            FitAutoSize();
+        }
+        void FitAutoSize() {
+            if (!AutoSize) return;
+            Size preferred = GetPreferredSize(Size.Empty);
+            if (MinimumSize != preferred) MinimumSize = preferred;
+            if (Size != preferred) Size = preferred;
+        }
         protected override void OnAutoSizeChanged(EventArgs e){base.OnAutoSizeChanged(e);FitAutoSize();}
         protected override void OnFontChanged(EventArgs e){base.OnFontChanged(e);FitAutoSize();}
         protected override void OnTextChanged(EventArgs e){base.OnTextChanged(e);FitAutoSize();}
@@ -57,7 +69,7 @@ namespace Xiaolu.Desktop {
         protected override void OnVisibleChanged(EventArgs e){base.OnVisibleChanged(e);if(!Visible){if(hoverTimer!=null)hoverTimer.Stop();hoverRatio=hoverFrom=targetHover=0;}}
         protected override void Dispose(bool disposing){if(disposing&&hoverTimer!=null){hoverTimer.Dispose();hoverTimer=null;}base.Dispose(disposing);}
         protected override void OnCheckedChanged(EventArgs e){base.OnCheckedChanged(e);Invalidate();}
-        protected override void OnEnabledChanged(EventArgs e){base.OnEnabledChanged(e);Invalidate();}
+        protected override void OnEnabledChanged(EventArgs e){base.OnEnabledChanged(e);if(!Enabled)UpdateHover(false);Invalidate();}
         protected override void OnGotFocus(EventArgs e){base.OnGotFocus(e);Invalidate();}
         protected override void OnLostFocus(EventArgs e){base.OnLostFocus(e);Invalidate();}
         protected override void OnChangeUICues(UICuesEventArgs e){base.OnChangeUICues(e);Invalidate();}

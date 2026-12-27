@@ -37,7 +37,9 @@ namespace Xiaolu.Desktop {
             }
             entries=loaded;
         }
-        void Write(){SettingsFile.Write(file,Data.Serialize(Data.Map("schema",1,"tasks",entries)));}
+        void Write(List<Dictionary<string,object>> rows) {
+            SettingsFile.Write(file, Data.Serialize(Data.Map("schema", 1, "tasks", rows)));
+        }
         internal string Begin(string action,string project,string projectName,object args){
             if(!Supports(action))return null;
             lock(gate){
@@ -50,8 +52,14 @@ namespace Xiaolu.Desktop {
                         row["ids"]=ids;row["rules"]=Data.Parse(Data.Serialize(Data.Get(args,"rules")??Data.Map()));
                         if(Data.Bool(args,"current")||Data.Bool(args,"all"))row["ids"]=new string[0];
                     }
-                    entries.Insert(0,row);if(entries.Count>100)entries.RemoveRange(100,entries.Count-100);
-                    Write();Notice="";return key;
+                    // Only commit the eviction and the new running record if
+                    // the write succeeds. A locked history file must be retryable.
+                    var next = new List<Dictionary<string,object>>(100) { row };
+                    next.AddRange(entries.Take(99));
+                    Write(next);
+                    entries = next;
+                    Notice = "";
+                    return key;
                 }catch(Exception ex){Notice="任务历史未能保存。"+ex.Message;return null;}
             }
         }
@@ -75,7 +83,7 @@ namespace Xiaolu.Desktop {
                         String.Join(" · ",new[]{Data.Text(r,"name"),Data.Text(r,"message"),Data.Text(r,"jobId")}.Where(s=>s!="")),360)).Where(s=>s!="").ToArray();
                     row["detail"]=String.Join(Environment.NewLine,details);row["resultCount"]=results.Length;
                     row["finished"]=DateTime.Now.ToString("o");row["state"]=state;row["message"]=Short(message,1600);
-                    Write();Notice="";
+                    Write(entries);Notice="";
                 }catch(Exception ex){Notice="任务结果未能写入历史。"+ex.Message;}
             }
         }

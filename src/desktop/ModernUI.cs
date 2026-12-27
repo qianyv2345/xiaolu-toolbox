@@ -53,9 +53,6 @@ namespace Xiaolu.Desktop {
                 (int)(c1.B + (c2.B - c1.B) * t)
             );
         }
-        internal static Color ContrastInk(Color bg) {
-            return (0.2126 * bg.R + 0.7152 * bg.G + 0.0722 * bg.B) >= 155.0 ? Color.FromArgb(24, 30, 42) : Color.White;
-        }
         internal static float CubicOut(double elapsedMs, double durationMs) {
             if (durationMs <= 0) return 1f;
             double t = Math.Max(0.0, Math.Min(1.0, elapsedMs / durationMs));
@@ -121,7 +118,7 @@ namespace Xiaolu.Desktop {
             e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
             e.Graphics.Clear(Parent == null ? p.Background : Parent.BackColor);
             Rectangle rect = new Rectangle(0, 0, Width - 1, Height - 1);
-            float scale = DeviceDpi / 96f;
+            float scale = UI.ScaleFor(this);
             int scaledRadius = Math.Max(4, (int)Math.Round(Radius * scale));
             if (rect.Width <= scaledRadius * 2 || rect.Height <= scaledRadius * 2) return;
             Color bg = HoverEffect ? ModernUI.ColorLerp(p.Surface, p.Selection, hoverRatio * 0.55f) : p.Surface;
@@ -160,7 +157,7 @@ namespace Xiaolu.Desktop {
         }
         internal void FitWidth() {
             if (!AutoFit) return;
-            float scale = DeviceDpi / 96f;
+            float scale = UI.ScaleFor(this);
             int dotSize = Math.Max(6, (int)Math.Round(6 * scale));
             int dotX = Math.Max(8, (int)Math.Round(10 * scale));
             int gap = Math.Max(5, (int)Math.Round(6 * scale));
@@ -195,11 +192,11 @@ namespace Xiaolu.Desktop {
                 bgColor = Color.FromArgb(isDark ? 48 : 26, dotColor);
                 borderColor = Color.FromArgb(isDark ? 95 : 70, dotColor);
             } else {
-                dotColor = p.Muted; textColor = p.Muted; bgColor = p.ChromeSurface; borderColor = p.Line;
+                dotColor = p.Muted; textColor = p.SecondaryText; bgColor = p.ChromeSurface; borderColor = p.Line;
             }
             Rectangle rect = new Rectangle(0, 0, Width - 1, Height - 1);
             if (rect.Width < 4 || rect.Height < 4) return;
-            float scale = DeviceDpi / 96f;
+            float scale = UI.ScaleFor(this);
             int radius = Math.Max(4, Math.Min((Height - 2) / 2, (int)Math.Round((Height - 1) / 2f)));
             using (var path = RoundedTrayMenu.Shape(rect, radius)) {
                 using (var brush = new SolidBrush(bgColor)) e.Graphics.FillPath(brush, path);
@@ -225,112 +222,4 @@ namespace Xiaolu.Desktop {
         }
     }
 
-    internal class ModernHomeCard : RoundCardPanel {
-        readonly OwnedIconFont iconFont=new OwnedIconFont();
-        Font titleFont,descriptionFont,hintFont;
-        string cardHint;
-        internal string CardIcon { get; set; }
-        internal string CardTitle { get{return AccessibleName;} set{AccessibleName=value;Invalidate();} }
-        internal string CardDescription { get{return AccessibleDescription;} set{AccessibleDescription=value;Invalidate();} }
-        internal string CardHint { get{return cardHint;} set{cardHint=value;Invalidate();} }
-        public ModernHomeCard() {
-            Radius = 16;
-            SetStyle(ControlStyles.Selectable,true);TabStop=true;AccessibleRole=AccessibleRole.PushButton;
-            Cursor = Cursors.Hand;
-            HoverEffect = true;
-            Height = 160;
-            Padding = new Padding(18, 16, 18, 16);
-        }
-        protected override void OnPaint(PaintEventArgs e) {
-            base.OnPaint(e);
-            var p = Palette ?? Xiaolu.Desktop.Palette.Find("浅樱粉");
-            e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
-
-            float scale = DeviceDpi / 96f;
-            int iconBoxSize = Math.Max(34, (int)Math.Round(48 * scale));
-            int boxRadius = Math.Max(8, (int)Math.Round(14 * scale));
-            int titleH = Math.Max(22, (int)Math.Round(28 * scale));
-            int titleTop = Padding.Top + Math.Max(2, (int)Math.Round(2 * scale));
-            int boxY = titleTop + Math.Max(0, (int)Math.Round(4 * scale));
-            Rectangle iconBox = new Rectangle(Padding.Left, boxY, iconBoxSize, iconBoxSize);
-            using (var boxPath = RoundedTrayMenu.Shape(iconBox, boxRadius)) {
-                Color hoverSelection = ModernUI.ColorLerp(p.Selection, p.Accent, 0.18f * hoverRatio);
-                Color g1 = hoverSelection;
-                Color g2 = ModernUI.ColorLerp(p.Surface, hoverSelection, 0.72f);
-                using (var brush = new LinearGradientBrush(iconBox, g1, g2, 135f)) e.Graphics.FillPath(brush, boxPath);
-                int borderAlpha = (int)Math.Round(130 + 95 * hoverRatio);
-                using (var pen = new Pen(Color.FromArgb(borderAlpha, p.Accent), 1f + 0.35f * hoverRatio)) e.Graphics.DrawPath(pen, boxPath);
-            }
-            if (!String.IsNullOrEmpty(CardIcon)) {
-                var icFont=iconFont.Get(19);
-                TextRenderer.DrawText(e.Graphics, CardIcon, icFont, iconBox, p.Accent, TextFormatFlags.NoPadding | TextFormatFlags.VerticalCenter | TextFormatFlags.HorizontalCenter | TextFormatFlags.SingleLine);
-            }
-
-            int textX = Padding.Left + iconBoxSize + Math.Max(12, (int)Math.Round(16 * scale));
-            int rightEdge = Width - Padding.Right;
-            int textWidth = rightEdge - textX;
-            if (textWidth < 10) return;
-
-            int chevSize = Math.Max(16, (int)Math.Round(20 * scale));
-            int chevShift = (int)Math.Round(3 * scale * hoverRatio);
-            Rectangle chevRect = new Rectangle(rightEdge - chevSize + chevShift, titleTop, chevSize, titleH);
-            Color chevColor = ModernUI.ColorLerp(Color.FromArgb(145, p.Muted.R, p.Muted.G, p.Muted.B), p.Accent, hoverRatio);
-            TextRenderer.DrawText(e.Graphics, Icons.ChevronRight, iconFont.Get(11), chevRect, chevColor, TextFormatFlags.NoPadding | TextFormatFlags.VerticalCenter | TextFormatFlags.HorizontalCenter | TextFormatFlags.SingleLine);
-
-            Color titleColor = ModernUI.ColorLerp(p.Text, p.Accent, hoverRatio * 0.65f);
-            if(titleFont==null)titleFont=new Font(Font.FontFamily,12.5f,FontStyle.Bold);
-            int titleW = Math.Max(10, textWidth - chevSize - Math.Max(6, (int)Math.Round(8 * scale)));
-            TextRenderer.DrawText(e.Graphics, CardTitle ?? "", titleFont, new Rectangle(textX, titleTop, titleW, titleH), titleColor, TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
-
-            if(descriptionFont==null)descriptionFont=new Font(Font.FontFamily,9.5f);
-            int descTop = titleTop + Math.Max(26, (int)Math.Round(30 * scale));
-            int footerH = String.IsNullOrEmpty(cardHint) ? 0 : Math.Max(28, (int)Math.Round(34 * scale));
-            int descHeight = Math.Max(28, Height - descTop - Padding.Bottom - footerH);
-            TextRenderer.DrawText(e.Graphics, CardDescription ?? "", descriptionFont, new Rectangle(textX, descTop, textWidth, descHeight), p.Muted, TextFormatFlags.Top | TextFormatFlags.WordBreak | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
-
-            if (!String.IsNullOrEmpty(cardHint)) {
-                int chipH = Math.Max(20, (int)Math.Round(22 * scale));
-                int chipY = Height - Padding.Bottom - chipH;
-                int dividerY = chipY - Math.Max(6, (int)Math.Round(8 * scale));
-                if (dividerY > descTop + 18) {
-                    Color divColor = ModernUI.ColorLerp(Color.FromArgb(120, p.Line.R, p.Line.G, p.Line.B), Color.FromArgb(150, p.Accent.R, p.Accent.G, p.Accent.B), hoverRatio * 0.45f);
-                    using (var pen = new Pen(divColor, 1f)) e.Graphics.DrawLine(pen, textX, dividerY, rightEdge, dividerY);
-                }
-                if (hintFont == null) hintFont = new Font(Font.FontFamily, 8.2f);
-                string[] parts = cardHint.Split(new[] { '·' }, StringSplitOptions.RemoveEmptyEntries);
-                int chipX = textX;
-                int chipGap = Math.Max(5, (int)Math.Round(6 * scale));
-                int chipPadX = Math.Max(8, (int)Math.Round(10 * scale));
-                int chipRad = Math.Max(5, (int)Math.Round(7 * scale));
-                Color chipBg = ModernUI.ColorLerp(p.ChromeSurface, p.Selection, 0.25f + 0.35f * hoverRatio);
-                Color chipBorder = ModernUI.ColorLerp(Color.FromArgb(135, p.Line.R, p.Line.G, p.Line.B), Color.FromArgb(145, p.Accent.R, p.Accent.G, p.Accent.B), hoverRatio * 0.6f);
-                Color chipText = ModernUI.ColorLerp(p.Muted, p.Text, hoverRatio * 0.5f);
-                for (int i = 0; i < parts.Length; i++) {
-                    string tag = parts[i].Trim();
-                    if (tag.Length == 0) continue;
-                    Size sz = TextRenderer.MeasureText(e.Graphics, tag, hintFont, new Size(rightEdge - chipX, chipH), TextFormatFlags.NoPadding | TextFormatFlags.SingleLine);
-                    int chipW = sz.Width + chipPadX * 2;
-                    if (chipX + chipW > rightEdge) break;
-                    Rectangle chipRect = new Rectangle(chipX, chipY, chipW, chipH);
-                    using (var path = RoundedTrayMenu.Shape(chipRect, chipRad)) {
-                        using (var br = new SolidBrush(chipBg)) e.Graphics.FillPath(br, path);
-                        using (var pen = new Pen(chipBorder, 1f)) e.Graphics.DrawPath(pen, path);
-                    }
-                    TextRenderer.DrawText(e.Graphics, tag, hintFont, chipRect, chipText, TextFormatFlags.NoPadding | TextFormatFlags.VerticalCenter | TextFormatFlags.HorizontalCenter | TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix);
-                    chipX += chipW + chipGap;
-                }
-            }
-            if(Focused&&ShowFocusCues)ModernUI.DrawKeyboardFocus(e.Graphics,ClientRectangle,p.Accent,7);
-        }
-        protected override void OnKeyDown(KeyEventArgs e){
-            if(e.KeyCode==Keys.Enter||e.KeyCode==Keys.Space){OnClick(EventArgs.Empty);e.Handled=true;e.SuppressKeyPress=true;}base.OnKeyDown(e);
-        }
-        protected override void OnGotFocus(EventArgs e){base.OnGotFocus(e);Invalidate();}
-        protected override void OnLostFocus(EventArgs e){base.OnLostFocus(e);Invalidate();}
-        protected override void OnChangeUICues(UICuesEventArgs e){base.OnChangeUICues(e);Invalidate();}
-        protected override void OnMouseDown(MouseEventArgs e){if(e.Button==MouseButtons.Left)Focus();base.OnMouseDown(e);}
-        protected override void OnFontChanged(EventArgs e){ClearTextFonts();base.OnFontChanged(e);}
-        void ClearTextFonts(){if(titleFont!=null){titleFont.Dispose();titleFont=null;}if(descriptionFont!=null){descriptionFont.Dispose();descriptionFont=null;}if(hintFont!=null){hintFont.Dispose();hintFont=null;}}
-        protected override void Dispose(bool disposing){if(disposing){iconFont.Dispose();ClearTextFonts();}base.Dispose(disposing);}
-    }
 }

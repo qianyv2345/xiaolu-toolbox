@@ -7,6 +7,83 @@ using System.Windows.Forms;
 
 namespace Xiaolu.Desktop {
     internal class ThemedForm:Form {
+        bool layoutPrepared, moving, fitting, fitQueued;
+        Rectangle fittedArea;
+        Size required, unconstrained;
+        internal bool LayoutPrepared { get { return layoutPrepared; } }
+
+        // Programmatically built forms have no designer AutoScaleDimensions.
+        // Scale the finished tree exactly once, before first display.
+        protected void PrepareDesktopLayout() {
+            if (layoutPrepared) return;
+            layoutPrepared = true;
+            Size designSize = Size, designMinimum = MinimumSize, designMaximum = MaximumSize;
+            float scale = UI.ScaleFor(this);
+            if (scale != 1f) Scale(new SizeF(scale, scale));
+            required = new Size(UI.Px(this, designMinimum.Width), UI.Px(this, designMinimum.Height));
+            if (!designMaximum.IsEmpty)
+                MaximumSize = new Size(UI.Px(this, designMaximum.Width), UI.Px(this, designMaximum.Height));
+            unconstrained = new Size(UI.Px(this, designSize.Width), UI.Px(this, designSize.Height));
+            FitToArea(Screen.FromControl(Owner ?? this).WorkingArea, false);
+        }
+
+        // The application is system-DPI aware. On a portrait display the usable
+        // work area can still be narrower than the already scaled minimum.
+        // Fit after the drag, without re-scaling fonts or fighting the pointer.
+        void FitToArea(Rectangle area, bool place) {
+            if (fitting || area.IsEmpty || WindowState != FormWindowState.Normal) return;
+            fitting = true;
+            try {
+                fittedArea = area;
+                Size preferred = unconstrained.IsEmpty ? Size : unconstrained;
+                MinimumSize = new Size(Math.Min(required.Width, area.Width), Math.Min(required.Height, area.Height));
+                Size = new Size(Math.Min(preferred.Width, area.Width), Math.Min(preferred.Height, area.Height));
+                unconstrained = Size == preferred ? Size.Empty : preferred;
+                if (place) {
+                    Location = new Point(Math.Max(area.Left, Math.Min(Left, area.Right - Width)),
+                        Math.Max(area.Top, Math.Min(Top, area.Bottom - Height)));
+                }
+                if (!(this is MainForm) && required != MinimumSize && Controls.Count == 1 &&
+                    Controls[0].Dock == DockStyle.Fill && Controls[0] is TableLayoutPanel) {
+                    var layout = Controls[0];
+                    var viewport = new LayoutViewport(layout) { BackColor = BackColor };
+                    Controls.Add(viewport);
+                    viewport.SetContentMinimum(new Size(
+                        Math.Max(0, required.Width - (Width - ClientSize.Width) - Padding.Horizontal),
+                        Math.Max(0, required.Height - (Height - ClientSize.Height) - Padding.Vertical)));
+                }
+            } finally { fitting = false; }
+        }
+
+        protected override void SetVisibleCore(bool value) {
+            if (value) PrepareDesktopLayout();
+            base.SetVisibleCore(value);
+        }
+        protected override void OnShown(EventArgs e) {
+            if (layoutPrepared) FitToArea(Screen.FromControl(this).WorkingArea, true);
+            base.OnShown(e);
+        }
+        protected override void OnResizeBegin(EventArgs e) {
+            moving = true;
+            base.OnResizeBegin(e);
+        }
+        protected override void OnResizeEnd(EventArgs e) {
+            moving = false;
+            base.OnResizeEnd(e);
+            CheckWorkArea();
+        }
+        protected override void OnLocationChanged(EventArgs e) {
+            base.OnLocationChanged(e);
+            if (moving || fitting || fitQueued || !layoutPrepared || !Visible || !IsHandleCreated || Disposing) return;
+            fitQueued = true;
+            BeginInvoke(new Action(() => { fitQueued = false; CheckWorkArea(); }));
+        }
+        void CheckWorkArea() {
+            if (IsDisposed || Disposing || !Visible || moving || fitting || WindowState != FormWindowState.Normal) return;
+            var area = Screen.FromControl(this).WorkingArea;
+            if (area != fittedArea) FitToArea(area, true);
+        }
+
         internal Palette WindowPalette;internal int CaptionThemeResult=-1;
         internal void ApplyWindowTheme(Palette palette){WindowPalette=palette;if(IsHandleCreated)CaptionThemeResult=WindowChrome.Apply(Handle,palette);}
         protected override void OnHandleCreated(EventArgs e){base.OnHandleCreated(e);if(WindowPalette!=null)CaptionThemeResult=WindowChrome.Apply(Handle,WindowPalette);}

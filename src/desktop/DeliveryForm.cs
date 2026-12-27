@@ -170,7 +170,7 @@ namespace Xiaolu.Desktop {
                     dual.Enabled=matchFirst.Enabled=grid.Enabled=first.Enabled=pickFirst.Enabled=quality.Enabled=mergeMode.Enabled=free;
                     foreach(var box in mergeBoxes.Values)box.Enabled=free&&mergeMode.Checked;
                     matchSecond.Enabled=secondRow.Enabled=free&&dual.Checked;grid.Columns["second"].Visible=dual.Checked;
-                    secondRow.Visible=dual.Checked;layout.RowStyles[4].Height=dual.Checked?(int)Math.Round(46*dialog.DeviceDpi/96f):0;
+                    secondRow.Visible=dual.Checked;layout.RowStyles[4].Height=dual.Checked?UI.RowHeight(dialog,46):0;
                     preset.Enabled=free&&r.Render;presetLabel.Enabled=r.Render;
                     track.Enabled=blank.Enabled=free&&rows.Any(x=>x.key=="srt"&&x.enabled);
                     start.Enabled=free&&!submitted&&Timelines.Count>0&&rows.Any(x=>x.enabled);

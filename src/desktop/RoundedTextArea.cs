@@ -47,7 +47,7 @@ namespace Xiaolu.Desktop {
         internal void ApplyPalette(Palette palette){Palette=palette;Editor.BackColor=palette.Surface;Editor.ForeColor=palette.Text;thumb.Invalidate();Invalidate();}
         protected override void OnLayout(LayoutEventArgs e){
             base.OnLayout(e);if(Editor==null||thumb==null)return;
-            float scale=DeviceDpi/96f;
+            float scale=UI.ScaleFor(this);
             int padX=Math.Max(8,(int)Math.Round(11*scale)),padY=Math.Max(5,(int)Math.Round(8*scale)),railW=Math.Max(12,(int)Math.Round(16*scale)),railGap=Math.Max(4,(int)Math.Round(5*scale));
             // Reserve the narrow rail even when empty so wrapping never jumps.
             Editor.SetBounds(padX,padY,Math.Max(1,Width-padX*2-railW),Math.Max(1,Height-padY*2));
@@ -57,7 +57,7 @@ namespace Xiaolu.Desktop {
         protected override void OnPaint(PaintEventArgs e){
             var p=Palette??Xiaolu.Desktop.Palette.Find("浅樱粉");e.Graphics.Clear(Parent==null?p.Background:Parent.BackColor);e.Graphics.SmoothingMode=SmoothingMode.AntiAlias;
             if(Width<3||Height<3)return;
-            int radius=Math.Max(4,(int)Math.Round(9*(DeviceDpi/96f)));
+            int radius=Math.Max(4,(int)Math.Round(9*(UI.ScaleFor(this))));
             Color border=ContainsFocus?p.Accent:ModernUI.ColorLerp(p.Line,p.Accent,hoverRatio*0.55f);
             using(var shape=RoundedTrayMenu.Shape(new Rectangle(0,0,Width-1,Height-1),radius))using(var fill=new SolidBrush(p.Surface))using(var pen=new Pen(border,ContainsFocus?1.5f:1f)){
                 e.Graphics.FillPath(fill,shape);e.Graphics.DrawPath(pen,shape);
@@ -67,7 +67,7 @@ namespace Xiaolu.Desktop {
             readonly RoundedTextArea owner;bool dragging,hover;int grab;
             internal TextScrollThumb(RoundedTextArea area){owner=area;TabStop=false;SetStyle(ControlStyles.UserPaint|ControlStyles.AllPaintingInWmPaint|ControlStyles.OptimizedDoubleBuffer,true);}
             internal Rectangle Thumb {
-                get{int track=Math.Max(1,Height-12),w=Math.Min(Width-2,Math.Max(6,(int)Math.Round(6*DeviceDpi/96.0))),size=Math.Min(track,Math.Max(20,(int)((long)track*owner.Editor.VisibleLines/Math.Max(1,owner.Editor.LineCount))));
+                get{int track=Math.Max(1,Height-12),w=Math.Min(Width-2,Math.Max(6,(int)Math.Round(6*UI.ScaleFor(this)))),size=Math.Min(track,Math.Max(20,(int)((long)track*owner.Editor.VisibleLines/Math.Max(1,owner.Editor.LineCount))));
                     int top=6+(owner.Editor.ScrollLimit==0?0:(int)((long)(track-size)*Math.Min(owner.Editor.ScrollLimit,owner.Editor.FirstLine)/owner.Editor.ScrollLimit));
                     return new Rectangle(Math.Max(1,(Width-w)/2),top,w,size);}
             }

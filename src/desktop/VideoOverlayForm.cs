@@ -212,7 +212,7 @@ namespace Xiaolu.Desktop {
                 apply.Enabled=idle&&token!="";
                 close.Enabled=markerTab.Enabled=idle;
                 details.Text=expanded?"轨道设置 ▾":"轨道设置 ▸";
-                float trackRowHeight=(float)Math.Round(48*dialog.DeviceDpi/96f);
+                float trackRowHeight=UI.RowHeight(dialog,48);
                 layout.RowStyles[2].Height=expanded&&video.Checked?trackRowHeight:0;
                 layout.RowStyles[3].Height=expanded&&image.Checked?trackRowHeight:0;
                 videoPosition.Visible=expanded&&video.Checked;

@@ -1,7 +1,65 @@
 from pathlib import Path
-import argparse,filecmp,hashlib,json,shutil,subprocess,sys,zipfile
+import argparse,filecmp,hashlib,json,shutil,subprocess,sys,tempfile,zipfile
 _build_dir=str(Path(__file__).resolve().parent)
 if _build_dir not in sys.path:sys.path.insert(0,_build_dir)
+
+# From qianyv2345/xiaolu-toolbox v7.5.9, xiaolu-toolbox-windows-v7.5.9.zip
+# SHA-256 93f8c8482f8d2f9a332acdd473783008e315e868ca52c061657ba97522401f69.
+# The DLL, signed MSIX, public certificate, script and logo are one release set.
+EXPLORER_759 = {
+    'Install-ExplorerMenu.ps1': (4602, '04b216ec728df419d168fd29f59ccc3e438670b9d140d88896196a8d6a63fb3f'),
+    'Logo.png': (103301, '09fc20a364f7282bf8330a491a53f75276676899eb09dad5c0607b5769278505'),
+    'XiaoluExplorer.cer': (745, '13257e5fbf20a20786cb39b6621cf46c0e79c98e68786c672b9b343eebfb8268'),
+    'XiaoluExplorer.msix': (3539, '439552851753001667ee7fae42736814f3fdaf9c77d43baa7e46d6d9e88335ef'),
+    'XiaoluExplorerCommand.dll': (235520, 'd5284a1a9fef08da2bd81dd522b6e81602a98acfa52f6940a3bb1b6154494d43'),
+}
+
+
+def read_explorer_runtime(source, out):
+    """Verify the entire release set before creating or modifying output files."""
+    source = source.resolve()
+    if source.is_relative_to(out) or out.is_relative_to(source):
+        raise ValueError('运行库和输出目录不能重叠，请用 --output 选择独立目录。')
+    entries = {p.name: p for p in source.iterdir()}
+    missing = EXPLORER_759.keys() - entries.keys()
+    unexpected = entries.keys() - EXPLORER_759.keys()
+    if missing:
+        raise ValueError('缺少文件：' + ', '.join(sorted(missing)))
+    if unexpected:
+        raise ValueError('包含 v7.5.9 清单以外的文件或目录：' + ', '.join(sorted(unexpected)))
+    verified = {}
+    for name, (size, digest) in EXPLORER_759.items():
+        path = entries[name]
+        if path.is_symlink() or not path.is_file():
+            raise ValueError('需要普通文件：' + name)
+        with path.open('rb') as stream:
+            data = stream.read(size + 1)
+        if len(data) != size or hashlib.sha256(data).hexdigest() != digest:
+            raise ValueError('SHA-256 校验失败：' + name)
+        verified[name] = data
+    return verified
+
+
+def copy_explorer_runtime(verified, out):
+    target = out / 'shell-extension'
+    if target.is_symlink() or target.resolve() != target:
+        raise SystemExit('输出目录中的 shell-extension 不能是链接，请选择独立的 --output 目录。')
+    if target.exists() and (not target.is_dir() or any(
+            p.name not in verified or p.is_symlink() or not p.is_file() for p in target.iterdir())):
+        raise SystemExit('输出目录的 shell-extension 包含其他内容，请选择独立的 --output 目录。')
+    # Write the exact bytes checked above, even if the input folder changes.
+    with tempfile.TemporaryDirectory(dir=out) as staging:
+        for name, data in verified.items():
+            current = target / name
+            # Explorer can hold a loaded DLL open between development builds.
+            if current.is_file() and current.stat().st_size == len(data) and current.read_bytes() == data:
+                continue
+            (Path(staging) / name).write_bytes(data)
+        target.mkdir(exist_ok=True)
+        for path in Path(staging).iterdir():
+            path.replace(target / path.name)
+
+
 parser=argparse.ArgumentParser()
 parser.add_argument('--recording',action='store_true',help='Build with the private portable OBS recording backend')
 parser.add_argument('--no-zip',action='store_true',help='Skip ZIP creation during local iteration')
@@ -10,14 +68,20 @@ parser.add_argument('--without-recording',dest='recording',action='store_false',
 parser.add_argument('--jianying',action='store_true',help='Include the offline OCR runtime (default)')
 parser.add_argument('--without-jianying',dest='jianying',action='store_false',help='Keep Jianying scan preview but omit its OCR runtime')
 parser.add_argument('--jianying-runtime',type=Path,help='Use an existing prepared OCR runtime directory')
+parser.add_argument('--explorer-runtime',type=Path,help='Reuse the verified v7.5.9 shell-extension directory without compiling or signing it')
 parser.add_argument('--timeline-v6',type=Path,help='Source of the verified default PP-OCRv6 models and dictionary')
 parser.set_defaults(recording=True,jianying=True)
 options=parser.parse_args()
-root=Path(__file__).resolve().parents[1];build=root/'work/independent-build';build.mkdir(parents=True,exist_ok=True)
+root=Path(__file__).resolve().parents[1];build=root/'work/independent-build'
 package_prefix='小鹿的妙妙工具箱_独立EXE_v7.5.9_'
 name=package_prefix+('并行交付版' if options.jianying else 'OBS试用版')
 if not options.recording:name=package_prefix+('剪映版' if options.jianying else '精简检查版')
 out=(options.output or root/'outputs/current'/name).resolve()
+if options.explorer_runtime is not None:
+ try:
+  explorer_files=read_explorer_runtime(options.explorer_runtime,out)
+ except (OSError, ValueError) as error:
+  raise SystemExit('资源管理器扩展校验失败，请指定 v7.5.9 完整包中的 shell-extension 目录：'+str(error)) from error
 runtime=(options.jianying_runtime or root/'outputs/jianying-runtime').resolve()
 if options.jianying:
  required=['python/python.exe','python/python312.dll','ocr_worker.py','runtime-ready.json','models/manifest.json','models/LICENSE-PaddleOCR.txt','models/LICENSE-RapidOCR.txt']
@@ -36,8 +100,11 @@ if options.jianying:
 elif (out/'jianying-runtime').exists():raise SystemExit('输出目录保留了旧剪映运行库，请用 --output 选择新目录以构建无 OCR 版本。')
 if (out/'Helios功能扩展').exists():raise SystemExit('输出目录包含旧扩展，请用 --output 选择新目录。')
 out.mkdir(parents=True,exist_ok=True)
-from prepare_explorer_runtime import prepare as prepare_explorer
-prepare_explorer(root,out)
+if options.explorer_runtime is None:
+ from prepare_explorer_runtime import prepare as prepare_explorer
+ prepare_explorer(root,out)
+else:
+ copy_explorer_runtime(explorer_files,out)
 if options.jianying:
  bundled_runtime=out/'jianying-runtime'
  def copy_runtime_file(source,destination):
@@ -60,6 +127,7 @@ assets['xingjiang-portrait.xml']=root/'src/connectors/resolve/presets/星酱竖�
 assets['toolbox-logo.png']=root/'assets/toolbox-logo.png'
 assets['BatchMediaCopy.ps1']=root/'src/connectors/resolve/BatchMediaCopy.ps1';assets['toolbox-icon.ico']=root/'assets/toolbox-desktop.ico'
 compiler=r'C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe'
+build.mkdir(parents=True,exist_ok=True)
 menu_helper=build/'SubtitleInsertMenu.exe'
 wpf=Path(compiler).parent/'WPF'
 subprocess.run([compiler,'/nologo','/target:exe','/platform:x64','/reference:System.Windows.Forms.dll','/reference:System.Drawing.dll',

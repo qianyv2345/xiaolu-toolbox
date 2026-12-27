@@ -17,7 +17,7 @@ namespace Xiaolu.Desktop {
         ComboBox xjTargetBinCombo;
         SoftCheckBox xjAutoPushCheck,xjAutoImportCheck,xjAutoStartCheck;
         RoundedTextArea xjLogArea;
-        bool loadingXingJiangUi;
+        bool loadingXingJiangUi, deferredXingJiangFolders;
         bool wasResolveRendering;
         bool lastXingJiangOnline;
         int lastXingJiangPort;
@@ -31,16 +31,18 @@ namespace Xiaolu.Desktop {
             var page=ResolvePage("星酱联动");
             page.Name="XingJiangSyncPage";
 
-            var layout=UI.Stack(page,38,120,156,0);layout.Padding=new Padding(0,10,0,12);
+            var layout=UI.Stack(page,48,126,158,0);layout.Padding=new Padding(0,10,0,12);
             var summaryRow=new TableLayoutPanel{Dock=DockStyle.Fill,ColumnCount=3,RowCount=1,Margin=Padding.Empty,Padding=Padding.Empty};
             summaryRow.RowStyles.Add(new RowStyle(SizeType.Percent,100));
             summaryRow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));
             summaryRow.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
             summaryRow.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
-            summaryRow.Controls.Add(UI.Button("本集字幕任务",(s,e)=>OpenSubtitleJob(),148),2,0);
+            var subtitles = UI.Button("本集字幕任务", (s, e) => OpenSubtitleJob(), 148);
+            subtitles.Margin = new Padding(12, 0, 0, 8);
+            summaryRow.Controls.Add(subtitles, 2, 0);
             xjSummaryLabel=new Label{Text="达芬奇项目：未连接",Dock=DockStyle.Fill,TextAlign=ContentAlignment.MiddleLeft,AutoEllipsis=true,UseMnemonic=false,Margin=Padding.Empty};
-            xjSummaryLabel.Name="XingJiangSummary";
-            xjStatusBadge=new StatusBadge{Text="星酱声幕未启动",Height=28,Tone=BadgeTone.Neutral,Anchor=AnchorStyles.Right,Margin=new Padding(12,0,0,0)};
+            xjSummaryLabel.Name="XingJiangSummary";xjSummaryLabel.Margin=new Padding(0,0,0,8);TrackFullText(xjSummaryLabel);
+            xjStatusBadge=new StatusBadge{Text="星酱声幕未启动",Height=28,Tone=BadgeTone.Neutral,Anchor=AnchorStyles.Right,Margin=new Padding(12,0,0,8)};
             xjStatusBadge.Name="XingJiangStatusBadge";
             summaryRow.Controls.Add(xjSummaryLabel,0,0);summaryRow.Controls.Add(xjStatusBadge,1,0);
             layout.Controls.Add(summaryRow,0,0);
@@ -77,11 +79,14 @@ namespace Xiaolu.Desktop {
             layout.Controls.Add(xjOpCard,0,2);
 
             xjLogArea=new RoundedTextArea();xjLogArea.Editor.Name="XingJiangLog";xjLogArea.Editor.ReadOnly=true;
-            xjLogArea.Editor.Text="联动就绪：达芬奇切换项目后会自动通知星酱切换同名项目并复用保存的剧本；星酱导出字幕与音频后将自动同步到所选素材箱。";
+            xjLogArea.Editor.Text="连接达芬奇并启动星酱后，可发送当前项目的粗剪。开启自动导回后，字幕与音频会同步到所选素材箱。";
             layout.Controls.Add(xjLogArea,0,3);
 
             xjProjectsRootBox.Leave+=(s,e)=>{SaveXingJiangPreferences();SyncXingJiangContext();};
             xjTemplateBox.Leave+=(s,e)=>{SaveXingJiangPreferences();SyncXingJiangContext();};
+            xjTargetBinCombo.DropDownClosed += (s, e) => {
+                if (deferredXingJiangFolders && !loadingXingJiangUi) Dispatch(() => RefreshXingJiangTargetBins());
+            };
             xjTargetBinCombo.SelectedIndexChanged+=(s,e)=>{if(!loadingXingJiangUi)SaveXingJiangPreferences();};
             xjAutoPushCheck.CheckedChanged+=(s,e)=>{
                 if(loadingXingJiangUi)return;
@@ -106,26 +111,24 @@ namespace Xiaolu.Desktop {
                 var sel=xjTargetBinCombo.SelectedItem as MediaFolder;
                 if(sel!=null)Preferences.XingJiangTargetBin=sel.Id;
             }
-            try{Preferences.Save();}catch{}
+            try{Preferences.Save();}catch(Exception error){SetStatus("星酱联动设置保存失败。"+error.Message);}
         }
 
-        void RefreshXingJiangTargetBins(){
-            if(xjTargetBinCombo==null)return;
-            loadingXingJiangUi=true;
-            try{
-                string target=Preferences.XingJiangTargetBin;
-                if(String.IsNullOrEmpty(target)||target=="智能修正输出")target="__AUTO__";
-                xjTargetBinCombo.Items.Clear();
-                xjTargetBinCombo.Items.Add(new MediaFolder{Id="__AUTO__",Path="智能修正输出（在 Master 下自动创建）"});
-                xjTargetBinCombo.Items.Add(new MediaFolder{Id="__ROOT__",Path="Master 根目录"});
-                foreach(var folder in Folders)xjTargetBinCombo.Items.Add(folder);
-                int hit=0;
-                for(int i=0;i<xjTargetBinCombo.Items.Count;i++){
-                    var item=xjTargetBinCombo.Items[i] as MediaFolder;
-                    if(item!=null&&String.Equals(item.Id,target,StringComparison.OrdinalIgnoreCase)){hit=i;break;}
-                }
-                xjTargetBinCombo.SelectedIndex=hit;
-            }finally{loadingXingJiangUi=false;}
+        void RefreshXingJiangTargetBins(bool changed = false) {
+            if (xjTargetBinCombo == null) return;
+            var choices = new List<MediaFolder> {
+                new MediaFolder { Id = "__AUTO__", Path = "智能修正输出（自动创建）" },
+                new MediaFolder { Id = "__ROOT__", Path = "Master 根目录" }
+            };
+            choices.AddRange(Folders);
+            string target = Preferences.XingJiangTargetBin;
+            if (String.IsNullOrEmpty(target) || target == "智能修正输出") target = "__AUTO__";
+            if (!choices.Any(f => f.Id == target))
+                choices.Add(new MediaFolder { Id = target, Path = "原素材箱不可用，请重新选择" });
+            loadingXingJiangUi = true;
+            try {
+                deferredXingJiangFolders = !MediaFolderPicker.Refresh(xjTargetBinCombo, choices, target, changed);
+            } finally { loadingXingJiangUi = false; }
         }
 
         internal void UpdateXingJiangLaunchButton(bool online){
@@ -513,6 +516,8 @@ namespace Xiaolu.Desktop {
             if(prefBin=="__ROOT__"){
                 binName="";
             }else if(prefBin!=""&&prefBin!="__AUTO__"&&prefBin!="智能修正输出"){
+                if (!Folders.Any(folder => folder.Id == prefBin))
+                    throw new InvalidOperationException("原回导素材箱不可用，请刷新项目或在星酱联动中重新选择。");
                 targetId=prefBin;
                 binName="";
             }
@@ -544,9 +549,10 @@ namespace Xiaolu.Desktop {
             Check(XingJiangBridgeService.IsXingJiangAutoLaunchPreset("星酱横屏")&&XingJiangBridgeService.IsXingJiangAutoLaunchPreset("星酱竖屏"),"XingJiang presets trigger auto-launch");
             Check(!XingJiangBridgeService.IsXingJiangAutoLaunchPreset("Audio Only")&&!XingJiangBridgeService.IsXingJiangAutoLaunchPreset("音频")&&!XingJiangBridgeService.IsXingJiangAutoLaunchPreset("33"),"non-XingJiang presets do not trigger auto-launch");
 
-            ResolveBackend.Extract();
-            Check(File.Exists(Path.Combine(ResolveBackend.Payload,"presets","星酱横屏.xml")),"bundled XingJiang landscape preset extracted");
-            Check(File.Exists(Path.Combine(ResolveBackend.Payload,"presets","星酱竖屏.xml")),"bundled XingJiang portrait preset extracted");
+            string payload = Path.Combine(folder, "payload");
+            ResolveBackend.ExtractTo(payload);
+            Check(File.Exists(Path.Combine(payload,"presets","星酱横屏.xml")),"bundled XingJiang landscape preset extracted");
+            Check(File.Exists(Path.Combine(payload,"presets","星酱竖屏.xml")),"bundled XingJiang portrait preset extracted");
 
             Preferences.XingJiangProjectsRoot=root;Preferences.XingJiangTemplateDir=tpl;
             Preferences.XingJiangTargetBin="__AUTO__";Preferences.Save();

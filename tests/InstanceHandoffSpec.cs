@@ -17,7 +17,14 @@ using Xiaolu.Desktop;
 internal static class InstanceHandoffSpec {
     static int checks;
     static void Check(bool value,string reason){checks++;if(!value)throw new Exception(reason);}
-    static void Set(MainForm form,string name,bool value){typeof(MainForm).GetField(name,BindingFlags.Instance|BindingFlags.NonPublic).SetValue(form,value);}
+    static void Set(MainForm form, string name, bool value) {
+        const BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic;
+        var property = typeof(MainForm).GetProperty(name, flags);
+        if (property != null) property.SetValue(form, value, null);
+        else typeof(MainForm).GetField(name, flags).SetValue(form, value);
+    }
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    static extern bool PrintWindow(IntPtr handle, IntPtr dc, int flags);
     static HandoffReply Request(MainForm form){var result=Task.Run(()=>form.RequestVersionExit());var clock=Stopwatch.StartNew();while(!result.IsCompleted){Application.DoEvents();Thread.Sleep(5);Check(clock.ElapsedMilliseconds<4000,"UI request completes");}return result.Result;}
     [STAThread]static int Main(string[] args){
         try{
@@ -66,8 +73,16 @@ internal static class InstanceHandoffSpec {
                 Check(dialog.BackColor==palette.Background,"wait dialog follows theme: "+palette.Name);
                 using(var bitmap=new Bitmap(dialog.Width,dialog.Height)){dialog.DrawToBitmap(bitmap,dialog.ClientRectangle);bitmap.Save(Path.Combine(root,"wait-"+palette.Name+".png"));}
                 if(palette.Name=="浅樱粉"||palette.Name=="曜石黑"||palette.Name=="纯净白"){
-                    dialog.TopMost=true;dialog.Activate();Application.DoEvents();dialog.Refresh();
-                    using(var bitmap=new Bitmap(dialog.Width,dialog.Height)){using(var g=Graphics.FromImage(bitmap))g.CopyFromScreen(dialog.Location,Point.Empty,dialog.Size);bitmap.Save(Path.Combine(root,"screen-"+palette.Name+".png"));}
+                    Application.DoEvents();
+                    dialog.Refresh();
+                    using (var bitmap = new Bitmap(dialog.Width, dialog.Height)) {
+                        using (var graphics = Graphics.FromImage(bitmap)) {
+                            var dc = graphics.GetHdc();
+                            try { Check(PrintWindow(dialog.Handle, dc, 2), "render only the test dialog"); }
+                            finally { graphics.ReleaseHdc(dc); }
+                        }
+                        bitmap.Save(Path.Combine(root, "screen-" + palette.Name + ".png"));
+                    }
                 }
                 dialog.Close();
             }

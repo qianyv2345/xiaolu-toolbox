@@ -15,32 +15,6 @@ namespace Xiaolu.Desktop {
         [StructLayout(LayoutKind.Sequential)]struct CaptureRect{internal int Left,Top,Right,Bottom;}
         [DllImport("user32.dll")]static extern bool GetWindowRect(IntPtr window,out CaptureRect rect);
         int SelectedCaptureBitrate(){int value;return Int32.TryParse(captureBitrate.Text.Split(' ')[0],out value)?value*1000000:8000000;}
-        static string CaptureDeviceId(ComboBox box,object[] devices){int index=box.SelectedIndex-2;return index<0||index>=devices.Length?"":Data.Text(devices[index],"id");}
-        static void FillCaptureDevices(ComboBox box,object[] devices,string saved,bool enabled,string defaultLabel){
-            box.Items.Clear();box.Items.Add("不录制");box.Items.Add(defaultLabel);
-            foreach(var item in devices)box.Items.Add(Data.Text(item,"name"));int index=enabled&&String.IsNullOrEmpty(saved)?1:0;
-            for(int i=0;i<devices.Length;i++)if(enabled&&!String.IsNullOrEmpty(saved)&&Data.Text(devices[i],"id")==saved)index=i+2;
-            box.SelectedIndex=index;
-        }
-        async Task RefreshCaptureAudio(){
-            if(capturePreparing||(capture!=null&&capture.Active))return;
-            if(testMode&&String.IsNullOrEmpty(Environment.GetEnvironmentVariable("XIAOLU_RECORDING_DIAGNOSTICS")))return;
-            bool system=captureSystem.SelectedIndex>0,mic=captureMic.SelectedIndex>0;
-            string output=CaptureDeviceId(captureSystem,captureOutputs),input=CaptureDeviceId(captureMic,captureMics);
-            try{
-                if(File.Exists(CapturePreferencesPath)){
-                    var saved=Data.Parse(File.ReadAllText(CapturePreferencesPath));
-                    if(Data.Get(saved,"systemEnabled")!=null)system=Data.Bool(saved,"systemEnabled");if(Data.Get(saved,"micEnabled")!=null)mic=Data.Bool(saved,"micEnabled");
-                    output=Data.Text(saved,"outputDevice");input=Data.Text(saved,"inputDevice");
-                }
-                EnsureCapture();await capture.PrepareEncoderAsync(captureEncoding);var data=await capture.DevicesAsync();
-                if(IsDisposed||capturePreviewDisposed||(capture!=null&&capture.Active))return;
-                captureOutputs=Data.Items(Data.Get(data,"outputs"));captureMics=Data.Items(Data.Get(data,"inputs"));
-                captureFilling=true;FillCaptureDevices(captureSystem,captureOutputs,output,system,"默认播放设备");FillCaptureDevices(captureMic,captureMics,input,mic,"默认麦克风");captureFilling=false;
-            }catch(Exception error){if(!IsDisposed)captureNotice=error.Message;}
-            if(captureAudioMode.SelectedIndex==1)await RefreshCaptureApplications();
-            UpdateCaptureUi();
-        }
         void OpenCaptureFile(){
             if(capture!=null&&!capture.Active&&File.Exists(capture.FilePath)){Process.Start("explorer.exe","/select,\""+capture.FilePath+"\"");return;}
             try{Directory.CreateDirectory(captureFolder.Text);OpenFolder(captureFolder.Text);}catch(Exception error){captureNotice=error.Message;UpdateCaptureUi();}
@@ -80,7 +54,7 @@ namespace Xiaolu.Desktop {
                         var thumbnail=new Bitmap(width,height);using(var graphics=Graphics.FromImage(thumbnail)){graphics.InterpolationMode=InterpolationMode.HighQualityBilinear;graphics.DrawImage(full,new Rectangle(0,0,width,height));}return thumbnail;
                     }
                 });
-                if(version!=capturePreviewVersion||capturePreviewDisposed||IsDisposed||(capture!=null&&capture.Active)){image.Dispose();image=null;return;}
+                if(version!=capturePreviewVersion||capturePreviewDisposed||IsDisposed||!Visible||!pages["录屏"].Visible||WindowState==FormWindowState.Minimized||(capture!=null&&capture.Active)){image.Dispose();image=null;return;}
                 captureImageSource=bounds;captureImageVersion=version;var old=capturePreview.Image;capturePreview.Image=image;image=null;if(old!=null)old.Dispose();
                 var size=CaptureGeometry.OutputSize(bounds.Width,bounds.Height,captureResolution.SelectedIndex);
                 capturePreviewHint.Text="预览 · 输出 "+size.Width+"×"+size.Height+"　"+CaptureQualityText()+(captureMode.SelectedIndex==1?"　窗口待机预览显示桌面上的对应区域。":"　全屏画面可拖动框选。");

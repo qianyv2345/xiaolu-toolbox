@@ -124,15 +124,20 @@ namespace Xiaolu.Desktop {
         internal event Action<object> Progress;internal event Action<string> Disconnected;
         internal ResolveBackend(Settings preferences){settings=preferences;recovery=new SyncRecovery(Send,()=>generation,WriteLog);}
         internal static void Extract(){
-            Directory.CreateDirectory(Payload);Directory.CreateDirectory(Logs);
+            Directory.CreateDirectory(Logs);
+            ExtractTo(Payload);
+        }
+
+        internal static void ExtractTo(string folder) {
+            Directory.CreateDirectory(folder);
             foreach(string name in new[]{"bootstrap.lua","bridge.lua","core.lua","json.lua","video_overlay.lua","freeze_frame.lua","freeze_template.lua","audio_stems.lua","timeline_qc.lua","subtitle_jobs.lua","cut_handles.lua","bin_sort.lua","episode_duration.lua","episode_scene_cuts.lua","BatchMediaCopy.ps1","SubtitleInsertMenu.exe","toolbox-icon.ico"}){
                 using(var input=Assembly.GetExecutingAssembly().GetManifestResourceStream("Payload."+name)){
                     if(input==null)throw new IOException("缺少程序组件："+name);
                     byte[] bytes;using(var ms=new MemoryStream()){input.CopyTo(ms);bytes=ms.ToArray();}
-                    string path=Path.Combine(Payload,name);if(!File.Exists(path)||!File.ReadAllBytes(path).SequenceEqual(bytes))File.WriteAllBytes(path,bytes);
+                    string path=Path.Combine(folder,name);if(!File.Exists(path)||!File.ReadAllBytes(path).SequenceEqual(bytes))File.WriteAllBytes(path,bytes);
                 }
             }
-            string presetsDir=Path.Combine(Payload,"presets");
+            string presetsDir=Path.Combine(folder,"presets");
             Directory.CreateDirectory(presetsDir);
             string fallbackDownload=Directory.Exists(@"D:\下载")?"":Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),"Downloads");
             foreach(var item in new[]{new[]{"xingjiang-landscape.xml","星酱横屏.xml"},new[]{"xingjiang-portrait.xml","星酱竖屏.xml"}}){

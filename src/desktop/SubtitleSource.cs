@@ -49,32 +49,37 @@ namespace Xiaolu.Desktop {
             sourceTimer.Tick+=async(s,e)=>await PollSubtitles();
             ResetSource();
         }
-        void AddSourceMenu() {
-            moreMenu.Items.Add(new ToolStripMenuItem("字幕来源"){DropDown=sourceMenu});
-            moreMenu.Items.Add("一键核对本集 · 字幕文字",null,(s,e)=>OpenAudit(SelectedEpisode));
-        }
         void RefreshSourceMenu() {
-            while(sourceMenu.Items.Count>0)sourceMenu.Items[0].Dispose();
-            var labels=new[]{"自动（优先字幕轨）","达芬奇字幕轨","OCR（烧录字幕）"};
-            for(int i=0;i<3;i++) {
-                int mode=i;
-                sourceMenu.Items.Add((preferences.SubtitleMode==mode?"✓ ":"   ")+labels[i],null,(s,e)=>{
-                    preferences.SubtitleMode=mode;SavePreferencesQuietly();ResetSource();
-                });
+            while (sourceMenu.Items.Count > 0) sourceMenu.Items[0].Dispose();
+            var labels = new[] { "自动（优先字幕轨）", "达芬奇字幕轨", "OCR（烧录字幕）" };
+            for (int i = 0; i < labels.Length; i++) {
+                int mode = i;
+                Command(sourceMenu, labels[i], (s, e) => {
+                    preferences.SubtitleMode = mode;
+                    SavePreferencesQuietly();
+                    ResetSource();
+                }).Checked = preferences.SubtitleMode == mode;
             }
             sourceMenu.Items.Add(new ToolStripSeparator());
-            for(int i=0;i<=tracks.Length;i++) {
-                int track=i;
-                string label=i==0?"首条已启用且有内容的轨道":"ST"+i+(Data.Bool(tracks[i-1],"enabled")?" · 已启用":" · 已停用");
-                sourceMenu.Items.Add((Track==i?"✓ ":"   ")+label,null,(s,e)=>{
-                    preferences.SubtitleTrack=track;preferences.SubtitleMode=1;SavePreferencesQuietly();ResetSource();
-                });
+            string source = projectId == null ? null : Context;
+            for (int i = 0; i <= tracks.Length; i++) {
+                int track = i;
+                string label = i == 0 ? "首条已启用且有内容的轨道" :
+                    "ST" + i + (Data.Bool(tracks[i-1], "enabled") ? " · 已启用" : " · 已停用");
+                Command(sourceMenu, label, (s, e) => {
+                    if (IsDisposed || Disposing || (source != null && source != Context)) return;
+                    preferences.SubtitleTrack = track;
+                    preferences.SubtitleMode = 1;
+                    SavePreferencesQuietly();
+                    ResetSource();
+                }).Checked = preferences.SubtitleMode != 2 && Track == track;
             }
         }
         void ResetSource() {
             sourceTimer.Stop();sourceTimer.Interval=150;sourceVersion++;emptyReads=0;manualLine=-1;
             lastCue=null;nextSnapshot=DateTime.MinValue;
             cues=new SubtitleCue[0];anchors.Clear();
+            if(offlineLayout)return;
             if(subtitleBackend==null) {
                 if(Visible && preferences.SubtitleMode==2)monitor.Start();
                 else monitor.Stop();
@@ -89,22 +94,50 @@ namespace Xiaolu.Desktop {
                 ApplyMonitorStatus(new ScriptOcrStatus{State=ScriptWatchState.WaitingSubtitle,Message="正在启动 OCR…"});
                 monitor.Start();return;
             }
-            sourceHint="ST · 连接中";
-            ApplyMonitorStatus(new ScriptOcrStatus {Native=true,State=paused?ScriptWatchState.Paused:ScriptWatchState.WaitingSubtitle,
-                Message=paused?"已暂停":"正在读取达芬奇字幕轨…"});
-            if(!paused)sourceTimer.Start();
+            if (paused) {
+                sourceHint = Track > 0 ? "ST" + Track : "字幕轨";
+                ApplyMonitorStatus(new ScriptOcrStatus { Native=true, State=ScriptWatchState.Paused, Message="已暂停识别" });
+                return;
+            }
+            if (String.IsNullOrEmpty(projectId()) || String.IsNullOrEmpty(timelineId())) {
+                ShowTrackUnavailable(!String.IsNullOrEmpty(projectId()));
+            } else {
+                sourceHint = "ST · 连接中";
+                ApplyMonitorStatus(new ScriptOcrStatus { Native=true, State=ScriptWatchState.WaitingSubtitle,
+                    Message="正在读取字幕轨…" });
+            }
+            sourceTimer.Start();
+        }
+
+        void ShowTrackUnavailable(bool noTimeline) {
+            string hint = noTimeline ? "ST · 无时间线" : "ST · 未连接";
+            string message = noTimeline ? "请在达芬奇中打开时间线" : "请先连接达芬奇";
+            if (sourceHint == hint && currentStatus.Native && currentStatus.State == ScriptWatchState.Idle &&
+                currentStatus.Message == message) return;
+            if (usingOcr) { monitor.Stop(); usingOcr = false; }
+            lastCue = null;
+            emptyReads = 0;
+            nextSnapshot = DateTime.MinValue;
+            sourceTimer.Interval = 600;
+            sourceHint = hint;
+            ApplyMonitorStatus(new ScriptOcrStatus { Native=true, State=ScriptWatchState.Idle, Message=message });
         }
         ScriptLine[] EpisodeLines(string episode) {
             return scriptDoc==null?new ScriptLine[0]:scriptDoc.Lines.Where(l=>episode=="全部集数"||l.Ep==episode).ToArray();
         }
         void SetSourceHint(string hint) {
             if(sourceHint==hint)return;
-            sourceHint=hint;bodyPanel.Invalidate();
+            sourceHint=hint;
+            UpdateWindowSizeAndPosition(true);
+            bodyPanel.Invalidate();
         }
         async Task PollSubtitles() {
             if(reading||IsDisposed||(!Visible&&!PreviewVisible))return;
             if(context!=Context){tracks=new object[0];ResetSource();return;}
-            if(projectId()==""||timelineId()==""){SetSourceHint("ST · 未连接");return;}
+            if (String.IsNullOrEmpty(projectId()) || String.IsNullOrEmpty(timelineId())) {
+                ShowTrackUnavailable(!String.IsNullOrEmpty(projectId()));
+                return;
+            }
             bool full=DateTime.UtcNow>=nextSnapshot;
             if((usingOcr||emptyReads>0)&&!full)return;
             int version=sourceVersion;
@@ -114,11 +147,7 @@ namespace Xiaolu.Desktop {
                 var data=await subtitleBackend.TrySubtitleRead(projectId(),timelineId(),Track,full);
                 if(version!=sourceVersion||context!=Context||IsDisposed)return;
                 if(data==null){
-                    if(!subtitleBackend.IsRunning && sourceHint!="ST · 未连接"){
-                        SetSourceHint("ST · 未连接");
-                        lastCue=null;nextSnapshot=DateTime.MinValue;
-                        ApplyMonitorStatus(new ScriptOcrStatus{Native=true,Message="等待达芬奇连接…"});
-                    }
+                    if (!subtitleBackend.IsRunning) ShowTrackUnavailable(false);
                     return;
                 }
                 if(Data.Text(data,"projectId")!=projectId()||Data.Text(data,"timelineId")!=timelineId())return;
@@ -143,7 +172,7 @@ namespace Xiaolu.Desktop {
                                 monitor.Start();
                             }
                         } else if(lastCue!="empty") {
-                            SetSourceHint("ST · 已连接");lastCue="empty";
+                            SetSourceHint("ST · 空轨道");lastCue="empty";
                             ApplyMonitorStatus(new ScriptOcrStatus{Native=true,Message="所选字幕轨为空或不存在，请检查字幕来源"});
                         }
                         return;
@@ -151,7 +180,9 @@ namespace Xiaolu.Desktop {
                     emptyReads=0;
                     if(usingOcr){monitor.Stop();usingOcr=false;}
                     int number=Data.Number(data,"track");
-                    SetSourceHint("ST"+number+(Data.Bool(tracks[number-1],"enabled")?" · 已连接":" · 已停用"));
+                    bool enabled = number > 0 && number <= tracks.Length && Data.Bool(tracks[number-1], "enabled");
+                    SetSourceHint(number > 0 && number <= tracks.Length
+                        ? "ST" + number + (enabled ? " · 已连接" : " · 已停用") : "字幕轨");
                     if(!fresh.Select(x=>x.Key).SequenceEqual(cues.Select(x=>x.Key))) {
                         var lines=EpisodeLines(SelectedEpisode);
                         var hints=await Task.Run(()=>SubtitleAudit.LiveRows(lines,fresh)

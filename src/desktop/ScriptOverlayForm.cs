@@ -70,6 +70,7 @@ namespace Xiaolu.Desktop {
 
         readonly Settings preferences;
         readonly bool excludeFromCapture;
+        readonly bool offlineLayout;
         readonly Action onVisibilityChanged;
         readonly Action onRestoreMain;
         readonly Func<Task> onRequestAutoMatch;
@@ -84,11 +85,7 @@ namespace Xiaolu.Desktop {
         readonly SoftButton btnImport, btnRegion, btnLock, btnAudit, btnPreview, btnAutoMatch, btnMore, btnClose;
         readonly SoftComboBox epCombo;
         readonly RoundedInputFrame epFrame;
-        readonly RoundedTrayMenu moreMenu = new RoundedTrayMenu();
-        ToolStripMenuItem modelV6Item, modelV5Item, pauseItem, showOcrItem, excludeCaptureItem, autoMatchItem, autoEpisodeItem, bilingualItem, focusModeItem, previewWindowItem, clickThroughItem, epMenuRoot;
         EpisodeScriptPreviewForm previewForm;
-        readonly List<ToolStripMenuItem> opacityItems = new List<ToolStripMenuItem>();
-        readonly List<ToolStripMenuItem> fontItems = new List<ToolStripMenuItem>();
         readonly HudBodyPanel bodyPanel;
 
         Palette sourcePalette;
@@ -111,8 +108,8 @@ namespace Xiaolu.Desktop {
         bool pickingRegion;
         bool hotkeyAvailable;
         bool autoSizing;
-        int customWidth = 640;
-        int focusWidth = 340;
+        int customWidth;
+        int focusWidth;
         int userExpandedHeight = 0;
         int resizeStartWidth;
         int resizeStartHeight;
@@ -169,8 +166,10 @@ namespace Xiaolu.Desktop {
             Func<string> getCurrentProjectName = null,
             Action<string, string, bool> onScriptSelection = null,
             Func<string> getCurrentTimelineName = null,
-            bool restoreLastScript = true) {
+            bool restoreLastScript = true,
+            bool offlineLayout = false) {
             preferences = prefs;
+            this.offlineLayout = offlineLayout;
             excludeFromCapture = excludeCapture;
             this.onVisibilityChanged = onVisibilityChanged;
             this.onRestoreMain = onRestoreMain;
@@ -183,7 +182,7 @@ namespace Xiaolu.Desktop {
             Icon = icon;
             FormBorderStyle = FormBorderStyle.None;
             ShowInTaskbar = false;
-            TopMost = true;
+            TopMost = !offlineLayout;
             StartPosition = FormStartPosition.Manual;
             AutoScaleMode = AutoScaleMode.None;
             DoubleBuffered = true;
@@ -191,26 +190,25 @@ namespace Xiaolu.Desktop {
             Font = new Font("Microsoft YaHei UI", 10f);
 
             topBar = new HudTopBar(this) { Dock = DockStyle.Top, Padding = Padding.Empty, Margin = Padding.Empty };
-            btnImport = new SoftButton { Text = "导入剧本", Icon = Icons.Manage, Margin = Padding.Empty };
+            btnImport = new SoftButton { Text = "导入剧本", Primary = true, Margin = Padding.Empty };
             btnImport.AccessibleName = "导入剧本";
-            tip.SetToolTip(btnImport, "导入 .docx 剧本（也支持直接把 .docx 拖入悬浮窗）");
-            btnImport.Click += (s, e) => ImportScriptWithDialog();
+            tip.SetToolTip(btnImport, "选择或拖入 .docx、.txt、.md 剧本");
+            btnImport.Click += (s, e) => ImportUserScript();
 
             epCombo = (SoftComboBox)UI.Combo(98, "全部集数");
             epCombo.AccessibleName = "选择集数";
             epCombo.Margin = Padding.Empty;
             tip.SetToolTip(epCombo, "筛选当前集数（默认随达芬奇当前时间线自动切换）");
             epCombo.SelectedIndexChanged += (s, e) => OnEpisodeChanged();
-            epFrame = new RoundedInputFrame(epCombo) { Margin = Padding.Empty };
+            epFrame = new RoundedInputFrame(epCombo) { Margin = Padding.Empty, ManualHeight = true };
 
-            btnRegion = new SoftButton { Text = "框选字幕", Icon = Icons.Screen, Margin = Padding.Empty };
+            btnRegion = new SoftButton { Text = "框选字幕", Margin = Padding.Empty };
             btnRegion.AccessibleName = "框选字幕区";
             tip.SetToolTip(btnRegion, "框选达芬奇预览画面中的字幕区域（支持多显示器）");
             btnRegion.Click += (s, e) => PickSubtitleRegion();
 
-            btnLock = new SoftButton { Text = "穿透", Icon = Icons.Check, Margin = Padding.Empty };
+            btnLock = new SoftButton { Text = "穿透", Margin = Padding.Empty };
             btnLock.AccessibleName = "切换鼠标穿透";
-            tip.SetToolTip(btnLock, "开启鼠标穿透，点击直接操作达芬奇（Alt+L 切换）");
             btnLock.Click += (s, e) => SetClickThrough(!clickThrough);
 
             btnAutoMatch = new SoftButton { Text = "", Icon = Icons.Refresh, Ghost = true, Margin = Padding.Empty };
@@ -218,18 +216,17 @@ namespace Xiaolu.Desktop {
             tip.SetToolTip(btnAutoMatch, "按当前达芬奇项目名称自动扫描并匹配剧本");
             btnAutoMatch.Click += async (s, e) => await TriggerAutoMatchAsync();
 
-            btnAudit = new SoftButton { Text="核对本集", Primary=true, Margin=Padding.Empty };
+            btnAudit = new SoftButton { Text = "核对本集", AccessibleName = "核对本集字幕", Margin = Padding.Empty };
             tip.SetToolTip(btnAudit,"读取当前字幕轨，核对本集字幕文字");
-            btnAudit.Click+=(s,e)=>OpenAudit(SelectedEpisode);
+            btnAudit.Click += (s, e) => ReviewSelectedEpisode();
 
-            btnPreview = new SoftButton { Text = "全集", Icon = Icons.Tracks, Margin = Padding.Empty };
+            btnPreview = new SoftButton { Text = "全集", Margin = Padding.Empty };
             btnPreview.AccessibleName = "全集台词预览";
-            tip.SetToolTip(btnPreview, "打开/关闭全集台词预览独立悬浮窗（实时标注已对与疑漏行）");
             btnPreview.Click += (s, e) => TogglePreviewWindow();
 
             btnMore = new SoftButton { Text = "", Icon = Icons.Settings, Ghost = true, Margin = Padding.Empty };
             btnMore.AccessibleName = "悬浮窗设置";
-            tip.SetToolTip(btnMore, "字幕来源 / 一键核对本集 / OCR 模型 / 字号 / 透明度 / 搜索目录");
+            tip.SetToolTip(btnMore, "切换字幕来源、专注模式或显示设置");
             btnMore.Click += (s, e) => {
                 if (moreMenu.Visible) moreMenu.Close();
                 else moreMenu.Show(btnMore, new Point(0, btnMore.Height), ToolStripDropDownDirection.BelowRight);
@@ -240,8 +237,11 @@ namespace Xiaolu.Desktop {
             tip.SetToolTip(btnClose, "关闭剧本对照悬浮窗");
             btnClose.Click += (s, e) => HideOverlay();
 
-            topBar.Controls.AddRange(new Control[] { btnImport, epFrame, btnRegion, btnLock, btnAudit, btnPreview, btnAutoMatch, btnMore, btnClose });
+            topBar.Controls.AddRange(new Control[] { btnImport, epFrame, btnAutoMatch, btnRegion, btnLock, btnPreview, btnAudit, btnMore, btnClose });
 
+            btnImport.TabIndex = 0;
+            epFrame.TabIndex = 1;
+            btnAutoMatch.TabIndex = 2;
             bodyPanel = new HudBodyPanel(this) { Dock = DockStyle.Fill, AllowDrop = true };
             Controls.Add(bodyPanel);
             Controls.Add(topBar);
@@ -267,12 +267,14 @@ namespace Xiaolu.Desktop {
                 })); } catch (InvalidOperationException) { }
             });
 
-            hotkeyHost = new ScriptHotkeyHost(() => {
-                if (!IsDisposed && Visible) SetClickThrough(!clickThrough);
-            });
+            if (!offlineLayout) {
+                hotkeyHost = new ScriptHotkeyHost(() => {
+                    if (!IsDisposed && Visible) SetClickThrough(!clickThrough);
+                });
+            }
 
             Style(palette ?? Palette.Find("浅樱粉"));
-            LoadFromPreferences(restoreLastScript);
+            LoadFromPreferences(restoreLastScript && !offlineLayout);
             ApplyMinimumSize();
             LayoutTopBar();
             UpdateWindowSizeAndPosition(false);
@@ -313,11 +315,11 @@ namespace Xiaolu.Desktop {
         protected override void OnVisibleChanged(EventArgs e) {
             base.OnVisibleChanged(e);
             if (Visible) {
-                hotkeyAvailable = hotkeyHost.RegisterAltL();
+                hotkeyAvailable = hotkeyHost != null && hotkeyHost.RegisterAltL();
                 UpdateLockButtonVisual();
                 PushMonitorConfig();
             } else {
-                hotkeyHost.Unregister();
+                if (hotkeyHost != null) hotkeyHost.Unregister();
                 if (clickThrough) SetClickThrough(false);
                 monitor.Stop();
                 ResetSource();
@@ -337,17 +339,17 @@ namespace Xiaolu.Desktop {
                     return;
                 }
             } else if (m.Msg == WmEnterSizeMove && !autoSizing) {
+                sizingByUser = true;
                 resizeStartWidth = Width;
                 resizeStartHeight = Height;
             } else if (m.Msg == WmExitSizeMove && !autoSizing) {
-                if (focusMode) focusWidth = Math.Max(MinimumSize.Width, Width);
-                else customWidth = Math.Max(MinimumSize.Width, Width);
-                if (Math.Abs(Height - resizeStartHeight) > 3 && (TranslationVisible || Height > CompactWindowHeight() + S(6))) {
+                sizingByUser = false;
+                bool widthChanged = Width != resizeStartWidth;
+                if (Math.Abs(Height - resizeStartHeight) > S(3) && TranslationVisible) {
                     userExpandedHeight = Height;
-                } else if (Width != resizeStartWidth) {
-                    userExpandedHeight = 0;
-                    UpdateWindowSizeAndPosition(true);
-                }
+                } else if (widthChanged) userExpandedHeight = 0;
+                if (widthChanged || Height != resizeStartHeight) UpdateWindowSizeAndPosition(true);
+                EnsureVisibleOnAnyMonitor();
                 SaveWindowGeometry();
             }
             base.WndProc(ref m);
@@ -387,160 +389,16 @@ namespace Xiaolu.Desktop {
             base.OnFormClosing(e);
         }
 
-        void BuildMoreMenu() {
-            previewWindowItem = new ToolStripMenuItem("全集台词预览（独立悬浮窗）", null, (s, e) => TogglePreviewWindow());
-            moreMenu.Items.Add(previewWindowItem);
-            focusModeItem = new ToolStripMenuItem("专注模式（仅留设置与退出）", null, (s, e) => SetFocusMode(!focusMode));
-            moreMenu.Items.Add(focusModeItem);
-            bilingualItem = new ToolStripMenuItem("同时显示中英文对照", null, (s, e) => SetBilingualMode(!bilingualMode));
-            moreMenu.Items.Add(bilingualItem);
-            moreMenu.Items.Add(new ToolStripSeparator());
-
-            autoMatchItem = new ToolStripMenuItem("按当前项目自动匹配剧本", null, async (s, e) => await TriggerAutoMatchAsync());
-            moreMenu.Items.Add(autoMatchItem);
-            moreMenu.Items.Add("导入 / 更换剧本…", null, (s, e) => ImportScriptWithDialog());
-            moreMenu.Items.Add("框选字幕区域…", null, (s, e) => PickSubtitleRegion());
-            epMenuRoot = new ToolStripMenuItem("选择集数");
-            epMenuRoot.DropDown = new RoundedTrayMenu();
-            moreMenu.Items.Add(epMenuRoot);
-            clickThroughItem = new ToolStripMenuItem("鼠标穿透（Alt+L）", null, (s, e) => SetClickThrough(!clickThrough));
-            moreMenu.Items.Add(clickThroughItem);
-            moreMenu.Items.Add(new ToolStripSeparator());
-
-            autoEpisodeItem = new ToolStripMenuItem("根据时间线自动切集", null, (s, e) => ToggleAutoEpisodeByTimeline());
-            moreMenu.Items.Add(autoEpisodeItem);
-            moreMenu.Items.Add("设置剧本扫描目录…", null, (s, e) => ConfigureScriptSearchDirs());
-
-            AddSourceMenu();
-            var modelRoot = new ToolStripMenuItem("OCR 识别模型");
-            var modelDrop = new RoundedTrayMenu();
-            modelRoot.DropDown = modelDrop;
-            modelV6Item = new ToolStripMenuItem("PP-OCRv6-small（默认）", null, (s, e) => SetOcrModel(6));
-            modelV5Item = new ToolStripMenuItem("PP-OCRv5-mobile（备选）", null, (s, e) => SetOcrModel(5));
-            modelDrop.Items.Add(modelV6Item);
-            modelDrop.Items.Add(modelV5Item);
-            moreMenu.Items.Add(modelRoot);
-
-            var fontRoot = new ToolStripMenuItem("台词字号");
-            var fontDrop = new RoundedTrayMenu();
-            fontRoot.DropDown = fontDrop;
-            var fontLabels = new[] { "紧凑（10.5pt）", "标准（12pt · 默认）", "放大（14pt）" };
-            for (int i = 0; i < fontLabels.Length; i++) {
-                int idx = i;
-                var item = new ToolStripMenuItem(fontLabels[i], null, (s, e) => SetFontSizeMode(idx)) { Tag = idx };
-                fontItems.Add(item);
-                fontDrop.Items.Add(item);
-            }
-            moreMenu.Items.Add(fontRoot);
-
-            var opacityRoot = new ToolStripMenuItem("悬浮窗透明度");
-            var opacityDrop = new RoundedTrayMenu();
-            opacityRoot.DropDown = opacityDrop;
-            foreach (int pct in new[] { 95, 90, 80, 70 }) {
-                int chosen = pct;
-                var item = new ToolStripMenuItem(pct + "%" + (pct == 90 ? "（默认）" : ""), null, (s, e) => SetOpacityPercent(chosen)) { Tag = pct };
-                opacityItems.Add(item);
-                opacityDrop.Items.Add(item);
-            }
-            moreMenu.Items.Add(opacityRoot);
-
-            showOcrItem = new ToolStripMenuItem("显示识别原文预览", null, (s, e) => ToggleShowOcrPreview());
-            moreMenu.Items.Add(showOcrItem);
-            excludeCaptureItem = new ToolStripMenuItem("截图时隐藏（远控也可能看不到）", null, (s, e) => ToggleHideFromCapture());
-            moreMenu.Items.Add(excludeCaptureItem);
-            moreMenu.Items.Add(new ToolStripSeparator());
-
-            pauseItem = new ToolStripMenuItem("暂停识别", null, (s, e) => TogglePaused());
-            moreMenu.Items.Add(pauseItem);
-            if (onRestoreMain != null) {
-                moreMenu.Items.Add("打开工具箱主窗", null, (s, e) => onRestoreMain());
-            }
-            moreMenu.Items.Add("重置大小与位置", null, (s, e) => ResetGeometryToDefault());
-            moreMenu.Items.Add("关闭悬浮窗", null, (s, e) => HideOverlay());
-            moreMenu.Opening += (s, e) => SyncMoreMenuState();
-        }
-
-        void SyncMoreMenuState() {
-            RefreshSourceMenu();
-            string proj = getCurrentProjectName != null ? getCurrentProjectName() : "";
-            if (previewWindowItem != null) {
-                previewWindowItem.Text = (PreviewVisible ? "✓ " : "   ") + "全集台词预览（独立悬浮窗）";
-            }
-            focusModeItem.Text = (focusMode ? "✓ " : "   ") + "专注模式（仅留设置与退出）";
-            bilingualItem.Text = (bilingualMode ? "✓ " : "   ") + "同时显示中英文对照";
-            clickThroughItem.Text = (clickThrough ? "✓ " : "   ") + "鼠标穿透（Alt+L）";
-            autoMatchItem.Text = String.IsNullOrWhiteSpace(proj) ? "自动匹配剧本（请先连接达芬奇）" : "自动匹配「" + proj + "」剧本";
-
-            epMenuRoot.Text = "集数筛选（" + SelectedEpisode + "）";
-            var epDrop = (RoundedTrayMenu)epMenuRoot.DropDown;
-            epDrop.Items.Clear();
-            string curEp = SelectedEpisode;
-            int totalEp = epCombo.Items.Count;
-            if (totalEp <= 26) {
-                for (int i = 0; i < totalEp; i++) {
-                    string epName = Convert.ToString(epCombo.Items[i]);
-                    int chosenIdx = i;
-                    epDrop.Items.Add(new ToolStripMenuItem((epName == curEp ? "✓ " : "   ") + epName, null, (s, e) => { epCombo.SelectedIndex = chosenIdx; }));
-                }
-            } else {
-                // Always show "全部集数", current episode, and nearby window on very long series.
-                int curIdx = Math.Max(0, epCombo.SelectedIndex);
-                var shown = new HashSet<int> { 0, curIdx };
-                for (int i = Math.Max(1, curIdx - 8); i <= Math.Min(totalEp - 1, curIdx + 8); i++) shown.Add(i);
-                foreach (int idx in shown.OrderBy(v => v)) {
-                    string epName = Convert.ToString(epCombo.Items[idx]);
-                    int chosenIdx = idx;
-                    epDrop.Items.Add(new ToolStripMenuItem((epName == curEp ? "✓ " : "   ") + epName, null, (s, e) => { epCombo.SelectedIndex = chosenIdx; }));
-                }
-            }
-
-            if (autoEpisodeItem != null) {
-                string tlNow = getCurrentTimelineName != null ? getCurrentTimelineName() : "";
-                autoEpisodeItem.Text = (autoEpisodeByTimeline ? "✓ " : "   ") + "根据时间线自动切集" +
-                    (!String.IsNullOrWhiteSpace(tlNow) ? "（" + ShortLabel(tlNow, 10) + "）" : "");
-            }
-            modelV6Item.Text = (ocrModel == 6 ? "✓ " : "   ") + "PP-OCRv6-small（默认）";
-            modelV5Item.Text = (ocrModel == 5 ? "✓ " : "   ") + "PP-OCRv5-mobile（备选）";
-            pauseItem.Text = paused ? "恢复识别" : "暂停识别";
-            showOcrItem.Text = (showOcrPreview ? "✓ " : "   ") + "显示识别原文预览";
-            if (excludeCaptureItem != null) {
-                excludeCaptureItem.Enabled = excludeFromCapture;
-                excludeCaptureItem.Text = (hideFromCapture ? "✓ " : "   ") + "截图时隐藏（远控也可能看不到）";
-            }
-            foreach (var item in opacityItems) {
-                int pct = Convert.ToInt32(item.Tag);
-                item.Text = (pct == opacityPercent ? "✓ " : "   ") + pct + "%" + (pct == 90 ? "（默认）" : "");
-            }
-            var fontBase = new[] { "紧凑（10.5pt）", "标准（12pt · 默认）", "放大（14pt）" };
-            foreach (var item in fontItems) {
-                int idx = Convert.ToInt32(item.Tag);
-                item.Text = (idx == fontSizeMode ? "✓ " : "   ") + fontBase[idx];
-            }
-            moreMenu.ApplyTheme(hudPalette);
-        }
-
-        static Palette CreateHudPalette(Palette theme) {
-            Palette baseTheme = theme ?? Palette.Find("浅樱粉");
-            return new Palette(
-                baseTheme.Name,
-                "#181B23",
-                "#232734",
-                "#F3F5FA",
-                "#98A2B5",
-                "#363D4E",
-                ColorTranslator.ToHtml(baseTheme.Accent),
-                ColorTranslator.ToHtml(ModernUI.ColorLerp(ColorTranslator.FromHtml("#232734"), baseTheme.Accent, 0.28f)));
-        }
-
         internal void Style(Palette palette) {
             sourcePalette = palette ?? Palette.Find("浅樱粉");
-            hudPalette = CreateHudPalette(sourcePalette);
+            hudPalette = Palette.ScriptWindow(sourcePalette);
             BackColor = hudPalette.Background;
             ForeColor = hudPalette.Text;
             topBar.BackColor = hudPalette.Background;
             bodyPanel.BackColor = hudPalette.Background;
             hudPalette.Apply(topBar);
             moreMenu.ApplyTheme(hudPalette);
+            if (auditChoices != null) auditChoices.ApplyTheme(hudPalette);
             if (previewForm != null && !previewForm.IsDisposed) previewForm.Style(sourcePalette);
             if(auditWindow!=null&&!auditWindow.IsDisposed){
                 sourcePalette.Apply(auditWindow);((ThemedForm)auditWindow).ApplyWindowTheme(sourcePalette);
@@ -551,135 +409,15 @@ namespace Xiaolu.Desktop {
             Invalidate();
         }
 
-        float ScaleFactor { get { return Math.Max(1f, (IsHandleCreated ? DeviceDpi : 96) / 96f); } }
-        int S(int px) { return Math.Max(1, (int)Math.Round(px * ScaleFactor)); }
-
-        void ApplyMinimumSize() {
-            MinimumSize = new Size(focusMode ? S(220) : S(628), CompactWindowHeight());
-            MaximumSize = new Size(S(1600), S(760));
-        }
-
-        int CompactWindowHeight() {
-            return (focusMode ? S(32) : S(42)) + (focusMode ? S(38) : S(44)) + S(8);
-        }
-
-        int ActiveWidth {
-            get {
-                return focusMode
-                    ? Math.Max(S(220), focusWidth > 0 ? focusWidth : S(340))
-                    : Math.Max(S(628), customWidth > 0 ? customWidth : S(640));
-            }
-        }
-
-        void LayoutTopBar() {
-            if (focusMode) {
-                int barH = S(32);
-                topBar.Height = barH;
-                btnImport.Visible = false;
-                epFrame.Visible = false;
-                btnRegion.Visible = false;
-                btnLock.Visible = false;
-                btnAudit.Visible = false;
-                btnPreview.Visible = false;
-                btnAutoMatch.Visible = false;
-                btnMore.Visible = true;
-                btnClose.Visible = true;
-
-                int right = Math.Max(S(200), ClientSize.Width) - S(8);
-                int y = S(5), h = S(22), bw = S(24);
-                btnClose.SetBounds(right - bw, y, bw, h);
-                btnMore.SetBounds(btnClose.Left - S(4) - bw, y, bw, h);
-                topBar.Invalidate();
-                return;
-            }
-
-            int fullH = S(42);
-            topBar.Height = fullH;
-            btnImport.Visible = true;
-            epFrame.Visible = true;
-            btnRegion.Visible = true;
-            btnLock.Visible = true;
-            btnAudit.Visible = true;
-            btnPreview.Visible = true;
-            btnAutoMatch.Visible = true;
-            btnMore.Visible = true;
-            btnClose.Visible = true;
-
-            int padX = S(10), fy = S(7), fh = S(28), gap = S(6);
-            int x = padX;
-
-            if (barFont == null || Math.Abs(barFontScale - ScaleFactor) > 0.01f) {
-                var old = barFont;
-                barFont = new Font(Font.FontFamily, 9f);
-                barFontScale = ScaleFactor;
-                btnImport.Font = barFont;
-                btnRegion.Font = barFont;
-                btnLock.Font = barFont;
-                btnAudit.Font = barFont;
-                btnPreview.Font = barFont;
-                epCombo.Font = barFont;
-                if (old != null) old.Dispose();
-            }
-
-            int fRight = Math.Max(S(604), ClientSize.Width) - padX;
-            btnClose.SetBounds(fRight - S(28), fy, S(28), fh);
-            btnMore.SetBounds(btnClose.Left - S(4) - S(28), fy, S(28), fh);
-            btnAutoMatch.SetBounds(btnMore.Left - S(4) - S(28), fy, S(28), fh);
-            btnPreview.SetBounds(btnAutoMatch.Left - S(6) - S(76), fy, S(76), fh);
-
-            btnAudit.SetBounds(btnPreview.Left-gap-S(78),fy,S(78),fh);
-            bool compact=ClientSize.Width<S(704);
-            btnRegion.Icon=compact?"":Icons.Screen;
-            btnImport.Icon=compact?"":Icons.Manage;
-            btnLock.Icon=compact?"":Icons.Check;
-            int maxLeftArea = btnAudit.Left - gap - padX;
-            int epW = Math.Max(S(92), Math.Min(S(150), S(96) + Math.Max(0, (ClientSize.Width - S(640)) / 3)));
-
-            btnImport.SetBounds(x, fy, S(compact?78:100), fh); x += btnImport.Width + gap;
-            epFrame.SetBounds(x, fy, epW, fh); x += epFrame.Width + gap;
-            btnRegion.SetBounds(x, fy, S(compact?78:100), fh); x += btnRegion.Width + gap;
-            int lockW = Math.Min(S(86), Math.Max(S(54), padX + maxLeftArea - x));
-            btnLock.SetBounds(x, fy, lockW, fh);
-            topBar.Invalidate();
-        }
-
-        protected override void OnResize(EventArgs e) {
-            base.OnResize(e);
-            if (Width < 60 || Height < 40) return;
-            LayoutTopBar();
-            int radius = S(12);
-            using (var shape = RoundedTrayMenu.Shape(new Rectangle(0, 0, Width, Height), radius)) {
-                var old = Region;
-                Region = new Region(shape);
-                if (old != null) old.Dispose();
-            }
-            if (!autoSizing && Width >= MinimumSize.Width) {
-                if (focusMode) focusWidth = Width;
-                else customWidth = Width;
-            }
-            bodyPanel.Invalidate();
-            Invalidate();
-        }
-
-        protected override void OnDpiChanged(DpiChangedEventArgs e) {
-            base.OnDpiChanged(e);
-            ApplyMinimumSize();
-            LayoutTopBar();
-            UpdateWindowSizeAndPosition(true);
-        }
-
         protected override void OnPaint(PaintEventArgs e) {
             base.OnPaint(e);
-            var p = hudPalette ?? CreateHudPalette(Palette.Find("浅樱粉"));
+            var p = hudPalette ?? Palette.ScriptWindow(Palette.Find("浅樱粉"));
             e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
             int radius = S(12);
             Color borderCol = dragDropHover || clickThrough ? p.Accent : ModernUI.ColorLerp(p.Line, p.Accent, 0.36f);
             using (var path = RoundedTrayMenu.Shape(new Rectangle(0, 0, Width - 1, Height - 1), radius))
             using (var pen = new Pen(borderCol, dragDropHover ? 2f : 1.2f)) {
                 e.Graphics.DrawPath(pen, path);
-            }
-            using (var div = new Pen(Color.FromArgb(110, p.Line), 1f)) {
-                e.Graphics.DrawLine(div, S(10), topBar.Bottom, Width - S(10), topBar.Bottom);
             }
         }
 
@@ -692,16 +430,13 @@ namespace Xiaolu.Desktop {
             bilingualMode = preferences.ScriptOverlayBilingualMode;
             focusMode = preferences.ScriptOverlayFocusMode;
             hideFromCapture = excludeFromCapture && preferences.ScriptOverlayExcludeCapture;
-            if (preferences.ScriptOverlayWinW >= S(628)) {
-                customWidth = Math.Min(S(1600), preferences.ScriptOverlayWinW);
-            } else {
-                customWidth = S(640);
-            }
-            if (preferences.ScriptOverlayFocusW >= S(220)) {
-                focusWidth = Math.Min(S(1600), preferences.ScriptOverlayFocusW);
-            } else {
-                focusWidth = S(340);
-            }
+            EnsureBarFont();
+            // Older builds persisted physical geometry without a DPI tag. Keep
+            // custom widths intact, including 628px windows on 200% displays.
+            customWidth = preferences.ScriptOverlayWinW > 0
+                ? Math.Max(S(304), Math.Min(S(1600), preferences.ScriptOverlayWinW)) : S(DefaultOverlayWidth);
+            focusWidth = preferences.ScriptOverlayFocusW > 0
+                ? Math.Max(S(220), Math.Min(S(1600), preferences.ScriptOverlayFocusW)) : S(DefaultFocusWidth);
             if (preferences.ScriptOverlayWinH > CompactWindowHeight() + S(12)) {
                 userExpandedHeight = Math.Min(S(760), preferences.ScriptOverlayWinH);
             }
@@ -740,28 +475,15 @@ namespace Xiaolu.Desktop {
             preferences.ScriptOverlayWinW = 0;
             preferences.ScriptOverlayFocusW = 0;
             preferences.ScriptOverlayWinH = 0;
-            customWidth = S(640);
-            focusWidth = S(340);
+            customWidth = S(DefaultOverlayWidth);
+            focusWidth = S(DefaultFocusWidth);
             userExpandedHeight = 0;
             SavePreferencesQuietly();
+            ApplyMinimumSize();
             UpdateWindowSizeAndPosition(false);
             var area = Screen.FromPoint(new Point(Left + Width / 2, Top + Height / 2)).WorkingArea;
             Location = new Point(area.Right - Width - S(32), area.Bottom - Height - S(72));
             EnsureVisibleOnAnyMonitor();
-        }
-
-        void EnsureVisibleOnAnyMonitor() {
-            Rectangle bounds = Bounds;
-            foreach (var screen in Screen.AllScreens) {
-                Rectangle inter = Rectangle.Intersect(screen.WorkingArea, bounds);
-                if (inter.Width >= Math.Min(Width, S(120)) && inter.Height >= Math.Min(Height, S(48))) {
-                    return;
-                }
-            }
-            var target = Screen.FromPoint(new Point(Left + Width / 2, Top + Height / 2)).WorkingArea;
-            int x = Math.Max(target.Left, Math.Min(Location.X, target.Right - Width));
-            int y = Math.Max(target.Top, Math.Min(Location.Y, target.Bottom - Height));
-            Location = new Point(x, y);
         }
 
         void SaveWindowGeometry() {
@@ -816,11 +538,16 @@ namespace Xiaolu.Desktop {
             preferences.ScriptOverlayFocusW = focusWidth;
             userExpandedHeight = 0;
             SavePreferencesQuietly();
-            ApplyMinimumSize();
-            LayoutTopBar();
-            UpdateWindowSizeAndPosition(true);
-            bodyPanel.Invalidate();
-            Invalidate();
+            if (epCombo.IsHandleCreated && epCombo.DroppedDown) epCombo.DroppedDown = false;
+            // Change the child handles and the layered window's size in one
+            // layout pass, then repaint the newly exposed surface immediately.
+            SuspendLayout();
+            try {
+                ApplyMinimumSize();
+                UpdateWindowSizeAndPosition(true);
+                LayoutTopBar();
+            } finally { ResumeLayout(true); }
+            if (Visible) Refresh();
         }
 
         void ToggleShowOcrPreview() {
@@ -880,7 +607,6 @@ namespace Xiaolu.Desktop {
                     onScriptSelection(scriptDoc.FilePath, SelectedEpisode, false);
                 }
                 SavePreferencesQuietly();
-                PushMonitorConfig();
                 if (previewForm != null && !previewForm.IsDisposed) {
                     previewForm.SyncEpisode(SelectedEpisode);
                 }
@@ -890,6 +616,7 @@ namespace Xiaolu.Desktop {
                         ? "时间线「" + ShortLabel(nextTl, 12) + "」→ 自动切至 " + epLabel + " · 等待字幕…"
                         : "时间线「" + ShortLabel(nextTl, 12) + "」→ 自动切至 " + epLabel + " · 请点击「框选字幕」"
                 });
+                PushMonitorConfig();
             }
             return true;
         }
@@ -913,6 +640,7 @@ namespace Xiaolu.Desktop {
             ApplyClickThroughStyle();
             ApplyOpacity();
             UpdateLockButtonVisual();
+            UpdateWindowSizeAndPosition(true);
             bodyPanel.Invalidate();
             Invalidate();
             if (onVisibilityChanged != null) onVisibilityChanged();
@@ -929,18 +657,17 @@ namespace Xiaolu.Desktop {
         }
 
         void UpdateLockButtonVisual() {
-            btnLock.Primary = clickThrough;
+            tip.SetToolTip(btnLock, hotkeyAvailable
+                ? "点击或按 Alt+L 切换鼠标穿透" : "开启后可从工具箱托盘菜单取消鼠标穿透");
+            btnLock.Active = clickThrough;
             btnLock.Text = clickThrough ? "已穿透" : "穿透";
-            btnLock.Invalidate();
+            topBar.Invalidate();
         }
 
         internal void ShowOverlay() {
-            if (!Visible) {
-                Show();
-                WindowNative.SetWindowPos(Handle, new IntPtr(-1), Left, Top, Width, Height, WindowNative.KeepFocus);
-            } else {
-                WindowNative.SetWindowPos(Handle, new IntPtr(-1), Left, Top, Width, Height, WindowNative.KeepFocus);
-            }
+            if (!Visible) Show();
+            EnsureVisibleOnAnyMonitor();
+            if (TopMost) WindowNative.SetWindowPos(Handle, new IntPtr(-1), Left, Top, Width, Height, WindowNative.KeepFocus);
             if (onVisibilityChanged != null) onVisibilityChanged();
         }
 
@@ -950,6 +677,7 @@ namespace Xiaolu.Desktop {
             var area = screen.WorkingArea;
             Location = new Point(Math.Max(area.Left, area.Right - Width - S(32)),
                                  Math.Max(area.Top, area.Top + (area.Height - Height) / 2));
+            EnsureVisibleOnAnyMonitor();
             SaveWindowGeometry();
         }
 
@@ -961,10 +689,19 @@ namespace Xiaolu.Desktop {
         }
 
         async Task TriggerAutoMatchAsync() {
-            if (onRequestAutoMatch != null) {
-                await onRequestAutoMatch();
-                return;
+            if (!btnAutoMatch.Enabled || IsDisposed) return;
+            btnAutoMatch.Enabled = false;
+            try {
+                if (onRequestAutoMatch != null) await onRequestAutoMatch();
+                else await MatchLocalScriptAsync();
+            } catch (Exception error) {
+                if (!IsDisposed) ApplyMonitorStatus(new ScriptOcrStatus { State = ScriptWatchState.Error, Message = error.Message });
+            } finally {
+                if (!IsDisposed) btnAutoMatch.Enabled = true;
             }
+        }
+
+        async Task MatchLocalScriptAsync() {
             string proj = getCurrentProjectName != null ? getCurrentProjectName() : "";
             if (String.IsNullOrWhiteSpace(proj)) {
                 ApplyMonitorStatus(new ScriptOcrStatus { State = ScriptWatchState.MissingScript, Message = "请先连接达芬奇项目，或直接拖入 .docx 剧本" });
@@ -999,21 +736,30 @@ namespace Xiaolu.Desktop {
             }
         }
 
-        void ImportScriptWithDialog() {
+        void ImportUserScript(Form owner = null, string path = null) {
+            var target = owner ?? this;
+            if (target.IsDisposed || target.Disposing) return;
             try {
-                string start = !String.IsNullOrEmpty(preferences.ScriptOverlayFile)
-                    ? Path.GetDirectoryName(preferences.ScriptOverlayFile)
-                    : (!String.IsNullOrEmpty(preferences.XingJiangProjectsRoot) ? preferences.XingJiangProjectsRoot : preferences.LastDirectory);
-                string path = PathPicker.ChooseFile(this, "导入剧本文件", "Word 剧本 (*.docx)|*.docx|文本剧本 (*.txt;*.md)|*.txt;*.md", start);
-                if (path == null) return;
+                if (path == null) {
+                    string start = !String.IsNullOrEmpty(preferences.ScriptOverlayFile)
+                        ? Path.GetDirectoryName(preferences.ScriptOverlayFile)
+                        : (!String.IsNullOrEmpty(preferences.XingJiangProjectsRoot) ? preferences.XingJiangProjectsRoot : preferences.LastDirectory);
+                    path = PathPicker.ChooseFile(target, "导入剧本文件", "剧本文件 (*.docx;*.txt;*.md)|*.docx;*.txt;*.md|Word 剧本 (*.docx)|*.docx|文本剧本 (*.txt;*.md)|*.txt;*.md", start);
+                }
+                if (path == null || target.IsDisposed || IsDisposed) return;
                 LoadScriptFile(path, null, true);
             } catch (Exception error) {
-                ApplyMonitorStatus(new ScriptOcrStatus { State = ScriptWatchState.Error, Message = "导入失败：" + error.Message });
+                if (target.IsDisposed || IsDisposed) return;
+                if (target != this) UI.ShowInfo(target, sourcePalette, "导入剧本失败", error.Message);
+                else ApplyMonitorStatus(new ScriptOcrStatus { State = ScriptWatchState.Error, Message = "导入失败：" + error.Message });
             }
         }
 
         internal void LoadScriptFile(string path, string preferredEpisode = null, bool persist = true, bool manualPick = true) {
             ScriptDocument doc = ScriptParser.ParseFile(path);
+            // Reject an accidental empty import before replacing the project binding or review marks.
+            if (manualPick && doc.Lines.Count == 0)
+                throw new InvalidDataException("没有找到有效台词。请检查剧本中的说话人和台词格式。");
             LoadParsedDocument(doc, preferredEpisode, persist, manualPick);
         }
 
@@ -1023,10 +769,16 @@ namespace Xiaolu.Desktop {
         }
 
         internal void LoadParsedDocument(ScriptDocument doc, string preferredEpisode = null, bool persist = true, bool manualPick = true) {
-            scriptDoc = doc ?? new ScriptDocument();
             suppressingEpisodeSave = true;
             string tlEpHint = "";
             try {
+                if (moreMenu.Visible) moreMenu.Close();
+                if (auditChoices != null) auditChoices.Close();
+                epMenuRoot.DropDownItems.Clear();
+                if (epCombo.IsHandleCreated && epCombo.DroppedDown) epCombo.DroppedDown = false;
+                scriptDoc = doc ?? new ScriptDocument();
+                btnImport.Primary = scriptDoc.Lines.Count == 0;
+                btnAudit.Primary = !btnImport.Primary;
                 epCombo.Items.Clear();
                 epCombo.Items.Add("全部集数");
                 foreach (string ep in scriptDoc.Episodes) {
@@ -1090,6 +842,7 @@ namespace Xiaolu.Desktop {
         }
 
         void OnEpisodeChanged() {
+            topBar.Invalidate();
             if (suppressingEpisodeSave) return;
             preferences.ScriptOverlayEpisode = SelectedEpisode;
             if (onScriptSelection != null && scriptDoc != null && !String.IsNullOrEmpty(scriptDoc.FilePath)) {
@@ -1133,6 +886,7 @@ namespace Xiaolu.Desktop {
         }
 
         void PushMonitorConfig() {
+            if (offlineLayout) return;
             IList<ScriptLine> list = scriptDoc != null ? (IList<ScriptLine>)scriptDoc.Lines : new ScriptLine[0];
             monitor.Configure(savedRegion, list, SelectedEpisode, ocrModel, paused);
             ResetSource();
@@ -1166,12 +920,15 @@ namespace Xiaolu.Desktop {
                             }
                         });
                     });
-                previewForm.AuditEpisode=OpenAudit;
+                previewForm.ImportDocument = path => ImportUserScript(previewForm, path);
+                previewForm.AuditEpisode = OpenPreviewAudit;
                 previewForm.SetDocument(scriptDoc, SelectedEpisode);
                 if (currentStatus != null) previewForm.ApplyMonitorStatus(currentStatus);
             }
             return previewForm;
         }
+
+        internal void ReviewSelectedEpisode() { OpenAudit(SelectedEpisode); }
 
         internal bool PreviewVisible {
             get { return previewForm != null && !previewForm.IsDisposed && previewForm.Visible; }
@@ -1186,15 +943,16 @@ namespace Xiaolu.Desktop {
 
         void SyncPreviewButtonVisual() {
             if (btnPreview == null) return;
-            bool pvOpen = PreviewVisible;
-            btnPreview.Primary = pvOpen;
-            btnPreview.Invalidate();
+            btnPreview.Active = PreviewVisible;
+            tip.SetToolTip(btnPreview, PreviewVisible ? "关闭全集台词预览" : "打开全集台词预览，查看疑漏和待复核台词");
         }
 
         internal void ApplyMonitorStatus(ScriptOcrStatus status) {
             if (IsDisposed || status == null) return;
             if (status.State == ScriptWatchState.Matched && status.Match != null && scriptDoc != null &&
                 (previewForm == null || previewForm.IsDisposed)) EnsurePreviewForm();
+            if (currentStatus.State != status.State || currentStatus.Message != status.Message ||
+                currentStatus.OcrText != status.OcrText || currentStatus.Match != status.Match) bodyPanel.ResetScroll();
             currentStatus = status;
             if (previewForm != null && !previewForm.IsDisposed) {
                 previewForm.ApplyMonitorStatus(status);
@@ -1203,86 +961,23 @@ namespace Xiaolu.Desktop {
             bodyPanel.Invalidate();
         }
 
-        const TextFormatFlags WrapTextFlags = TextFormatFlags.Left | TextFormatFlags.Top | TextFormatFlags.WordBreak | TextFormatFlags.TextBoxControl | TextFormatFlags.NoPrefix;
-
-        float TranslationFontPt {
-            get { return fontSizeMode == 0 ? 10.5f : fontSizeMode == 2 ? 14f : 12f; }
-        }
-
-        float EnglishFontPt {
-            get { return Math.Max(9f, TranslationFontPt - 1.2f); }
-        }
-
-        int TextLeftOffset {
-            get { return S(12) + Math.Max(3, S(3)) + S(8); }
-        }
-
-        int BodyTextWidth(int winWidth) {
-            return Math.Max(S(120), winWidth - TextLeftOffset - S(12));
-        }
-
-        string CaptionFooter(ScriptOcrStatus status) {
-            var layout=status==null?null:status.Layout;
-            if(layout==null)return "";
-            string summary=(status.Native?"":"OCR 估算 · ")+layout.Summary;
-            return showOcrPreview?summary+Environment.NewLine+String.Join(Environment.NewLine,layout.Lines):summary;
-        }
-
-        void MeasureBodyHeights(Graphics g, int textW, ScriptOcrStatus st, out int zhH, out int enGap, out int enH, out int ocrGap, out int ocrH) {
-            zhH = 0; enGap = 0; enH = 0; ocrGap = 0; ocrH = 0;
-            if (st == null || st.Match == null || st.Match.Line == null) return;
-            var line = st.Match.Line;
-            Size proposed = new Size(textW, Int32.MaxValue);
-            if (!String.IsNullOrEmpty(line.Zh)) {
-                using (var zhFont = new Font(Font.FontFamily, TranslationFontPt)) {
-                    zhH = TextRenderer.MeasureText(g, line.Zh, zhFont, proposed, WrapTextFlags).Height;
-                }
-            }
-            if ((bilingualMode || (st.Native && zhH==0)) && !String.IsNullOrEmpty(line.En)) {
-                using (var enFont = new Font(Font.FontFamily, EnglishFontPt)) {
-                    enH = TextRenderer.MeasureText(g, line.En, enFont, proposed, WrapTextFlags).Height;
-                    if (zhH > 0) enGap = S(5);
-                }
-            }
-            if (st.Layout!=null) {
-                using (var ocrFont = new Font(Font.FontFamily, 8.5f)) {
-                    ocrH = Math.Min(S(180), TextRenderer.MeasureText(g, CaptionFooter(st), ocrFont, proposed, WrapTextFlags).Height);
-                    if (zhH + enH > 0) ocrGap = S(5);
-                }
-            }
-        }
-
         void UpdateWindowSizeAndPosition(bool keepInsideScreen) {
             int width = Math.Max(MinimumSize.Width, Math.Min(S(1600), ActiveWidth));
-            int topH = focusMode ? S(32) : S(42);
-            int headerRowH = focusMode ? S(38) : S(44);
-            int bottomPad = S(8);
-            int targetHeight = topH + headerRowH + bottomPad;
-
-            if (TranslationVisible) {
-                int textW = BodyTextWidth(width);
-                int zhH, enGap, enH, ocrGap, ocrH;
-                using (var mg = CreateGraphics()) {
-                    MeasureBodyHeights(mg, textW, currentStatus, out zhH, out enGap, out enH, out ocrGap, out ocrH);
-                }
-                int contentH = zhH + enGap + enH + ocrGap + ocrH;
-                int maxBody = S(420);
-                int bodyH = Math.Min(maxBody, Math.Max(S(26), contentH + S(12)));
-                int minExpanded = topH + headerRowH + bodyH + S(2);
-                targetHeight = Math.Max(minExpanded, userExpandedHeight);
-            }
-
-            if(!TranslationVisible && currentStatus!=null && currentStatus.Layout!=null) {
-                using(var f=new Font(Font.FontFamily,8.5f))
-                    targetHeight+=Math.Min(S(180),TextRenderer.MeasureText(CaptionFooter(currentStatus),f,
-                        new Size(BodyTextWidth(width),Int32.MaxValue),WrapTextFlags).Height)+S(6);
-            }
-            if (Width != width || Height != targetHeight) {
+            if (keepInsideScreen && Visible && !sizingByUser)
+                width = Math.Max(MinWidth, Math.Min(width, Screen.FromRectangle(Bounds).WorkingArea.Width));
+            int topH = BarHeight(width);
+            int targetHeight = topH + bodyPanel.NaturalHeight(width);
+            if (TranslationVisible) targetHeight = Math.Max(targetHeight, userExpandedHeight);
+            targetHeight = Math.Min(S(760), targetHeight);
+            if (keepInsideScreen && Visible && !sizingByUser)
+                targetHeight = Math.Min(Screen.FromRectangle(Bounds).WorkingArea.Height, targetHeight);
+            if (Width != width || Height != targetHeight || MinimumSize.Height != topH + BaseRowHeight) {
                 autoSizing = true;
                 try {
+                    MinimumSize = new Size(MinWidth, topH + BaseRowHeight);
                     Size = new Size(width, targetHeight);
                     if (keepInsideScreen) EnsureVisibleOnAnyMonitor();
-                    if (IsHandleCreated && Visible) {
+                    if (IsHandleCreated && Visible && TopMost) {
                         WindowNative.SetWindowPos(Handle, TopMost ? new IntPtr(-1) : IntPtr.Zero, Left, Top, Width, Height, WindowNative.KeepFocus);
                     }
                 } finally {
@@ -1329,7 +1024,7 @@ namespace Xiaolu.Desktop {
             };
         }
 
-        static string FirstDroppedScript(IDataObject data) {
+        internal static string FirstDroppedScript(IDataObject data) {
             if (data == null || !data.GetDataPresent(DataFormats.FileDrop)) return null;
             var files = data.GetData(DataFormats.FileDrop) as string[];
             if (files == null) return null;
@@ -1365,12 +1060,7 @@ namespace Xiaolu.Desktop {
             dragDropHover = false;
             Invalidate();
             string path = FirstDroppedScript(e.Data);
-            if (path == null) return;
-            try {
-                LoadScriptFile(path, null, true);
-            } catch (Exception error) {
-                ApplyMonitorStatus(new ScriptOcrStatus { State = ScriptWatchState.Error, Message = "拖入解析失败：" + error.Message });
-            }
+            if (path != null) ImportUserScript(this, path);
         }
 
         internal static void TagVisualColors(string tag, out Color dot, out Color fill, out Color border, out Color text) {
@@ -1404,11 +1094,13 @@ namespace Xiaolu.Desktop {
 
         protected override void Dispose(bool disposing) {
             if (disposing) {
+                if (auditWindow != null && !auditWindow.IsDisposed) auditWindow.Dispose();
                 if (previewForm != null && !previewForm.IsDisposed) previewForm.CloseForOwnerDispose();
                 sourceTimer.Dispose();
                 sourceVersion++;
                 monitor.Dispose();
-                hotkeyHost.Dispose();
+                if (hotkeyHost != null) hotkeyHost.Dispose();
+                if (auditChoices != null) auditChoices.Dispose();
                 moreMenu.Dispose();
                 tip.Dispose();
                 if (barFont != null) { barFont.Dispose(); barFont = null; }
@@ -1435,13 +1127,16 @@ namespace Xiaolu.Desktop {
             }
             protected override void OnPaint(PaintEventArgs e) {
                 base.OnPaint(e);
+                var p = owner.hudPalette ?? Palette.ScriptWindow(Palette.Find("浅樱粉"));
+                int inset = owner.S(12);
+                using (var divider = new Pen(Color.FromArgb(175, p.Line), Math.Max(1f, UI.ScaleFor(this) * .75f)))
+                    e.Graphics.DrawLine(divider, inset, Height - owner.S(1), Width - inset, Height - owner.S(1));
                 if (!owner.focusMode) return;
-                var p = owner.hudPalette ?? CreateHudPalette(Palette.Find("浅樱粉"));
                 int rightLimit = Math.Max(owner.S(80), owner.btnMore.Left - owner.S(8));
                 string caption = owner.clickThrough
                     ? (owner.hotkeyAvailable ? "穿透 · Alt+L解锁" : "穿透中")
                     : (owner.SelectedEpisode != "全部集数" ? "专注 · " + owner.SelectedEpisode : "专注模式");
-                using (var f = new Font(owner.Font.FontFamily, 8.5f)) {
+                using (var f = new Font(owner.Font.FontFamily, owner.Pt(9f))) {
                     TextRenderer.DrawText(
                         e.Graphics,
                         caption,
@@ -1449,167 +1144,6 @@ namespace Xiaolu.Desktop {
                         new Rectangle(owner.S(12), 0, rightLimit - owner.S(12), Height),
                         p.Muted,
                         TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
-                }
-            }
-        }
-
-        sealed class HudBodyPanel : Panel {
-            readonly ScriptOverlayForm owner;
-            internal HudBodyPanel(ScriptOverlayForm owner) {
-                this.owner = owner;
-                DoubleBuffered = true;
-                ResizeRedraw = true;
-                Padding = Padding.Empty;
-                Margin = Padding.Empty;
-            }
-
-            protected override void WndProc(ref Message m) {
-                if (m.Msg == WmNcHitTest) {
-                    if (owner.clickThrough) { m.Result = new IntPtr(-1); return; }
-                    Point formPt = owner.PointToClient(CursorPositionFromLParam(m.LParam));
-                    if (owner.HitTestResizeBorder(formPt) != 0) {
-                        m.Result = new IntPtr(-1); // Pass edge/corner hits up to ScriptOverlayForm for resizing.
-                        return;
-                    }
-                }
-                base.WndProc(ref m);
-            }
-
-            protected override void OnPaint(PaintEventArgs e) {
-                base.OnPaint(e);
-                var g = e.Graphics;
-                g.SmoothingMode = SmoothingMode.AntiAlias;
-                var p = owner.hudPalette ?? CreateHudPalette(Palette.Find("浅樱粉"));
-                var st = owner.currentStatus;
-                int padX = owner.S(12);
-                int rowY = owner.S(4);
-                int rowH = owner.focusMode ? owner.S(30) : owner.S(34);
-                bool narrow = Width < owner.S(340);
-
-                Rectangle region = owner.savedRegion;
-                string rightHint = owner.clickThrough
-                    ? (owner.hotkeyAvailable ? "穿透 · Alt+L" : "穿透中")
-                    : owner.sourceHint.Length>0 ? owner.sourceHint : (narrow ? "" : "v" + owner.ocrModel + (region.Width >= 16 ? " · " + region.Width + "×" + region.Height : ""));
-
-                using (var hintFont = new Font(owner.Font.FontFamily, 8.5f))
-                using (var speakerFont = new Font(owner.Font.FontFamily, owner.focusMode ? 12f : 13.5f, FontStyle.Bold))
-                using (var badgeFont = new Font(owner.Font.FontFamily, owner.focusMode ? 8.5f : 9f, FontStyle.Bold))
-                using (var zhFont = new Font(owner.Font.FontFamily, owner.TranslationFontPt))
-                using (var enFont = new Font(owner.Font.FontFamily, owner.EnglishFontPt))
-                using (var ocrFont = new Font(owner.Font.FontFamily, 8.5f))
-                using (var statusFont = new Font(owner.Font.FontFamily, owner.focusMode ? 9.5f : 10f)) {
-                    int hintW = 0;
-                    if (!String.IsNullOrEmpty(rightHint)) {
-                        Size hintSz = TextRenderer.MeasureText(g, rightHint, hintFont, Size.Empty, TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix);
-                        hintW = Math.Min(owner.S(165), hintSz.Width + owner.S(6));
-                    }
-                    Rectangle hintRect = new Rectangle(Width - padX - hintW, rowY, hintW, rowH);
-
-                    if (st != null && st.State == ScriptWatchState.Matched && st.Match != null && st.Match.Line != null) {
-                        var line = st.Match.Line;
-                        string speaker = String.IsNullOrEmpty(line.Speaker) ? "旁白" : line.Speaker;
-                        string tag = String.IsNullOrEmpty(line.Tag) ? "开口" : line.Tag;
-                        string matchText = st.ManualAnchor ? "手动定位" : st.Proof != null ? st.Proof.Label : "已定位";
-                        string metaText = (narrow || String.IsNullOrEmpty(line.Ep) ? "" : line.Ep + " · ") + matchText;
-                        if(owner.sourceHint.Length>0)metaText=owner.sourceHint+" · "+matchText;
-                        if (owner.clickThrough) metaText = owner.hotkeyAvailable ? "穿透 · Alt+L" : "穿透";
-
-                        Size metaSz = TextRenderer.MeasureText(g, metaText, hintFont, Size.Empty, TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix);
-                        int metaW = Math.Min(Math.Min(Width/2,owner.S(210)), metaSz.Width + owner.S(4));
-                        Rectangle metaRect = new Rectangle(Width - padX - metaW, rowY, metaW, rowH);
-                        TextRenderer.DrawText(g, metaText, hintFont, metaRect, st.Proof != null && st.Proof.NeedsReview ? Color.FromArgb(253, 218, 120) : p.Muted, TextFormatFlags.Right | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
-
-                        Size badgeTextSz = TextRenderer.MeasureText(g, tag, badgeFont, Size.Empty, TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix);
-                        int dotSz = owner.S(7);
-                        int badgeH = owner.focusMode ? owner.S(22) : owner.S(26);
-                        int badgeW = owner.S(8) + dotSz + owner.S(5) + badgeTextSz.Width + owner.S(10);
-                        int maxSpeakerW = Math.Max(owner.S(36), metaRect.Left - padX - badgeW - owner.S(12));
-                        Size speakerSz = TextRenderer.MeasureText(g, speaker, speakerFont, new Size(maxSpeakerW, rowH), TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
-                        int speakerW = Math.Min(maxSpeakerW, speakerSz.Width + owner.S(2));
-
-                        Rectangle speakerRect = new Rectangle(padX, rowY, speakerW, rowH);
-                        TextRenderer.DrawText(g, speaker, speakerFont, speakerRect, Color.FromArgb(248, 250, 252), TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
-
-                        Rectangle badgeRect = new Rectangle(speakerRect.Right + owner.S(8), rowY + (rowH - badgeH) / 2, badgeW, badgeH);
-                        Color dot, fill, border, bText;
-                        TagVisualColors(tag, out dot, out fill, out border, out bText);
-                        using (var path = RoundedTrayMenu.Shape(badgeRect, badgeH / 2)) {
-                            using (var br = new SolidBrush(fill)) g.FillPath(br, path);
-                            using (var pen = new Pen(border, 1.1f)) g.DrawPath(pen, path);
-                        }
-                        Rectangle dotRect = new Rectangle(badgeRect.X + owner.S(8), badgeRect.Y + (badgeH - dotSz) / 2, dotSz, dotSz);
-                        using (var db = new SolidBrush(dot)) g.FillEllipse(db, dotRect);
-                        Rectangle btRect = new Rectangle(dotRect.Right + owner.S(5), badgeRect.Y, badgeRect.Right - dotRect.Right - owner.S(10), badgeH);
-                        TextRenderer.DrawText(g, tag, badgeFont, btRect, bText, TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix);
-
-                        if (owner.TranslationVisible) {
-                            int transTop = rowY + rowH + owner.S(4);
-                            int textLeft = owner.TextLeftOffset;
-                            int textW = owner.BodyTextWidth(Width);
-                            int zhH, enGap, enH, ocrGap, ocrH;
-                            owner.MeasureBodyHeights(g, textW, st, out zhH, out enGap, out enH, out ocrGap, out ocrH);
-
-                            int availH = Math.Max(owner.S(24), Height - transTop - owner.S(8));
-                            int blockH = Math.Max(owner.S(16), Math.Min(availH, zhH + enGap + enH));
-                            int barW = Math.Max(3, owner.S(3));
-                            Rectangle accentBar = new Rectangle(padX, transTop + owner.S(3), barW, Math.Max(owner.S(14), blockH - owner.S(4)));
-                            using (var barPath = RoundedTrayMenu.Shape(accentBar, Math.Max(1, barW / 2)))
-                            using (var barBrush = new SolidBrush(p.Accent)) {
-                                g.FillPath(barBrush, barPath);
-                            }
-
-                            int yCursor = transTop;
-                            if (zhH > 0) {
-                                int drawZhH = Math.Min(zhH, Math.Max(0, Height - yCursor - owner.S(6)));
-                                if (drawZhH > 0) {
-                                    TextRenderer.DrawText(g, line.Zh, zhFont, new Rectangle(textLeft, yCursor, textW, drawZhH + owner.S(2)), Color.FromArgb(245, 248, 252), WrapTextFlags);
-                                    yCursor += zhH + enGap;
-                                }
-                            }
-                            if (enH > 0) {
-                                int drawEnH = Math.Min(enH, Math.Max(0, Height - yCursor - owner.S(6)));
-                                if (drawEnH > 0) {
-                                    TextRenderer.DrawText(g, line.En, enFont, new Rectangle(textLeft, yCursor, textW, drawEnH + owner.S(2)), Color.FromArgb(182, 206, 238), WrapTextFlags);
-                                    yCursor += enH;
-                                }
-                            }
-                            if (ocrH > 0) {
-                                yCursor += ocrGap;
-                                int drawOcrH = Math.Min(ocrH, Math.Max(0, Height - yCursor - owner.S(4)));
-                                if (drawOcrH > 0) {
-                                    TextRenderer.DrawText(g, owner.CaptionFooter(st), ocrFont, new Rectangle(textLeft, yCursor, textW, drawOcrH + owner.S(2)), p.Muted, WrapTextFlags);
-                                }
-                            }
-                        }
-                    } else {
-                        if (hintW > 0) {
-                            TextRenderer.DrawText(g, rightHint, hintFont, hintRect, p.Muted, TextFormatFlags.Right | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
-                        }
-                        string msg = st == null || String.IsNullOrEmpty(st.Message) ? "监听中 · 等待画面字幕…" : st.Message;
-                        Color msgColor = (st != null && (st.State == ScriptWatchState.Error || st.State == ScriptWatchState.MissingRuntime))
-                            ? Color.FromArgb(255, 140, 140)
-                            : (st != null && st.State == ScriptWatchState.Unmatched ? Color.FromArgb(252, 211, 77) : p.Muted);
-                        int dotSize = owner.S(7);
-                        Color dotCol = (st != null && st.State == ScriptWatchState.WaitingSubtitle) ? Color.FromArgb(34, 197, 94) : p.Accent;
-                        using (var db = new SolidBrush(dotCol)) g.FillEllipse(db, padX, rowY + (rowH - dotSize) / 2, dotSize, dotSize);
-                        int msgRight = hintW > 0 ? hintRect.Left - owner.S(8) : Width - padX;
-                        Rectangle msgRect = new Rectangle(padX + dotSize + owner.S(8), rowY, Math.Max(owner.S(50), msgRight - (padX + dotSize + owner.S(8))), rowH);
-                        TextRenderer.DrawText(g, msg, statusFont, msgRect, msgColor, TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
-                    }
-                }
-
-                if(!owner.TranslationVisible && st!=null && st.Layout!=null) {
-                    using(var f=new Font(owner.Font.FontFamily,8.5f))
-                        TextRenderer.DrawText(g,owner.CaptionFooter(st),f,new Rectangle(owner.TextLeftOffset,
-                            rowY+rowH+owner.S(4),owner.BodyTextWidth(Width),Math.Max(1,Height-rowY-rowH-owner.S(6))),p.Muted,WrapTextFlags);
-                }
-                // Bottom-right subtle resize grip when unlocked
-                if (!owner.clickThrough) {
-                    using (var pen = new Pen(Color.FromArgb(120, p.Muted), Math.Max(1f, owner.S(1)))) {
-                        int x2 = Width - owner.S(5), y2 = Height - owner.S(5);
-                        g.DrawLine(pen, x2 - owner.S(8), y2, x2, y2 - owner.S(8));
-                        g.DrawLine(pen, x2 - owner.S(4), y2, x2, y2 - owner.S(4));
-                    }
                 }
             }
         }

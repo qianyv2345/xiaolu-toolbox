@@ -9,12 +9,11 @@ namespace Xiaolu.Desktop {
         ComboBox captureAudioMode,captureAudioApp;
         object[] captureAudioApps=new object[0];string captureAudioApplication="";
         bool captureAppsBusy,captureAppsFilling;string captureAppsError="";
-        void BuildCaptureApplicationAudio(TableLayoutPanel layout){
+        void BuildCaptureApplicationAudio(){
             captureAudioMode=UI.Combo(160,"系统声音","指定应用声音");captureAudioApp=UI.Combo(300);
-            layout.Controls.Add(UI.FlexRow(new Control[]{UI.Label("声音来源",90),captureAudioMode,UI.Label("声音应用",80),captureAudioApp},0,0,0,100),0,6);
             captureInputs.Add(captureAudioMode);captureInputs.Add(captureAudioApp);
-            captureAudioMode.SelectedIndexChanged+=async(s,e)=>{UpdateCaptureUi();if(captureLoadingPreferences)return;SaveCapturePreferences();if(captureAudioMode.SelectedIndex==1)await RefreshCaptureApplications();};
-            captureAudioApp.SelectedIndexChanged+=(s,e)=>{if(captureAppsFilling||captureLoadingPreferences)return;int i=captureAudioApp.SelectedIndex;if(i>=0){captureAudioApplication=Data.Text(captureAudioApps[i],"itemValue");captureNotice="";}SaveCapturePreferences();UpdateCaptureUi();};
+            captureAudioMode.SelectedIndexChanged+=async(s,e)=>{ShowCaptureAudioSource();UpdateCaptureUi();if(captureLoadingPreferences)return;TrySaveCapturePreferences();if(captureAudioMode.SelectedIndex==1)await RefreshCaptureApplications();};
+            captureAudioApp.SelectedIndexChanged+=(s,e)=>{if(captureAppsFilling||captureLoadingPreferences)return;int i=captureAudioApp.SelectedIndex;if(i>=0){captureAudioApplication=Data.Text(captureAudioApps[i],"itemValue");captureNotice="";}TrySaveCapturePreferences();UpdateCaptureUi();};
         }
         void FillCaptureApplications(){
             captureAppsFilling=true;captureAudioApp.BeginUpdate();
@@ -28,11 +27,11 @@ namespace Xiaolu.Desktop {
         }
         async Task RefreshCaptureApplications(){
             if(captureAppsBusy||capturePreparing||(capture!=null&&capture.Active)||IsDisposed)return;
-            if(testMode&&String.IsNullOrEmpty(Environment.GetEnvironmentVariable("XIAOLU_RECORDING_DIAGNOSTICS")))return;
-            captureAppsBusy=true;
+            if(!CaptureBackendAllowed)return;
+            captureAppsBusy=true;UpdateCaptureUi();
             try{
                 EnsureCapture();var items=await capture.ApplicationsAsync();
-                if(IsDisposed||capturePreparing||capture.Active)return;
+                if(IsDisposed||capturePreparing||capture.Active||captureAudioApp.DroppedDown)return;
                 captureAudioApps=items.Where(item=>!String.IsNullOrEmpty(ObsScene.ApplicationExe(Data.Text(item,"itemValue")))&&(Data.Get(item,"itemEnabled")==null||Data.Bool(item,"itemEnabled"))).ToArray();
                 FillCaptureApplications();
                 if(captureNotice==captureAppsError)captureNotice="";captureAppsError="";

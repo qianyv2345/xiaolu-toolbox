@@ -22,6 +22,22 @@ namespace Xiaolu.Desktop {
         internal string Name;internal Color Background,Surface,Text,Muted,Line,Accent,Selection;
         internal Palette(string name,string background,string surface,string text,string muted,string line,string accent,string selection){Name=name;Background=C(background);Surface=C(surface);Text=C(text);Muted=C(muted);Line=C(line);Accent=C(accent);Selection=C(selection);}
         static Color C(string hex){return ColorTranslator.FromHtml(hex);}
+        internal Color IllustrationAccent {
+            get { return Background.GetBrightness() < .4f ? C("#84CDBB") :
+                (Accent.G > Accent.B ? C("#788AC7") : C("#549D9B")); }
+        }
+        internal Color SecondaryText { get { return ModernUI.ColorLerp(Muted,Text,0.30f); } }
+        internal Color AccentText { get { return ModernUI.ColorLerp(Accent, Text, 0.44f); } }
+        // Labels, icons, focus rings and checks on a solid accent surface.
+        internal Color OnAccent { get { return Color.White; } }
+        // Keep subtitles readable over footage while retaining the selected theme accent.
+        internal static Palette ScriptWindow(Palette theme) {
+            var source = theme ?? Find("浅樱粉");
+            var surface = C("#242936");
+            return new Palette(source.Name, "#191D26", ColorTranslator.ToHtml(surface),
+                "#F4F6FA", "#AAB5C9", "#3B4456", ColorTranslator.ToHtml(source.Accent),
+                ColorTranslator.ToHtml(ModernUI.ColorLerp(surface, source.Accent, .21f)));
+        }
         internal Color ChromeSurface{get{return ModernUI.ColorLerp(Background,Surface,0.52f);}}
         internal Color SubtleRow{get{return ModernUI.ColorLerp(Surface,Background,0.36f);}}
         internal Color HeaderRow{get{return ModernUI.ColorLerp(Surface,Background,0.58f);}}
@@ -39,7 +55,7 @@ namespace Xiaolu.Desktop {
             var chrome=root as ChromePanel;if(chrome!=null){chrome.Tag=this;chrome.Invalidate();}
             var check=root as SoftCheckBox;if(check!=null){check.Palette=this;check.Invalidate();}
             var progress=root as SoftProgressBar;if(progress!=null){progress.Palette=this;progress.Invalidate();}
-            var button=root as SoftButton;if(button!=null){button.Palette=this;button.Invalidate();var menu=button.ContextMenuStrip as RoundedTrayMenu;if(menu!=null)menu.ApplyTheme(this);}
+            var button=root as SoftButton;if(button!=null){button.ResetAnimation();button.Palette=this;button.Invalidate();var menu=button.ContextMenuStrip as RoundedTrayMenu;if(menu!=null)menu.ApplyTheme(this);}
             var card=root as RoundCardPanel;if(card!=null){card.Palette=this;card.Invalidate();}
             var badge=root as StatusBadge;if(badge!=null){badge.Palette=this;badge.Invalidate();}
             var split=root as SplitToolbarPanel;if(split!=null){split.Palette=this;split.Invalidate();}
@@ -51,8 +67,17 @@ namespace Xiaolu.Desktop {
         }
     }
     internal sealed class SoftButton:Button {
-        internal Palette Palette;internal bool Primary,Navigation,Ghost,Danger,ExternalIndicator;internal string Icon;
+        internal Palette Palette;internal bool Navigation,Ghost,Danger,ExternalIndicator;internal string Icon;
         internal float SelectionProgress=-1;readonly OwnedIconFont iconFont=new OwnedIconFont();
+        bool primary;
+        internal bool Primary {
+            get { return primary; }
+            set {
+                if (primary == value) return;
+                primary = value;
+                Invalidate();
+            }
+        }
         bool active,pressed,hoverActive,pressActive,selActive;
         float hoverRatio=0f,targetHover=0f,hoverFrom=0f,pressRatio=0f,pressFrom=0f,targetPress=0f,selRatio=0f,selFrom=0f,targetSel=0f;
         Timer animTimer;System.Diagnostics.Stopwatch hoverWatch,pressWatch,selWatch;
@@ -122,7 +147,19 @@ namespace Xiaolu.Desktop {
             if(pressWatch==null)pressWatch=new System.Diagnostics.Stopwatch();
             pressWatch.Restart();EnsureTimer();if(!animTimer.Enabled)animTimer.Start();
         }
-        protected override void OnMouseEnter(EventArgs e){base.OnMouseEnter(e);UpdateHover(true);}
+        protected override void OnEnabledChanged(EventArgs e) {
+            base.OnEnabledChanged(e);
+            if (!Enabled) ResetAnimation();
+            Invalidate();
+        }
+        internal void ResetAnimation() {
+            if (animTimer != null) animTimer.Stop();
+            hoverActive = pressActive = selActive = pressed = false;
+            hoverRatio = hoverFrom = targetHover = 0;
+            pressRatio = pressFrom = targetPress = 0;
+            if (Navigation && !ExternalIndicator) selRatio = selFrom = targetSel = SelectionProgress = Active ? 1f : 0f;
+        }
+        protected override void OnMouseEnter(EventArgs e){base.OnMouseEnter(e);if(Enabled)UpdateHover(true);}
         protected override void OnMouseLeave(EventArgs e){base.OnMouseLeave(e);UpdatePress(false);UpdateHover(false);}
         protected override void OnMouseDown(MouseEventArgs e){base.OnMouseDown(e);if(e.Button==MouseButtons.Left)UpdatePress(true);}
         protected override void OnMouseUp(MouseEventArgs e){base.OnMouseUp(e);UpdatePress(false);}
@@ -130,11 +167,11 @@ namespace Xiaolu.Desktop {
         protected override void OnLostFocus(EventArgs e){base.OnLostFocus(e);Invalidate();}
         protected override void OnChangeUICues(UICuesEventArgs e){base.OnChangeUICues(e);Invalidate();}
         protected override void Dispose(bool disposing){if(disposing){if(animTimer!=null)animTimer.Dispose();iconFont.Dispose();}base.Dispose(disposing);}
-        protected override void OnVisibleChanged(EventArgs e){base.OnVisibleChanged(e);if(!Visible){if(animTimer!=null)animTimer.Stop();hoverActive=pressActive=selActive=false;hoverRatio=hoverFrom=targetHover=0;pressRatio=pressFrom=targetPress=0;pressed=false;}}
+        protected override void OnVisibleChanged(EventArgs e){base.OnVisibleChanged(e);if(!Visible)ResetAnimation();}
         static Color Shift(Color c,int delta){return Color.FromArgb(c.A,Math.Max(0,Math.Min(255,c.R+delta)),Math.Max(0,Math.Min(255,c.G+delta)),Math.Max(0,Math.Min(255,c.B+delta)));}
         protected override void OnPaint(PaintEventArgs e){
             float selection=SelectionProgress>=0?SelectionProgress:(Active?1f:0f);
-            float scale=DeviceDpi/96f;
+            float scale=UI.ScaleFor(this);
             var p=Palette??Xiaolu.Desktop.Palette.Find("纯净白");e.Graphics.SmoothingMode=SmoothingMode.AntiAlias;e.Graphics.Clear(Parent==null?p.Background:Parent.BackColor);
             Rectangle rect=new Rectangle(0,0,Width-1,Height-1);if(rect.Width<2||rect.Height<2)return;
             int radius=Math.Max(4,(int)Math.Round((Navigation?10:8)*scale));
@@ -144,9 +181,9 @@ namespace Xiaolu.Desktop {
                     using(var brush=new SolidBrush(ModernUI.ColorLerp(p.Selection,p.Line,0.35f)))e.Graphics.FillPath(brush,path);
                     using(var pen=new Pen(p.Line,1f))e.Graphics.DrawPath(pen,path);
                 }else if(Primary){
-                    Color c1=p.Accent,c2=Shift(p.Accent,22);
-                    if(hoverRatio>0.01f){c1=ModernUI.ColorLerp(c1,Shift(c1,16),hoverRatio);c2=ModernUI.ColorLerp(c2,Shift(c2,16),hoverRatio);}
-                    if(pressRatio>0.01f){c1=ModernUI.ColorLerp(c1,Shift(c1,-26),pressRatio);c2=ModernUI.ColorLerp(c2,Shift(c2,-26),pressRatio);}
+                    // Shade the surface on hover and press so the light label stays legible.
+                    int depth = (int)Math.Round(8 * hoverRatio + 18 * pressRatio);
+                    Color c1 = Shift(p.Accent, -26 - depth), c2 = Shift(p.Accent, -14 - depth);
                     using(var brush=new LinearGradientBrush(rect,c1,c2,135f))e.Graphics.FillPath(brush,path);
                     using(var pen=new Pen(Color.FromArgb(65,Shift(p.Accent,-25)),1f))e.Graphics.DrawPath(pen,path);
                 }else if(Navigation){
@@ -156,6 +193,12 @@ namespace Xiaolu.Desktop {
                     if(pressRatio>0.01f){c1=ModernUI.ColorLerp(c1,Shift(c1,-14),pressRatio);c2=ModernUI.ColorLerp(c2,Shift(c2,-14),pressRatio);}
                     using(var brush=new LinearGradientBrush(rect,c1,c2,90f))e.Graphics.FillPath(brush,path);
                     if(selection>0.05f)using(var pen=new Pen(Color.FromArgb((int)(85*selection),p.Accent),1f))e.Graphics.DrawPath(pen,path);
+                }else if(Enabled && Active){
+                    // Inline toggle state is distinct from both the action button and the navigation rail.
+                    Color fill=ModernUI.ColorLerp(p.Selection,p.Accent,.09f*hoverRatio+.09f*pressRatio);
+                    using(var brush=new SolidBrush(fill))e.Graphics.FillPath(brush,path);
+                    using(var pen=new Pen(ModernUI.ColorLerp(p.Line,p.Accent,.5f+.2f*hoverRatio),1f))
+                        e.Graphics.DrawPath(pen,path);
                 }else{
                     bool dark=p.Background.GetBrightness()<0.4f;
                     Color baseFill=Ghost?parentBg:p.Surface;
@@ -187,11 +230,16 @@ namespace Xiaolu.Desktop {
                 Color pEnd=Shift(p.Accent,18);
                 using(var pill=RoundedTrayMenu.Shape(pillRect,Math.Max(1,pillW/2)))using(var pillBrush=new LinearGradientBrush(pillRect,p.Accent,pEnd,90f))e.Graphics.FillPath(pillBrush,pill);
             }
-            Color primaryInk=ModernUI.ContrastInk(p.Accent);
-            Color fg=!Enabled?p.Muted:Primary?primaryInk:Danger?Color.FromArgb(215,55,65):Navigation?ModernUI.ColorLerp(p.Text,p.Accent,selection):p.Text;
-            Color iconInk=!Enabled?p.Muted:Primary?primaryInk:Danger?fg:Navigation?ModernUI.ColorLerp(p.Muted,p.Accent,Math.Max(selection,hoverRatio*0.75f)):ModernUI.ColorLerp(fg,p.Accent,hoverRatio*0.45f);
+            Color fg = !Enabled ? p.Muted : Primary ? p.OnAccent : Danger ? Color.FromArgb(215,55,65)
+                : Navigation ? ModernUI.ColorLerp(p.Text, p.AccentText, selection) : Active ? p.AccentText : p.Text;
+            Color iconInk = !Enabled || Primary || Danger ? fg
+                : Navigation ? ModernUI.ColorLerp(p.SecondaryText, p.AccentText, Math.Max(selection, hoverRatio * .75f))
+                : ModernUI.ColorLerp(fg, p.Accent, hoverRatio * .45f);
             TextFormatFlags textFlags=TextFormatFlags.VerticalCenter|TextFormatFlags.SingleLine|TextFormatFlags.NoPrefix|TextFormatFlags.EndEllipsis;
-            if(Navigation){
+            if (Navigation && ExternalIndicator && Width < UI.Px(this, 68)) {
+                TextRenderer.DrawText(e.Graphics, Icon, iconFont.Get(Font.Size + 2), ClientRectangle, iconInk,
+                    TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.NoPadding);
+            } else if(Navigation){
                 int textLeft=(int)Math.Round(16*scale);
                 if(!String.IsNullOrEmpty(Icon)){
                     var icFont=iconFont.Get(Font.Size+1);
@@ -200,13 +248,15 @@ namespace Xiaolu.Desktop {
                     TextRenderer.DrawText(e.Graphics,Icon,icFont,icRect,iconInk,TextFormatFlags.NoPadding|TextFormatFlags.VerticalCenter|TextFormatFlags.HorizontalCenter|TextFormatFlags.SingleLine);
                     textLeft=icLeft+icWidth+gap;
                 }
-                TextRenderer.DrawText(e.Graphics,Text,Font,new Rectangle(textLeft,0,Math.Max(1,Width-textLeft-(int)Math.Round(8*scale)),Height),fg,textFlags|TextFormatFlags.Left);
+                int right = Width - UI.Px(this, 10);
+                TextRenderer.DrawText(e.Graphics,Text,Font,new Rectangle(textLeft,0,Math.Max(1,right-textLeft),Height),fg,textFlags|TextFormatFlags.Left|TextFormatFlags.NoPadding);
             }else if(!String.IsNullOrEmpty(Icon)){
                 var icFont=iconFont.Get(Font.Size+1);
                 int icWidth=(int)Math.Round(18*scale),minPad=String.IsNullOrEmpty(Text)?Math.Max(2,(int)Math.Round(4*scale)):(int)Math.Round(10*scale);
                 int gap=String.IsNullOrEmpty(Text)?0:(int)Math.Round(5*scale);
-                Size textSize=String.IsNullOrEmpty(Text)?Size.Empty:TextRenderer.MeasureText(e.Graphics,Text,Font,Size.Empty,TextFormatFlags.SingleLine|TextFormatFlags.NoPrefix);
+                Size textSize=String.IsNullOrEmpty(Text)?Size.Empty:TextRenderer.MeasureText(e.Graphics,Text,Font,Size.Empty,TextFormatFlags.SingleLine|TextFormatFlags.NoPrefix|TextFormatFlags.NoPadding);
                 int groupWidth=icWidth+gap+textSize.Width;
+                minPad = Math.Min(minPad, Math.Max(UI.Px(this, 4), (Width - groupWidth) / 2));
                 int icLeft=Math.Max(minPad,(Width-groupWidth)/2);
                 bool trailing=ContextMenuStrip is RoundedTrayMenu;
                 int labelWidth=Math.Min(textSize.Width,Math.Max(1,Width-minPad*2-icWidth-gap));
@@ -215,13 +265,13 @@ namespace Xiaolu.Desktop {
                 if(!String.IsNullOrEmpty(Text)){
                     int textLeft=trailing?icLeft:icLeft+icWidth+gap;
                     int textWidth=trailing?labelWidth:Math.Max(1,Width-textLeft-minPad);
-                    TextRenderer.DrawText(e.Graphics,Text,Font,new Rectangle(textLeft,0,textWidth,Height),fg,textFlags|TextFormatFlags.Left);
+                    TextRenderer.DrawText(e.Graphics,Text,Font,new Rectangle(textLeft,0,textWidth,Height),fg,textFlags|TextFormatFlags.Left|TextFormatFlags.NoPadding);
                 }
             }else{
                 int pad=Math.Max(4,(int)Math.Round(6*scale));
                 TextRenderer.DrawText(e.Graphics,Text,Font,new Rectangle(pad,0,Math.Max(1,Width-pad*2),Height),fg,textFlags|TextFormatFlags.HorizontalCenter);
             }
-            if(Focused&&ShowFocusCues)ModernUI.DrawKeyboardFocus(e.Graphics,ClientRectangle,Primary?primaryInk:p.Accent,Math.Max(2,(int)Math.Round(3*scale)));
+            if(Focused&&ShowFocusCues)ModernUI.DrawKeyboardFocus(e.Graphics,ClientRectangle,Primary?fg:p.Accent,Math.Max(2,(int)Math.Round(3*scale)));
         }
     }
     internal sealed class WrapToolbar:FlowLayoutPanel {
@@ -236,7 +286,7 @@ namespace Xiaolu.Desktop {
             var table=Parent as TableLayoutPanel;if(table==null||!Visible||Width<=16)return;
             syncing=true;
             try{
-                float scale=DeviceDpi/96f;
+                float scale=UI.ScaleFor(this);
                 int bottom=0;foreach(Control c in Controls)if(c.Visible&&c.Bottom>bottom)bottom=c.Bottom;
                 int needed=Math.Max((int)Math.Round(BaseRowHeight*scale),bottom+Padding.Bottom+(int)Math.Round(6*scale));
                 int row=table.GetRow(this);
@@ -282,7 +332,7 @@ namespace Xiaolu.Desktop {
         protected override void OnSizeChanged(EventArgs e){base.OnSizeChanged(e);Arrange();}
         void Arrange(){
             int w=ClientSize.Width;if(w<=16)return;
-            float scale=DeviceDpi/96f;
+            float scale=UI.ScaleFor(this);
             int minH=(int)Math.Round(38*scale),leftW=LineWidth(LeftBar),rightW=LineWidth(RightBar);
             int gap=(int)Math.Round(16*scale),topPad=(int)Math.Round(4*scale),bottomPad=(int)Math.Round(10*scale),vGap=(int)Math.Round(4*scale);
             int baseH=(int)Math.Round(BaseRowHeight*scale);
@@ -314,6 +364,38 @@ namespace Xiaolu.Desktop {
         }
     }
     internal static class UI {
+        // The .NET Framework app is system-DPI aware. Without a separate
+        // app.config, DeviceDpi may remain 96 although GDI draws at 192 DPI.
+        static readonly float gdiScale = ReadSystemScale();
+        static readonly float systemScale = gdiScale;
+
+        static float ReadSystemScale() {
+            using (var desktop = Graphics.FromHwnd(IntPtr.Zero))
+                return Math.Max(1f, desktop.DpiX / 96f);
+        }
+
+        internal static float ScaleFor(Control control) {
+            return control != null && control.DeviceDpi > 96 ? control.DeviceDpi / 96f : systemScale;
+        }
+
+        // Point fonts in manually laid out windows already include GDI scaling.
+        internal static float FontPoints(Control control, float points) {
+            return points * (ScaleFor(control) / gdiScale);
+        }
+
+        // For custom painting and sizes assigned after layout only. WinForms
+        // scales the initial control bounds, padding and absolute table rows.
+        internal static int Px(Control control, int logical) {
+            return (int)Math.Round(logical * ScaleFor(control), MidpointRounding.AwayFromZero);
+        }
+
+        // Row styles set before the form's initial scale are design pixels.
+        // The same event handler can also run after the dialog is visible.
+        internal static int RowHeight(Form form, int logical) {
+            var themed = form as ThemedForm;
+            return themed != null && !themed.LayoutPrepared ? logical : Px(form, logical);
+        }
+
         internal static RoundCardPanel Card(int padX=16,int padY=12,bool border=true,int radius=12){return new RoundCardPanel{Dock=DockStyle.Fill,Radius=radius,ShowBorder=border,Padding=new Padding(padX,padY,padX,padY),Margin=new Padding(0,0,0,10)};}
         internal static TableLayoutPanel CardStack(out RoundCardPanel card,int padX=16,int padY=12,bool border=true,int radius=12,params int[] heights){
             card=Card(padX,padY,border,radius);var layout=new TableLayoutPanel{Dock=DockStyle.Fill,ColumnCount=1,RowCount=heights.Length,Padding=Padding.Empty,Margin=Padding.Empty};
@@ -355,10 +437,15 @@ namespace Xiaolu.Desktop {
             for(int i=0;i<controls.Length;i++){
                 Control item=Wrap(controls[i]);bool last=i==controls.Length-1;
                 float w=i<weights.Length?weights[i]:0;
-                item.Margin=new Padding(0,item is Label?3:0,last?0:8,0);
+                // Percent rows can be a single pixel high as a table is assembled.
+                // Preserve a control's design height through that first layout pass.
+                if (!item.AutoSize && (item is Label || item is SoftButton))
+                    item.MinimumSize = new Size(item.MinimumSize.Width, Math.Max(item.Height, item.MinimumSize.Height));
+                item.Margin=new Padding(0,0,last?0:8,0);
+                if (item.Dock == DockStyle.None) item.Anchor = AnchorStyles.Left;
                 if(w>0){
                     row.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,w));
-                    item.Anchor=AnchorStyles.Top|AnchorStyles.Left|AnchorStyles.Right;
+                    item.Anchor=AnchorStyles.Left|AnchorStyles.Right;
                 }else if(item.AutoSize){
                     row.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
                 }else{
@@ -374,8 +461,7 @@ namespace Xiaolu.Desktop {
             foreach(int height in heights)layout.RowStyles.Add(height==0?new RowStyle(SizeType.Percent,100):new RowStyle(SizeType.Absolute,height));parent.Controls.Add(layout);return layout;
         }
         internal static ComboBox Combo(int width,params string[] items){
-            var box=new SoftComboBox{DropDownStyle=ComboBoxStyle.DropDownList,FlatStyle=FlatStyle.Flat,DrawMode=DrawMode.OwnerDrawFixed,ItemHeight=25,DropDownHeight=400,Width=width,Margin=new Padding(0,1,8,0)};
-            box.DrawItem+=(s,e)=>{if(e.Bounds.Width<=0)return;var p=box.Tag as Palette??Palette.Find("浅樱粉");bool selected=(e.State&DrawItemState.Selected)!=0;using(var brush=new SolidBrush(selected?p.Selection:p.Surface))e.Graphics.FillRectangle(brush,e.Bounds);int index=e.Index>=0?e.Index:box.SelectedIndex;string text=index>=0&&index<box.Items.Count?Convert.ToString(box.Items[index]):"";TextRenderer.DrawText(e.Graphics,text,box.Font,new Rectangle(e.Bounds.Left+7,e.Bounds.Top,e.Bounds.Width-9,e.Bounds.Height),box.Enabled?p.Text:p.Muted,TextFormatFlags.VerticalCenter|TextFormatFlags.EndEllipsis|TextFormatFlags.NoPrefix|TextFormatFlags.SingleLine);};
+            var box=new SoftComboBox{DropDownStyle=ComboBoxStyle.DropDownList,FlatStyle=FlatStyle.Flat,DrawMode=DrawMode.OwnerDrawFixed,ItemHeight=Px(null,25),DropDownHeight=Px(null,400),Width=width,Margin=new Padding(0,1,8,0)};
             box.Items.AddRange(items);if(items.Length>0)box.SelectedIndex=0;return box;
         }
         internal static TextBox Text(int width=180){return new TextBox{Width=width,Margin=new Padding(0,5,8,0)};}
@@ -385,7 +471,7 @@ namespace Xiaolu.Desktop {
         }
         internal static void Column(DataGridView grid,string name,string title,int width=100){grid.Columns.Add(new DataGridViewTextBoxColumn{Name=name,HeaderText=title,FillWeight=width,SortMode=DataGridViewColumnSortMode.NotSortable});}
         internal static void CheckColumn(DataGridView grid){grid.Columns.Add(new DataGridViewCheckBoxColumn{Name="checked",HeaderText="全选",Width=62,AutoSizeMode=DataGridViewAutoSizeColumnMode.None,SortMode=DataGridViewColumnSortMode.NotSortable});}
-        internal static Form Dialog(Form owner,string title,int width=1100,int height=700){return new ThemedForm{Text=title,Icon=owner.Icon,Font=owner.Font,AutoScaleMode=AutoScaleMode.Dpi,StartPosition=FormStartPosition.CenterParent,Size=new Size(width,height),MinimumSize=new Size(800,520)};}
+        internal static Form Dialog(Form owner,string title,int width=1100,int height=700){return new ThemedForm{Text=title,Icon=owner.Icon,Font=owner.Font,AutoScaleMode=AutoScaleMode.Dpi,StartPosition=FormStartPosition.CenterParent,Size=new Size(width,height),MinimumSize=new Size(Math.Min(width,800),Math.Min(height,520))};}
         internal static void ShowInfo(Form owner,Palette palette,string title,string message,bool warning=false){
             using(var dialog=Dialog(owner,title,520,240)){
                 dialog.MinimumSize=new Size(420,200);dialog.MaximizeBox=false;dialog.MinimizeBox=false;

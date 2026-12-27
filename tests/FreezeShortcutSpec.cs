@@ -18,10 +18,15 @@ internal static class FreezeShortcutSpec {
     static void Reject(Action action){try{action();}catch(Exception){checks++;return;}throw new Exception("Expected rejection");}
     static void U(Stream stream,uint value){stream.WriteByte((byte)(value>>24));stream.WriteByte((byte)(value>>16));stream.WriteByte((byte)(value>>8));stream.WriteByte((byte)value);}
     static void Block(Stream stream,byte[] bytes){U(stream,(uint)bytes.Length);stream.Write(bytes,0,bytes.Length);}static void S(Stream stream,string text){Block(stream,Encoding.BigEndianUnicode.GetBytes(text));}
-    static void WriteResolve(string directory,uint freeze){
+    static void WriteResolve(string directory,uint freeze,bool template=false){
         Directory.CreateDirectory(directory);File.WriteAllText(Path.Combine(directory,"config.user.xml"),"<Config><KeyboardMappings>-1</KeyboardMappings><CustomKeyboardPreset>我的方案</CustomKeyboardPreset></Config>");
         using(var scheme=new MemoryStream())using(var all=new MemoryStream()){
-            U(scheme,1);U(scheme,(uint)ResolveShortcuts.Actions.Length);foreach(string action in ResolveShortcuts.Actions){S(scheme,action);U(scheme,1);U(scheme,1);U(scheme,action=="clipFreezeFrame"?freeze:0x04000043);}
+            var actions=template?ResolveShortcuts.Actions.Concat(ResolveShortcuts.TemplateActions).ToArray():ResolveShortcuts.Actions;
+            U(scheme,1);U(scheme,(uint)actions.Length);
+            foreach(string action in actions){
+                S(scheme,action);U(scheme,1);U(scheme,1);
+                U(scheme,action=="clipFreezeFrame"?freeze:action=="editSelectAll"?0x04000041u:0x04000043u);
+            }
             U(all,1);U(all,1);S(all,"我的方案");Block(all,scheme.ToArray());File.WriteAllText(Path.Combine(directory,"keyboard.preset.xml"),"<Root><PresetListBA>"+BitConverter.ToString(all.ToArray()).Replace("-","")+"</PresetListBA></Root>");
         }
     }
@@ -175,8 +180,14 @@ internal static class FreezeShortcutSpec {
         Check(ResolveFreezeWorkflow.FormatFailure("轨道被占用",true,true,false,"定格画面",false).StartsWith("定格成功、模板未完成："),"partial failure clearly reports freeze succeeded and template incomplete");
         Check(ResolveFreezeWorkflow.FormatFailure("已按 Esc 停止",true,false,false,"片尾可能已生成副本",true).Contains("已写入内容：片尾可能已生成副本"),"cancellation after paste reports written state");
         Check(ResolveFreezeWorkflow.FormatFailure("未激活",false,false,false,"尚未修改时间线",false).Contains("尚未粘贴"),"pre-paste error reports no mutation");
-        var local=ResolveShortcuts.Read(ResolveShortcuts.DefaultDirectory);foreach(string action in ResolveShortcuts.Actions){local.Need(action);checks++;}Console.WriteLine("Read-only Resolve profile: "+local.Name+"; freeze="+local.Describe("clipFreezeFrame"));
-        foreach(string profile in JianyingShortcuts.Profiles(JianyingShortcuts.DefaultRoot)){Check(JianyingShortcuts.Read(JianyingShortcuts.DefaultRoot,profile).Bindings.Count==5,"local Jianying scheme readable");}
+        bool isolated = args.Contains("--fixture-only");
+        string profileDirectory = isolated ? Path.Combine(folder,"fixture-profile") : ResolveShortcuts.DefaultDirectory;
+        if (isolated) WriteResolve(profileDirectory, 0x30, true);
+        var local = ResolveShortcuts.Read(profileDirectory);
+        foreach(string action in ResolveShortcuts.Actions){local.Need(action);checks++;}
+        Console.WriteLine(isolated ? "Isolated Resolve shortcut fixture" : "Read-only Resolve profile: "+local.Name+"; freeze="+local.Describe("clipFreezeFrame"));
+        if (!isolated) foreach(string profile in JianyingShortcuts.Profiles(JianyingShortcuts.DefaultRoot))
+            Check(JianyingShortcuts.Read(JianyingShortcuts.DefaultRoot,profile).Bindings.Count==5,"local Jianying scheme readable");
         Check(MainForm.FreezeSeconds(Data.Map())==2m,"new project defaults to two seconds");Check(MainForm.FreezeSeconds(Data.Map("freezeSeconds",3.5m))==3.5m,"per project custom seconds");Check(MainForm.FreezeSeconds(Data.Map("freezeSeconds",-1))==2m,"invalid saved seconds recover");
         MainForm.ValidateFreezeTrigger(Keys.Control|Keys.Alt|Keys.F,local);checks++;Reject(()=>MainForm.ValidateFreezeTrigger(Keys.Control|Keys.C,local));Reject(()=>MainForm.ValidateFreezeTrigger(Keys.A,local));MainForm.ValidateFreezeTrigger(Keys.None,local);checks++;
         if(local.HasBinding("editSelectAll"))Reject(()=>MainForm.ValidateFreezeTrigger(Keys.Control|Keys.A,local));
@@ -193,9 +204,9 @@ internal static class FreezeShortcutSpec {
             var tplA=new FreezeTemplateConfig{Enabled=true,TimelineId="unique:tpl-1",TimelineName="定帧模板",AnchorKey="auto",VideoTrack=1,AudioMode="auto",AudioTrackName="END_SFX",AudioAllowCreate=true,DurationMode="template"};
             var tplB=new FreezeTemplateConfig{Enabled=true,TimelineId="unique:tpl-2",TimelineName="片尾B",AnchorKey="video:3:1",VideoTrack=2,AudioMode="index",AudioTrackIndex=4,AudioAllowCreate=false,DurationMode="manual"};
             var tplC=new FreezeTemplateConfig{Enabled=true,TimelineId="unique:tpl-3",TimelineName="片尾C",AnchorKey="auto",VideoTrack=1,AudioMode="first_free",AudioTrackName="END_SFX",AudioAllowCreate=false,DurationMode="template"};
-            owner.SaveFreezeConfiguration("fixture-a",3.5m,Keys.Control|Keys.Alt|Keys.F,ResolveShortcuts.DefaultDirectory,tplA,true);
-            owner.CurrentId="fixture-b";owner.SaveFreezeConfiguration("fixture-b",5m,Keys.Control|Keys.Alt|Keys.F,ResolveShortcuts.DefaultDirectory,tplB,false);
-            owner.CurrentId="fixture-c";owner.SaveFreezeConfiguration("fixture-c",2m,Keys.Control|Keys.Alt|Keys.F,ResolveShortcuts.DefaultDirectory,tplC,false);
+            owner.SaveFreezeConfiguration("fixture-a",3.5m,Keys.Control|Keys.Alt|Keys.F,profileDirectory,tplA,true);
+            owner.CurrentId="fixture-b";owner.SaveFreezeConfiguration("fixture-b",5m,Keys.Control|Keys.Alt|Keys.F,profileDirectory,tplB,false);
+            owner.CurrentId="fixture-c";owner.SaveFreezeConfiguration("fixture-c",2m,Keys.Control|Keys.Alt|Keys.F,profileDirectory,tplC,false);
             var saved=Settings.Load();
             Check(MainForm.FreezeSeconds(saved.Project("fixture-a"))==3.5m&&MainForm.FreezeSeconds(saved.Project("fixture-b"))==5m,"project durations persist independently");
             var loadedA=FreezeTemplateConfig.FromProject(saved,"fixture-a");
@@ -206,15 +217,15 @@ internal static class FreezeShortcutSpec {
             Check(loadedB.TimelineId=="unique:tpl-2"&&loadedB.VideoTrack==2&&loadedB.AudioMode=="index"&&loadedB.AudioTrackIndex==4&&!loadedB.AudioAllowCreate&&loadedB.DurationMode=="manual","project B template config persisted independently");
             Check(loadedC.AudioMode=="first_free"&&!loadedC.AudioAllowCreate,"first_free audio mode persists cleanly");
             Check(loadedNew.Enabled&&loadedNew.AudioTrackName=="END_SFX"&&loadedNew.TimelineId=="","global defaults apply to new projects without leaking project timeline ID");
-            Check(saved.FreezeShortcut==(int)(Keys.Control|Keys.Alt|Keys.F)&&saved.FreezeConfigDirectory=="","trigger persists and default path follows machine");
+            Check(saved.FreezeShortcut==(int)(Keys.Control|Keys.Alt|Keys.F)&&saved.FreezeConfigDirectory==(isolated?profileDirectory:""),"trigger and selected profile path persist");
             // Template preview & summary formatting checks
             string previewText=FreezeTemplateConfig.FormatPreview(Data.Map("timeline","36","timecode","00:00:30:00","candidates",new object[]{"V3 / 36-4.mp4"},"mode","full","modeLabel","全自动生成片尾","templateName","定帧模板","templateDurationFrames",76,"templateDurationSeconds",3.17,"anchorLabel","自动","insertStartTimecode","00:00:52:13","targetVideoTrack",1,"durationFrames",76,"targetAudioTrackLabel","A8 · END_SFX","templateAudioLeadFrames",8,"audioOffsetFrames",-8,"willCreateAudioTrack",true,"expectedNewClips",5,"expectedEndTimecode","00:00:55:17"),"山海经");
             Check(previewText.Contains("全自动生成片尾")&&previewText.Contains("A8 · END_SFX")&&previewText.Contains("提前 8 帧")&&previewText.Contains("需新建音轨：是"),"preview text formats all required template fields");
             // Save failure rollback for template config
             using(var locked=new FileStream(Settings.FilePath,FileMode.Open,FileAccess.Read,FileShare.None))
-                Reject(()=>owner.SaveFreezeConfiguration("fixture-b",6m,Keys.Control|Keys.Alt|Keys.F,ResolveShortcuts.DefaultDirectory,tplA,true));
+                Reject(()=>owner.SaveFreezeConfiguration("fixture-b",6m,Keys.Control|Keys.Alt|Keys.F,profileDirectory,tplA,true));
             Check(FreezeTemplateConfig.FromProject(owner.Preferences,"fixture-b").VideoTrack==2&&owner.Preferences.FreezeVideoTrackDefault==1,"save failure rolls back project template config and global defaults");
-            Reject(()=>owner.SaveFreezeConfiguration("fixture-b",5m,(Keys)owner.Preferences.ImportShortcut,ResolveShortcuts.DefaultDirectory));Check(owner.ApplyImportShortcut(Keys.Control|Keys.Alt|Keys.F)!="","reverse hotkey conflict rejected");
+            Reject(()=>owner.SaveFreezeConfiguration("fixture-b",5m,(Keys)owner.Preferences.ImportShortcut,profileDirectory));Check(owner.ApplyImportShortcut(Keys.Control|Keys.Alt|Keys.F)!="","reverse hotkey conflict rejected");
             using(var locked=new FileStream(Settings.FilePath,FileMode.Open,FileAccess.Read,FileShare.None))Check(owner.ClearFreezePendingAfterFailure("fixture-b").Contains("保存失败"),"settings failure in error handler is reported, never an unhandled UI exception");
             Check(owner.ClearFreezePendingAfterFailure("fixture-b")==""&&!Data.Bool(Settings.Load().Project("fixture-b"),"freezePending"),"no-paste failure clears pending after settings become writable");
             owner.Preferences.Projects["fixture-b"]=Data.Map("freezePending",true,"freezePendingToken","review-one","freezeSeconds",5m);

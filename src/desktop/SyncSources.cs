@@ -85,14 +85,35 @@ namespace Xiaolu.Desktop {
             if(first==last)syncGrid.InvalidateRow(first);
             else syncGrid.Invalidate();
         }
-        void SetSyncSources(IEnumerable<string> paths){if(syncSources.SequenceEqual(paths))return;syncSources.Clear();syncSources.AddRange(paths);syncSource.Text=syncSources.Count>1?"已选择 "+syncSources.Count+" 个文件夹："+String.Join("；",syncSources):syncSources.FirstOrDefault()??"";}
-        void EditSyncSources(){
-            if(syncState=="running"||busy)return;
-            string project=CurrentId;
-            using(var dialog=new SyncSourcesDialog(this,CurrentPalette,syncSources,Folders,syncSourceTargets,(syncTarget.SelectedItem as MediaFolder)==null?"":((MediaFolder)syncTarget.SelectedItem).Id)){
-                if(dialog.ShowDialog(this)!=DialogResult.OK)return;
-                if(CurrentId!=project){SetStatus("达芬奇项目已切换，请重新选择同步源文件夹。");return;}
-                syncSourceTargets=dialog.Targets;SetSyncSources(dialog.Sources);if(!String.IsNullOrEmpty(CurrentId))SaveProjectSync();
+        void SetSyncSources(IEnumerable<string> paths) {
+            if (syncSources.SequenceEqual(paths)) return;
+            syncSources.Clear();
+            syncSources.AddRange(paths);
+            syncSource.Text = syncSources.Count > 1
+                ? "已选择 " + syncSources.Count + " 个文件夹：" + String.Join("；", syncSources)
+                : syncSources.FirstOrDefault() ?? "";
+        }
+
+        void EditSyncSources() {
+            if (syncState == "running" || busy || checkingSources != null || CurrentId == "") return;
+            string project = CurrentId;
+            using (var dialog = new SyncSourcesDialog(this, CurrentPalette, syncSources, Folders, syncSourceTargets, syncTargetId)) {
+                if (dialog.ShowDialog(this) != DialogResult.OK) return;
+                if (CurrentId != project || syncState == "running" || busy || checkingSources != null) {
+                    SetStatus("达芬奇项目或同步状态已变化，请重新选择同步源文件夹。");
+                    return;
+                }
+                try {
+                    var request = new SyncRequest(project, syncTargetId, (int)syncInterval.Value, dialog.Sources, dialog.Targets);
+                    request.CheckTargets(Folders, false);
+                    request.Save(Preferences);
+                    syncConfigurationError = "";
+                    syncSourceTargets = dialog.Targets;
+                    SetSyncSources(dialog.Sources);
+                    UpdateSyncControls();
+                } catch (Exception error) {
+                    SetStatus("未保存新的源文件夹设置。" + error.Message);
+                }
             }
         }
     }
@@ -103,7 +124,7 @@ namespace Xiaolu.Desktop {
             folders=(available??new MediaFolder[0]).ToList();defaultTarget=commonTarget;Targets=new Dictionary<string,string>(targets??new Dictionary<string,string>(),StringComparer.OrdinalIgnoreCase);
             Icon=owner.Icon;Text="源文件夹与同步目录";Font=new Font("Microsoft YaHei UI",10);Size=new Size(1000,620);MinimumSize=new Size(800,500);StartPosition=FormStartPosition.CenterParent;ShowInTaskbar=false;
             var layout=UI.Stack(this,62,0,56,52,58);layout.Controls.Add(new Label{Text="每个源文件夹可单独指定媒体池父目录；未指定时使用主界面目标。\n同步到目标下的同名文件夹，保留子目录层级；不会移动原有素材。",Dock=DockStyle.Fill},0,0);
-            grid=UI.Grid();grid.Name="SyncSourcesGrid";UI.Column(grid,"path","源文件夹",58);UI.Column(grid,"target","达芬奇媒体池父目录",42);foreach(string path in current)AddSource(path);layout.Controls.Add(grid,0,1);
+            grid=UI.Grid();grid.Name="SyncSourcesGrid";((RoundedGrid)grid).EmptyMessage="点击「添加文件夹」选择同步源，可一次选择多个文件夹。";UI.Column(grid,"path","源文件夹",58);UI.Column(grid,"target","达芬奇媒体池父目录",42);foreach(string path in current)AddSource(path);layout.Controls.Add(grid,0,1);
             var destination=UI.Combo(460);destination.Name="SyncSourceDestination";
             destination.Items.Add(new MediaFolder{Id="",Path="使用主界面目标目录"});destination.Items.AddRange(folders.ToArray());destination.SelectedIndex=0;
             Action showSelection=()=>{if(grid.SelectedRows.Count==1){string id;Targets.TryGetValue(SyncSources.Key(Convert.ToString(grid.SelectedRows[0].Cells[0].Value)),out id);int found=folders.FindIndex(f=>f.Id==id);destination.SelectedIndex=String.IsNullOrEmpty(id)?0:found<0?-1:found+1;}};
@@ -118,9 +139,9 @@ namespace Xiaolu.Desktop {
             var add=UI.Button("添加文件夹",async(s,e)=>{
                 try{
                     string initial=grid.Rows.Count==0?Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments,Environment.SpecialFolderOption.DoNotVerify):Convert.ToString(grid.Rows[0].Cells[0].Value);
-                    string[] paths=await PathPicker.ChooseFoldersAsync(this,"选择同步源文件夹（Ctrl / Shift 可多选）",initial);if(paths==null)return;
+                    string[] paths=await PathPicker.ChooseFoldersAsync(this,"选择同步源文件夹（Ctrl / Shift 可多选）",initial);if(paths==null||IsDisposed||!Visible)return;
                     var selected=new HashSet<string>(Rows().Select(SyncSources.Key),StringComparer.OrdinalIgnoreCase);foreach(string path in paths)if(selected.Add(SyncSources.Key(path)))AddSource(path);message.Text="已选择 "+grid.Rows.Count+" 个文件夹。";
-                }catch(Exception error){message.Text=error.Message;}
+                }catch(Exception error){if(!IsDisposed)message.Text=error.Message;}
             },140);
             var remove=UI.Button("移除选中",(s,e)=>{foreach(int index in grid.SelectedRows.Cast<DataGridViewRow>().Select(row=>row.Index).OrderByDescending(i=>i))grid.Rows.RemoveAt(index);},120);
             var clear=UI.Button("清空",(s,e)=>grid.Rows.Clear(),90);
@@ -139,6 +160,7 @@ namespace Xiaolu.Desktop {
                 finally{if(!IsDisposed)grid.Enabled=destination.Enabled=apply.Enabled=add.Enabled=remove.Enabled=clear.Enabled=confirm.Enabled=true;}
             };
             var cancel=UI.Button("取消",(s,e)=>{DialogResult=DialogResult.Cancel;Close();},100);
+            AcceptButton=confirm;CancelButton=cancel;
             layout.Controls.Add(UI.Row(add,remove,clear,confirm,cancel),0,3);message=new Label{Dock=DockStyle.Fill,AutoEllipsis=false};layout.Controls.Add(message,0,4);palette.Apply(this);ApplyWindowTheme(palette);
         }
         void AddSource(string path){grid.Rows.Add(path,DestinationLabel(path));}

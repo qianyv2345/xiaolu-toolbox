@@ -1,0 +1,694 @@
+using System;
+using System.Collections.Generic;
+using System.ComponentModel;
+using System.Drawing;
+using System.Drawing.Imaging;
+using System.IO;
+using System.Linq;
+using System.Reflection;
+using System.Runtime.InteropServices;
+using System.Threading.Tasks;
+using System.Windows.Forms;
+
+namespace Xiaolu.Desktop {
+    internal static class DesktopWorkspaceSpec {
+        [DllImport("user32.dll")] static extern IntPtr SetThreadDpiAwarenessContext(IntPtr context);
+
+        static IEnumerable<Control> LocalFonts(Control control) {
+            foreach (Control nested in control.Controls.Cast<Control>().SelectMany(LocalFonts)) yield return nested;
+            if (TypeDescriptor.GetProperties(control)["Font"].ShouldSerializeValue(control)) yield return control;
+        }
+
+        [STAThread]
+        static int Main(string[] args) {
+            int code = 1;
+            Console.OutputEncoding = new System.Text.UTF8Encoding(false);
+            Application.SetUnhandledExceptionMode(UnhandledExceptionMode.ThrowException);
+            Control.CheckForIllegalCrossThreadCalls = true;
+            // Never opt in to the capture backend from an inherited diagnostics environment.
+            Environment.SetEnvironmentVariable("XIAOLU_RECORDING_DIAGNOSTICS", null);
+            string mode = args[1];
+            float factor = mode == "sim125" ? 1.25f : mode == "sim150" ? 1.5f : 1;
+            if ((factor != 1 || mode == "virtual96") && SetThreadDpiAwarenessContext((IntPtr)(-1)) == IntPtr.Zero)
+                throw new InvalidOperationException("Unable to virtualize the test thread at 96 DPI");
+            Application.EnableVisualStyles();
+            Application.SetCompatibleTextRenderingDefault(false);
+            Settings.Folder = Path.Combine(args[0], "settings");
+            Directory.CreateDirectory(Settings.Folder);
+            Settings.FilePath = Path.Combine(Settings.Folder, "设置.json");
+            File.WriteAllText(Settings.FilePath, "{\"theme\":\"浅樱粉\",\"projects\":{}}");
+
+            // Fractional layouts are stress simulations on a virtualized 96-DPI
+            // thread. The shipping binary has no override for system scale.
+            if (factor != 1)
+                typeof(UI).GetField("systemScale", BindingFlags.NonPublic | BindingFlags.Static).SetValue(null, factor);
+            try {
+                using (var form = new MainForm(null, true)) {
+                    if (factor != 1) {
+                        foreach (Control control in LocalFonts(form).ToArray()) {
+                            Font font = control.Font;
+                            control.Font = new Font(font.FontFamily, font.Size * factor, font.Style);
+                        }
+                        form.PerformLayout();
+                    }
+                    form.Shown += async (s, e) => {
+                        try {
+                            await form.ExerciseWorkspace(args.Length > 2 ? args[2] : null, mode);
+                            code = 0;
+                        } catch (Exception error) { Console.Error.WriteLine(error); }
+                        finally { form.TestClose(); }
+                    };
+                    Application.Run(form);
+                }
+            } catch (Exception error) { Console.Error.WriteLine(error); }
+            return code;
+        }
+    }
+
+    internal sealed partial class MainForm {
+        [DllImport("user32.dll", EntryPoint = "PrintWindow")]
+        static extern bool PrintWorkspaceWindow(IntPtr window, IntPtr dc, uint flags);
+        [DllImport("user32.dll", EntryPoint = "SendMessageW")]
+        static extern IntPtr WorkspaceMessage(IntPtr window, int message, IntPtr wParam, IntPtr lParam);
+        int workspaceChecks;
+        string workspaceScreens;
+
+        void ExpectWorkspace(bool ok, string name) {
+            if (!ok) throw new InvalidOperationException("Workspace check failed: " + name);
+            workspaceChecks++;
+        }
+
+        static Bitmap WorkspaceBitmap(Control target) {
+            target.Refresh();
+            var bitmap = new Bitmap(target.Width, target.Height);
+            try {
+                using (var graphics = Graphics.FromImage(bitmap)) {
+                    var dc = graphics.GetHdc();
+                    try {
+                        // Request a fresh WM_PRINT. DWM's full-content cache can return
+                        // a resampled prior frame when the test desktop is DPI virtualized.
+                        if (target is Form) {
+                            if (!PrintWorkspaceWindow(target.Handle, dc, 0)) throw new Exception("PrintWindow failed");
+                        } else {
+                            // PrintWindow does not support every child HWND. Paint the client
+                            // into the DC at its own resolution (WM_PRINTCLIENT, PRF_CLIENT).
+                            WorkspaceMessage(target.Handle, 0x0318, dc, (IntPtr)4);
+                        }
+                    } finally { graphics.ReleaseHdc(dc); }
+                }
+                return bitmap;
+            } catch { bitmap.Dispose(); throw; }
+        }
+
+        void SaveWorkspaceWindow(string name, Form form = null) {
+            if (workspaceScreens == null) return;
+            using (var bitmap = WorkspaceBitmap(form ?? this))
+                bitmap.Save(Path.Combine(workspaceScreens, name + ".png"), ImageFormat.Png);
+        }
+
+        void CheckSidebarHints() {
+            var items = modules.Select(m => navigation[m.Name]).ToArray();
+            var gaps = items.Skip(1).Zip(items, (b, a) => b.Top - a.Bottom).ToArray();
+            int expected = UI.Px(this, shortNavigation ? 5 : 8);
+            ExpectWorkspace(gaps.All(g => g == expected),
+                "even navigation spacing " + expected + " vs " + String.Join(",", gaps));
+            for (int i = 0; i < items.Length; i++) {
+                var item = items[i];
+                var shortcut = "Ctrl+" + (i + 1);
+                ExpectWorkspace(item.Text == modules[i].Name && item.AccessibleName == item.Text &&
+                    item.AccessibleDescription.Contains(shortcut) && shortcutTip.GetToolTip(item).EndsWith(shortcut),
+                    "shortcut in tooltip and accessibility text " + item.Text);
+                if (!slimNavigation) {
+                    // Shortcuts used to be drawn separately and were absent from item.Text.
+                    using (var bitmap = WorkspaceBitmap(item)) {
+                        bool clear = true;
+                        for (int y = bitmap.Height / 4; clear && y < bitmap.Height * 3 / 4; y++) {
+                            int background = bitmap.GetPixel(bitmap.Width * 93 / 100, y).ToArgb();
+                            for (int x = bitmap.Width * 64 / 100; x < bitmap.Width * 93 / 100; x++)
+                                if (bitmap.GetPixel(x, y).ToArgb() != background) { clear = false; break; }
+                        }
+                        ExpectWorkspace(clear, "no painted shortcut column on " + item.Text);
+                    }
+                }
+            }
+            var find = Controls.Find("FindTool", true).Single();
+            ExpectWorkspace(find.Text == "查找工具" && shortcutTip.GetToolTip(find).EndsWith("Ctrl+K") &&
+                find.AccessibleDescription.Contains("Ctrl+K"), "concise search button");
+            ExpectWorkspace(shortcutTip.GetToolTip(resolveCard) == shortcutTip.GetToolTip(navigation["达芬奇"]) &&
+                resolveCard.CardDescription == modules[1].Description, "home hint preserves card description");
+        }
+
+#if RECORDING
+        void CheckRecordingInk(string state, bool enabled) {
+            using (var bitmap = WorkspaceBitmap(captureStart)) {
+                // Only count text and glyph interiors. The rounded corners, border and focus ring are outside.
+                int glyph = 0, label = 0, dark = 0, muted = 0;
+                for (int y = bitmap.Height / 4; y < bitmap.Height * 3 / 4; y++)
+                for (int x = bitmap.Width / 9; x < bitmap.Width * 9 / 10; x++) {
+                    Color pixel = bitmap.GetPixel(x, y);
+                    if (pixel.R > 235 && pixel.G > 235 && pixel.B > 235) {
+                        if (x < bitmap.Width / 3) glyph++; else label++;
+                    }
+                    if (pixel.R < 38 && pixel.G < 38 && pixel.B < 38) dark++;
+                    if (Math.Abs(pixel.R - CurrentPalette.Muted.R) < 20 &&
+                        Math.Abs(pixel.G - CurrentPalette.Muted.G) < 20 &&
+                        Math.Abs(pixel.B - CurrentPalette.Muted.B) < 20) muted++;
+                }
+                string name = CurrentPalette.Name + "-" + state;
+                if (workspaceScreens != null) {
+                    string dir = Path.Combine(workspaceScreens, "buttons");
+                    Directory.CreateDirectory(dir);
+                    bitmap.Save(Path.Combine(dir, name + ".png"), ImageFormat.Png);
+                }
+                ExpectWorkspace(captureStart.Primary && captureStart.Enabled == enabled, name + " correct button state");
+                if (enabled)
+                    ExpectWorkspace(glyph >= 4 && label >= 8 && dark == 0, name + " light icon and text " + glyph + "/" + label + "/" + dark);
+                else
+                    ExpectWorkspace(!captureStart.CanSelect && muted >= 6,
+                        name + " inactive button retains its muted appearance");
+            }
+        }
+
+        async Task CheckAccentButtons() {
+            Palette original = CurrentPalette;
+            string destination = captureFolder.Text;
+            var methods = BindingFlags.NonPublic | BindingFlags.Instance;
+            // Drive the visual states alone. Never send a click or start the capture backend.
+            var hover = typeof(SoftButton).GetMethod("UpdateHover", methods);
+            var press = typeof(SoftButton).GetMethod("UpdatePress", methods);
+            try {
+                foreach (var palette in Palette.All) {
+                    CurrentPalette = palette;
+                    ApplyTheme();
+                    captureFolder.Focus();
+                    captureStart.ResetAnimation();
+                    CheckRecordingInk("默认", true);
+                    hover.Invoke(captureStart, new object[] { true });
+                    await Task.Delay(190);
+                    CheckRecordingInk("悬停", true);
+                    press.Invoke(captureStart, new object[] { true });
+                    CheckRecordingInk("按下", true);
+                    captureStart.ResetAnimation();
+                    WorkspaceMessage(Handle, 0x0127, (IntPtr)0x10002, IntPtr.Zero);
+                    ExpectWorkspace(captureStart.Focus() && captureStart.Focused, palette.Name + " keyboard focus");
+                    CheckRecordingInk("焦点", true);
+                    captureFolder.Clear();
+                    CheckRecordingInk("禁用", false);
+                    captureFolder.Text = destination;
+                }
+            } finally {
+                captureFolder.Text = destination;
+                CurrentPalette = original;
+                ApplyTheme();
+            }
+        }
+#endif
+
+        static object WorkspaceExample(string id, bool second = true, bool running = false) {
+            var folders = new List<object> { Data.Map("id", id + "-main", "path", "Master") };
+            if (second) folders.Add(Data.Map("id", id + "-extra", "path", "Master / 当日素材"));
+            var timelines = Enumerable.Range(1, 18).Select(i => Data.Map(
+                "id", "timeline-" + i, "name", "第 " + i.ToString("00") + " 集",
+                "index", i, "folder", i < 10 ? "Master / 精剪" : "Master / 待复核",
+                "tracks", i % 3 + 1, "outputName", "EP" + i.ToString("00"))).ToArray();
+            object sync = running ? Data.Map("state", "running", "message", "自动监控中，等待变化",
+                "targetId", id + "-extra", "source", Path.Combine(Settings.Folder, id), "interval", 8)
+                : Data.Map("state", "stopped", "message", "未启动");
+            return Data.Map("projectId", id, "projectName", "示例项目 · 鹿鸣山 " + id, "connected", true,
+                "timelines", timelines, "folders", folders.ToArray(), "presets", new[] { "成片渲染" }, "sync", sync);
+        }
+
+        bool WorkspaceKey(Keys keys) {
+            var message = Message.Create(Handle, 0x100, (IntPtr)(keys & Keys.KeyCode), IntPtr.Zero);
+            return ProcessCmdKey(ref message, keys);
+        }
+
+        internal async Task ExerciseWorkspace(string folder, string mode) {
+            workspaceScreens = folder;
+            await Task.Delay(120);
+            float scale = UI.ScaleFor(this);
+            Console.WriteLine("START " + mode + " layout scale " + scale + " recording " + RecordingBuild);
+            ExpectWorkspace(modules.Count == (RecordingBuild ? 7 : 6), "correct compiled modules");
+            ExpectWorkspace(tools.Select(t => t.Title).Distinct().Count() == tools.Count, "unambiguous tool list");
+            ExpectWorkspace(ToolDestination.Find(tools, "DaVinci 导出").First().Title == "批量导出" &&
+                ToolDestination.Find(tools, " 剪映  SRT ").First().Section == "剪映" &&
+                ToolDestination.Find(tools, "音乐").Any() && ToolDestination.Find(tools, "运行库").Any(),
+                "keyword search across modules and word order");
+            ExpectWorkspace(ToolDestination.Find(tools, "OBS").Any() == RecordingBuild, "missing features are not searchable");
+            ExpectWorkspace(ToolDestination.Find(tools, "全集预览").First().Title == "全集台词预览" &&
+                ToolDestination.Find(tools, "字幕核对").First().Title == "核对本集" &&
+                ToolDestination.Find(tools, "剧本对照").First().Title == "剧本对照", "distinct script destinations");
+            ExpectWorkspace(scriptOverlayBtn.ContextMenuStrip.Items.OfType<ToolStripMenuItem>()
+                .Select(item => item.Text).SequenceEqual(new[] { "移到本屏并允许远控显示", "全集台词预览", "核对本集" }),
+                "recovery, preview and review are reachable directly from the toolbar");
+            ExpectWorkspace(shell.RowStyles[2].Height == 0 && statusLabel.Text == "", "no empty footer or startup banner");
+            CheckSidebarHints();
+            SaveWorkspaceWindow("01-工作台");
+
+            for (int i = 0; i < modules.Count; i++) {
+                ExpectWorkspace(WorkspaceKey(Keys.Control | (Keys)((int)Keys.D1 + i)) && currentPage == modules[i].Name,
+                    "direct shortcut " + (i + 1));
+                ExpectWorkspace(pages.Count(pair => pair.Value.Visible) == 1 && navigation[currentPage].Active,
+                    "one page and one selected button");
+            }
+            string before = currentPage;
+            WorkspaceKey(Keys.Control | Keys.Alt | Keys.D2);
+            ExpectWorkspace(currentPage == before, "other modifiers do not navigate");
+            WorkspaceKey(Keys.Control | Keys.D1);
+            resolveCard.Focus();
+            WorkspaceMessage(resolveCard.Handle, 0x100, (IntPtr)Keys.Space, IntPtr.Zero);
+            WorkspaceMessage(resolveCard.Handle, 0x101, (IntPtr)Keys.Space, IntPtr.Zero);
+            ExpectWorkspace(currentPage == "达芬奇", "activate home card with Space");
+            ApplySnapshot(WorkspaceExample("A"));
+            SetChecked(0, true);
+            SetChecked(2, true);
+            Search.Text = "第 01";
+            ExpectWorkspace(WorkspaceKey(Keys.Control | Keys.F) && Search.Focused &&
+                Search.SelectionLength == Search.TextLength && hiddenNotice.Visible, "search focus and hidden check notice");
+            SaveWorkspaceWindow("19-筛选后保留勾选");
+            Search.Clear();
+            var primary = Controls.Find("OpenDelivery", true).Single();
+            ExpectWorkspace(primary.Visible && primary.Width >= UI.Px(this, 104) &&
+                primary.Parent.ClientRectangle.Contains(primary.Bounds), "delivery is accessible at startup");
+            SaveWorkspaceWindow("02-时间线");
+            await ExerciseToolSearch();
+            await ExerciseSyncBinding();
+            await ExerciseCommandLifetime();
+            await ExerciseHistory();
+            if (mode == "native") await ExerciseDisplayMove();
+            await ExerciseDesktopLayout();
+            Console.WriteLine("PASS " + mode + " " + workspaceChecks + " workspace checks");
+        }
+
+        async Task ExerciseToolSearch() {
+            using (var finder = new ToolFinder(this, tools)) {
+                finder.Show(this);
+                await Task.Delay(40);
+                var query = (TextBox)finder.Controls.Find("ToolQuery", true).Single();
+                var matches = (DataGridView)finder.Controls.Find("ToolResults", true).Single();
+                var open = (SoftButton)finder.Controls.Find("OpenTool", true).Single();
+                query.Text = "不存在的功能xyz";
+                ExpectWorkspace(matches.RowCount == 0 && !open.Enabled && finder.Destination == null, "no hidden default action");
+                query.Text = "批量";
+                ExpectWorkspace(matches.RowCount >= 3 && matches.CurrentRow.Index == 0 && open.Enabled, "live results");
+                WorkspaceMessage(query.Handle, 0x100, (IntPtr)Keys.Down, IntPtr.Zero);
+                ExpectWorkspace(matches.CurrentRow.Index == 1, "arrow key from search box");
+                SaveWorkspaceWindow("03-查找工具", finder);
+                finder.CancelButton.PerformClick();
+                ExpectWorkspace(finder.Destination == null && currentResolveView == "时间线", "cancel leaves page and operation unchanged");
+                finder.Close();
+            }
+            Exception modalFailure = null;
+            BeginInvoke(new Action(() => {
+                var finder = Application.OpenForms.OfType<ToolFinder>().SingleOrDefault();
+                if (finder == null) return;
+                try {
+                    var query = (TextBox)finder.Controls.Find("ToolQuery", true).Single();
+                    query.Text = "文件夹同步";
+                    var key = Message.Create(query.Handle, 0x100, (IntPtr)Keys.Enter, IntPtr.Zero);
+                    query.PreProcessMessage(ref key);
+                } catch (Exception error) { modalFailure = error; }
+                finally { if (finder.Visible) finder.Close(); }
+            }));
+            WorkspaceKey(Keys.Control | Keys.K);
+            if (modalFailure != null) throw modalFailure;
+            ExpectWorkspace(currentResolveView == "文件夹同步" && !busy && !Backend.IsRunning, "Ctrl+K and Enter only navigate");
+            WorkspaceKey(Keys.Control | Keys.F);
+            ExpectWorkspace(!Search.Focused, "timeline shortcut scoped to timeline page");
+        }
+
+        async Task ExerciseSyncBinding() {
+            var initial = WorkspaceExample("A");
+            var selected = syncTarget.Items[1];
+            var xj = xjTargetBinCombo.Items[1];
+            syncTarget.SelectedIndex = 1;
+            string source = Directory.CreateDirectory(Path.Combine(Settings.Folder, "source")).FullName;
+            SetSyncSources(new[] { source });
+            ApplySnapshot(initial);
+            ExpectWorkspace(Object.ReferenceEquals(syncTarget.SelectedItem, selected) &&
+                Object.ReferenceEquals(xj, xjTargetBinCombo.Items[1]), "stable selections without combo rebinding");
+            ApplySnapshot(WorkspaceExample("A", false));
+            ExpectWorkspace(syncTarget.SelectedIndex < 0 && !syncStart.Enabled && syncMessage.Text.Contains("不可用"),
+                "no silent fallback to root when the chosen folder disappears");
+            ApplySnapshot(initial);
+            ExpectWorkspace(syncTarget.SelectedIndex == 1 && syncStart.Enabled, "original target can return");
+
+            syncTarget.DroppedDown = true;
+            ApplySnapshot(WorkspaceExample("A", false));
+            ExpectWorkspace(syncTarget.DroppedDown && syncTarget.Items.Count == 2 && !syncStart.Enabled,
+                "folder refresh deferred during open drop-down");
+            syncTarget.DroppedDown = false;
+            await Task.Delay(30);
+            ExpectWorkspace(syncTarget.Items.Count == 1 && syncTarget.SelectedIndex < 0, "apply latest list on close");
+            ApplySnapshot(initial);
+            var request = CurrentSyncRequest();
+            var args = await Task.Run(() => request.ValidateAndBuild());
+            ExpectWorkspace(Data.Text(args, "targetId") == "A-extra" && Data.Text(args, "source") == source,
+                "frozen request contains captured target and normalized source");
+
+            Preferences.Projects["A"] = Data.Map("other", "keep");
+            request.Save(Preferences);
+            ExpectWorkspace(Data.Text(Settings.Load().Project("A"), "other") == "keep", "preserves unrelated project settings");
+            syncInterval.Value = 99;
+            using (new FileStream(Settings.FilePath, FileMode.Open, FileAccess.Read, FileShare.None)) {
+                bool refused = false;
+                try { CurrentSyncRequest().Save(Preferences); } catch (IOException) { refused = true; }
+                ExpectWorkspace(refused && Data.Number(Preferences.Project("A"), "syncInterval") == 5, "rollback on locked settings");
+            }
+            var checking = StartSync(false);
+            ExpectWorkspace(checkingSources != null && !syncStart.Enabled && syncStop.Enabled, "disk check is non-blocking");
+            await StopSync();
+            await checking;
+            ExpectWorkspace(checkingSources == null && !Backend.IsRunning && syncStart.Enabled, "cancel drops a late disk check");
+            SetSyncSources(new[] { Path.Combine(source, "missing") });
+            await StartSync(true);
+            ExpectWorkspace(statusLabel.Text.Contains("不存在") && !Backend.IsRunning && syncStart.Enabled,
+                "missing source never submitted");
+            SetSyncSources(new[] { source });
+            syncSourceTargets[SyncSources.Key(source)] = "missing-target";
+            await StartSync(true);
+            ExpectWorkspace(statusLabel.Text.Contains("不可用") && !Backend.IsRunning, "independent target validated");
+
+            syncSourceTargets.Clear();
+            ApplySnapshot(WorkspaceExample("A", true, true));
+            var result = await RunCommand("sync_stop", Data.Map(), false,
+                () => Task.FromResult(WorkspaceExample("B", true, true)));
+            ExpectWorkspace(result == null && syncTargetId == "A-extra" && syncSources[0] == Path.Combine(Settings.Folder, "A")
+                && refreshQueued, "foreign sync acknowledgement never overwrites the current session");
+            busy = true;
+            ApplySnapshot(initial);
+            busy = false;
+            ExpectWorkspace(syncRefresh.Enabled && syncBrowse.Enabled && syncTarget.Enabled, "release direct busy state");
+            var task = StartSync(true);
+            ApplySnapshot(WorkspaceExample("B"));
+            await task;
+            ExpectWorkspace(!Backend.IsRunning && syncSources.Count == 0 && Timelines.All(t => !t.Checked),
+                "project switch during disk check invalidates the request");
+            Preferences.Projects["damaged"] = Data.Map("syncTarget", "damaged-extra", "syncSource", source,
+                "syncMappings", new[] { Data.Map("source", "bad\0path", "targetId", "damaged-extra") });
+            ApplySnapshot(WorkspaceExample("damaged"));
+            ExpectWorkspace(syncSources.Count == 0 && !syncStart.Enabled && syncMessage.Text.Contains("不可用"),
+                "invalid saved paths cannot inherit previous inputs");
+            var ambiguous = WorkspaceExample("duplicates");
+            Data.Obj(ambiguous)["folders"] = new[] { Data.Map("id", "", "path", "No id"),
+                Data.Map("id", "same", "path", "One"), Data.Map("id", "same", "path", "Two") };
+            ApplySnapshot(ambiguous);
+            ExpectWorkspace(syncTarget.Items.Count == 0 && !syncStart.Enabled, "unaddressable bins unavailable");
+            var broken = WorkspaceExample("bad");
+            Data.Obj(broken)["timelines"] = new[] { Data.Map("id", "t"), Data.Map("id", "t") };
+            bool rejected = false;
+            try { ApplySnapshot(broken); } catch (InvalidOperationException) { rejected = true; }
+            ExpectWorkspace(rejected && CurrentId == "duplicates" && Timelines.Count == 18,
+                "malformed snapshot rejected before replacing live data");
+            ApplySnapshot(initial);
+            SetStatus("");
+            SetSyncSources(new[] { @"D:\示例素材\今日录制", @"D:\示例素材\对白录音" });
+            UpdateSyncControls();
+            SaveWorkspaceWindow("04-文件夹同步");
+        }
+
+        async Task ExerciseCommandLifetime() {
+            SelectResolveView("时间线");
+            var response = new TaskCompletionSource<object>();
+            var pending = RunCommand("test-only", Data.Map(), false, () => response.Task);
+            ExpectWorkspace(busy && progress.Visible && progress.Style == ProgressBarStyle.Marquee && !dismissStatus.Visible,
+                "unknown total does not imply a zero percent result");
+            ReportProgress(Data.Map("index", 1, "total", 4, "message", "检查中"));
+            ExpectWorkspace(progress.Value == 25 && progress.Style == ProgressBarStyle.Continuous, "determinate progress");
+            int submissions = 0;
+            await RunCommand("test-only", Data.Map(), false, () => { submissions++; return response.Task; });
+            response.SetResult(Data.Map("message", "完成"));
+            await pending;
+            ExpectWorkspace(submissions == 0 && !busy && !progress.Visible && dismissStatus.Visible, "single flight and cleanup");
+            var post = (Action<object>)typeof(ResolveBackend).GetField("Progress",
+                BindingFlags.NonPublic | BindingFlags.Instance).GetValue(Backend);
+            await RunCommand("rename", Data.Map("ids", new[] { "timeline-1" }), false, () => {
+                post(Data.Map("timelineId", "timeline-1", "index", 1, "total", 1, "message", "旧进度"));
+                return Task.FromResult(Data.Map("message", "处理完成", "results", new[] {
+                    Data.Map("id", "timeline-1", "message", "成功") }));
+            });
+            await Task.Delay(30);
+            ExpectWorkspace(statusLabel.Text == "处理完成" && Timelines[0].Result == "成功" && !progress.Visible,
+                "queued progress cannot overwrite completion");
+            await RunCommand("copy", Data.Map("ids", new[] { "timeline-1" }), false, () => {
+                ApplySnapshot(WorkspaceExample("B"));
+                return Task.FromResult(Data.Map("message", "跳转时完成"));
+            });
+            ExpectWorkspace(!busy && Timelines[0].Result == "" && taskHistory.Read("B").Length == 0 &&
+                Data.Text(taskHistory.Read("A")[0], "state") == "结果待核对", "result kept in original project");
+            ApplySnapshot(WorkspaceExample("A"));
+        }
+
+        async Task ExerciseHistory() {
+            var qc = await RunCommand("timeline_qc", Data.Map("ids", new[] { "timeline-1" }), false,
+                () => Task.FromResult(Data.Map("message", "检查完成", "timelines", new[] { Data.Map("id", "timeline-1") })));
+            ExpectWorkspace(qc != null, "quality check recorded");
+            using (var history = CreateTaskHistoryDialog()) {
+                var grid = (DataGridView)history.Controls.Find("TaskHistoryRows", true).Single();
+                var review = (SoftButton)history.Controls.Find("TaskHistoryReview", true).Single();
+                var refresh = (SoftButton)history.Controls.Find("TaskHistoryRefresh", true).Single();
+                history.Show(this);
+                for (int n = 0; n < 80 && grid.RowCount == 0; n++) await Task.Delay(10);
+                ExpectWorkspace(grid.RowCount == 3 && review.Enabled, "review visible for QC with captured ids");
+                grid.CurrentCell = grid[0, 1];
+                ExpectWorkspace(!review.Enabled, "review unavailable for ordinary operations");
+                grid.CurrentCell = grid[0, 2];
+                refresh.PerformClick();
+                for (int n = 0; n < 80 && !refresh.Enabled; n++) await Task.Delay(10);
+                ExpectWorkspace(grid.CurrentRow != null && grid.CurrentRow.Index == 2 && !review.Enabled, "retain history selection");
+                grid.CurrentCell = grid[0, 0];
+                ExpectWorkspace(review.Enabled, "review updates immediately");
+                refresh.PerformClick();
+                ApplySnapshot(WorkspaceExample("B"));
+                await Task.Delay(30);
+                ExpectWorkspace(grid.RowCount == 0 && !review.Enabled && !refresh.Enabled, "no stale results after a switch");
+                history.Close();
+            }
+
+            string path = Path.Combine(Settings.Folder, "locked-history.json");
+            File.WriteAllText(path, Data.Serialize(Data.Map("schema", 1, "tasks", Enumerable.Range(1, 100)
+                .Select(i => Data.Map("id", "row-" + i, "projectId", "A", "state", "已返回")).ToArray())));
+            var historyFile = new TaskHistory(path);
+            using (new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read)) {
+                ExpectWorkspace(historyFile.Begin("copy", "A", "A", Data.Map()) == null, "locked history rejected");
+                ExpectWorkspace(Data.Text(historyFile.Read("A").Last(), "id") == "row-100", "no eviction on failed append");
+            }
+            var id = historyFile.Begin("copy", "A", "A", Data.Map());
+            historyFile.Finish(id, Data.Map("message", "完成"), null);
+            var saved = new TaskHistory(path).Read("A");
+            ExpectWorkspace(saved.Length == 100 && Data.Text(saved.Last(), "id") == "row-99"
+                && saved.All(r => Data.Text(r, "state") == "已返回"), "no phantom running task after recovery");
+            ApplySnapshot(WorkspaceExample("A"));
+        }
+
+        async Task ExerciseDisplayMove() {
+            var original = Bounds;
+            var first = Screen.FromControl(this);
+            var second = Screen.AllScreens.FirstOrDefault(screen => screen.DeviceName != first.DeviceName);
+            if (second == null) {
+                Console.WriteLine("SKIP second display is unavailable");
+                return;
+            }
+            SetStatus("");
+            Navigate("达芬奇");
+            SelectResolveView("时间线");
+            var area = second.WorkingArea;
+            Location = new Point(area.Left + (area.Width - Width) / 2, area.Top + (area.Height - Height) / 2);
+            await Task.Delay(120);
+            Console.WriteLine("MOVE " + first.WorkingArea + " -> " + area + " window " + Bounds);
+            ExpectWorkspace(Screen.FromControl(this).DeviceName == second.DeviceName && area.Contains(Bounds),
+                "window fits the second display");
+            if (ClientSize.Width < UI.Px(this, 1060))
+                ExpectWorkspace(slimNavigation, "compact navigation on narrow display");
+            if (ClientSize.Width >= UI.Px(this, 804))
+                ExpectWorkspace(!workspace.Controls.OfType<ViewportThumb>().Any(c => c.Visible && c.Width > c.Height),
+                    "no horizontal workspace scrolling on portrait display");
+            var delivery = Controls.Find("OpenDelivery", true).Single();
+            var overlay = Controls.Find("OpenVideoOverlay", true).Single();
+            ExpectWorkspace(delivery.Visible && delivery.Width >= UI.Px(this, 104) &&
+                delivery.Parent.ClientRectangle.Contains(delivery.Bounds) && delivery.Top == overlay.Top,
+                "timeline primary command fits on the same line");
+            CheckSidebarHints();
+            SaveWorkspaceWindow("13-副屏时间线");
+            using (var dialog = CreateManagementDialogForDisplay()) {
+                dialog.Show(this);
+                await Task.Delay(60);
+                ExpectWorkspace(area.Contains(dialog.Bounds) && dialog.Visible, "dialog fits the second work area");
+                SaveWorkspaceWindow("14-副屏弹窗", dialog);
+                dialog.Close();
+            }
+#if RECORDING
+            Navigate("录屏");
+            captureFolder.Text = @"D:\示例素材\录屏";
+            await Task.Delay(60);
+            ExpectWorkspace(captureMode.Width >= UI.Px(this, 105) && captureBitrate.Width >= UI.Px(this, 105),
+                "recording controls remain readable on the second display");
+            SaveWorkspaceWindow("15-副屏录屏");
+#endif
+            Location = original.Location;
+            await Task.Delay(120);
+            ExpectWorkspace(first.WorkingArea.Contains(Bounds) && Size == original.Size,
+                "original size restored after returning to primary display");
+#if RECORDING
+            if (ClientSize.Width >= UI.Px(this, 1100))
+                ExpectWorkspace(capturePreview.PointToScreen(Point.Empty).X > captureBitrate.PointToScreen(Point.Empty).X,
+                    "side-by-side recording restored after a display change");
+#endif
+        }
+
+        Form CreateManagementDialogForDisplay() {
+            SetChecked(0, true);
+            return CreateManagementDialog();
+        }
+
+        async Task ExerciseDesktopLayout() {
+            SetStatus("");
+            Navigate("首页");
+            int otherTheme = 16;
+            foreach (var palette in Palette.All) {
+                CurrentPalette = palette;
+                ApplyTheme();
+                ExpectWorkspace(BackColor == palette.Background && resolveCard.Palette == palette &&
+                    navigation.Values.All(b => b.Palette == palette) && TimelineGrid.BackgroundColor == palette.Surface,
+                    palette.Name + " applied to pages, rail, cards and grid");
+                if (palette.Name == "曜石黑") SaveWorkspaceWindow("11-暗色工作台");
+                else if (palette.Name != "浅樱粉") SaveWorkspaceWindow(otherTheme++ + "-" + palette.Name);
+            }
+            CurrentPalette = Palette.Find("浅樱粉");
+            ApplyTheme();
+            Size = MinimumSize;
+            await Task.Delay(40);
+            SetStatus("检查已完成。\r\n第二行显示处理数量。\r\n第三行显示复核提示。");
+            ExpectWorkspace(shell.RowStyles[2].Height == UI.Px(this, 82) &&
+                statusLabel.Height >= statusLabel.Font.Height * 3 && statusDetails.Visible, "three-line status");
+            foreach (var module in modules) {
+                Navigate(module.Name);
+                await Task.Delay(12);
+                ExpectWorkspace(pages[module.Name].Size == content.ClientSize, module.Name + " fits workspace");
+                ExpectWorkspace(navigation[module.Name].Bottom <= navigationRail.ClientSize.Height, module.Name + " in navigation");
+                var clipped = Descendants(pages[module.Name]).Where(c => c.Visible && c is SoftButton &&
+                    (c.Height < c.Font.Height || c.Width < UI.Px(this, 24))).ToList();
+                ExpectWorkspace(clipped.Count == 0, module.Name + " collapsed buttons " +
+                    String.Join(",", clipped.Select(b => b.Text + " " + b.Size)));
+                var labels = Descendants(pages[module.Name]).OfType<Label>().Where(c => c.Visible && c.Text.Length > 0 &&
+                    (c.Height < c.Font.Height || c.Width < UI.Px(this, 10) || !c.Parent.ClientRectangle.Contains(c.Bounds))).ToList();
+                ExpectWorkspace(labels.Count == 0, module.Name + " clipped labels " +
+                    String.Join(",", labels.Select(c => c.Text + " " + c.Bounds + " in " + c.Parent.ClientSize)));
+            }
+            var note = Controls.Find("SettingsNote", true).Single();
+            ExpectWorkspace(note.Bottom <= note.Parent.Height && note.Height - note.Padding.Vertical >= note.Font.Height * 2,
+                "settings instructions fit");
+            dismissStatus.PerformClick();
+            ExpectWorkspace(shell.RowStyles[2].Height == 0 && statusLabel.Text == "", "reclaim footer space");
+            SaveWorkspaceWindow("09-设置");
+            Navigate("文件工具");
+            SaveWorkspaceWindow("07-文件工具");
+            Navigate("剪映");
+            SaveWorkspaceWindow("06-剪映");
+            Navigate("窗口管理");
+            SaveWorkspaceWindow("08-窗口管理");
+            Navigate("达芬奇");
+            SelectResolveView("星酱联动");
+            SaveWorkspaceWindow("10-星酱联动");
+            for (int round = 0; round < 3; round++) {
+                Navigate("设置");
+                Navigate("首页");
+                Navigate("达芬奇");
+                SelectResolveView("时间线");
+            }
+            ExpectWorkspace(pages.Count(pair => pair.Value.Visible) == 1 &&
+                resolvePages.Count(pair => pair.Value.Visible) == 1 && !content.Animating, "rapid navigation settles");
+
+#if RECORDING
+            Navigate("录屏");
+            captureFolder.Text = @"D:\示例素材\录屏";
+            SaveWorkspaceWindow("05-录屏");
+            await CheckAccentButtons();
+            ExpectWorkspace(!capturePreviewTimer.Enabled && capture == null, "test mode never starts screen capture");
+            captureAudioMode.SelectedIndex = 1;
+            ExpectWorkspace(recordingAppRow.Visible && !recordingSystemRow.Visible && !captureStart.Enabled,
+                "application audio requires explicit source");
+            captureAudioMode.SelectedIndex = 0;
+            ExpectWorkspace(recordingSystemRow.Visible && !recordingAppRow.Visible, "system and application audio are exclusive");
+            captureMode.SelectedIndex = 2;
+            ExpectWorkspace(!captureStart.Enabled && captureRegion.Enabled, "require an area before recording");
+            captureMode.SelectedIndex = 0;
+            captureFolder.Clear();
+            ExpectWorkspace(!captureStart.Enabled, "no start without destination");
+            captureFolder.Text = @"D:\示例素材\录屏";
+            ExpectWorkspace(captureStart.Enabled && captureTarget.SelectedIndex >= 0, "valid screen and output are ready");
+            File.WriteAllText(CapturePreferencesPath, Data.Serialize(Data.Map(
+                "systemEnabled", true, "outputDevice", "speaker", "micEnabled", true, "inputDevice", "desk-mic")));
+            LoadCapturePreferences();
+            capturePreviewToggle.Checked = false;
+            var pending = Data.Parse(File.ReadAllText(CapturePreferencesPath));
+            ExpectWorkspace(!captureStart.Enabled && Data.Text(pending, "outputDevice") == "speaker" &&
+                Data.Text(pending, "inputDevice") == "desk-mic", "early saves keep pending device ids");
+            await StartCapture();
+            ExpectWorkspace(capture == null && captureStatus.Text.Contains("播放设备"), "hotkey cannot use a missing speaker");
+            var speakers = new[] { Data.Map("name", "音箱", "id", "speaker") };
+            var mics = new[] { Data.Map("name", "麦克风", "id", "desk-mic") };
+            ApplyCaptureDevices(speakers, new object[0]);
+            ExpectWorkspace(!captureStart.Enabled && captureSystem.SelectedIndex == 2 &&
+                captureStatus.Text.Contains("麦克风"), "reconnect only matching devices");
+            captureSystem.SelectedIndex = 0;
+            ApplyCaptureDevices(speakers, mics);
+            ExpectWorkspace(captureStart.Enabled && captureSystem.SelectedIndex == 0 &&
+                captureMic.SelectedIndex == 2, "manual choice survives refresh as the microphone reconnects");
+            ApplyCaptureDevices(speakers, new object[0]);
+            ExpectWorkspace(!captureStart.Enabled && CaptureDeviceId(captureMic, captureMics) == "desk-mic",
+                "removed microphone is never silently replaced");
+            captureSystem.SelectedIndex = 1;
+            captureMic.SelectedIndex = 0;
+            capturePreviewToggle.Checked = true;
+            ExpectWorkspace(captureStart.Enabled, "explicit override clears missing device warning");
+            foreach (var item in new Control[] { captureRefresh, captureRegion, captureWake, captureRefreshAudio, captureStart, captureStop })
+                ExpectWorkspace(item.Height >= UI.Px(this, 34), item.Text + " retains height");
+            SetStatus("示例任务已完成。\n可继续使用录屏。\n本页只演示布局。");
+            MinimumSize = new Size(UI.Px(this, 960), UI.Px(this, 516));
+            Size = MinimumSize;
+            await Task.Delay(50);
+            var settingsViewport = Controls.Find("RecordingSettings", true).Single();
+            var track = settingsViewport.Controls.OfType<ViewportThumb>().Single(c => c.Visible && c.Height > c.Width);
+            int y = captureMic.PointToScreen(Point.Empty).Y;
+            WorkspaceMessage(track.Handle, 0x201, (IntPtr)1, (IntPtr)(((track.Height - 2) << 16) | 2));
+            WorkspaceMessage(track.Handle, 0x202, IntPtr.Zero, (IntPtr)(((track.Height - 2) << 16) | 2));
+            ExpectWorkspace(captureMic.PointToScreen(Point.Empty).Y < y, "clicking inside thin scroll gutter pages the settings");
+            captureFolder.Focus();
+            await Task.Delay(20);
+            ExpectWorkspace(settingsViewport.RectangleToScreen(settingsViewport.ClientRectangle)
+                .Contains(captureFolder.PointToScreen(Point.Empty)), "keyboard focus recovers scrolled input");
+            ExpectWorkspace(!workspace.Controls.OfType<ViewportThumb>().Any(c => c.Visible), "no nested outer scrollbar");
+            var stop = PointToClient(captureStop.PointToScreen(new Point(captureStop.Width - 1, captureStop.Height - 1)));
+            ExpectWorkspace(slimNavigation && stop.X < ClientSize.Width && stop.Y < shell.GetRowHeights()[0] +
+                shell.GetRowHeights()[1], "stop remains reachable on a short screen");
+            CheckSidebarHints();
+            SaveWorkspaceWindow("12-小屏录屏");
+            Navigate("设置");
+            ExpectWorkspace(workspace.Controls.OfType<ViewportThumb>().Any(c => c.Visible), "short window content scrolls");
+            var autoDetect = Descendants(pages["设置"]).OfType<SoftButton>().Single(b => b.Text == "自动检测");
+            autoDetect.Focus();
+            await Task.Delay(20);
+            ExpectWorkspace(content.Top < 0, "tab navigation reveals the settings below the fold");
+            Navigate("首页");
+            ExpectWorkspace(content.Top == 0, "changing pages resets scroll");
+#endif
+            ExpectWorkspace(!Backend.IsRunning && !busy, "remains offline");
+            WindowState = FormWindowState.Minimized;
+            await Task.Delay(40);
+            ExpectWorkspace(WindowState == FormWindowState.Minimized && Visible && ShowInTaskbar,
+                "minimized window stays on taskbar");
+            Restore();
+            await Task.Delay(40);
+            ExpectWorkspace(WindowState == FormWindowState.Normal && Visible, "restore from taskbar");
+            var original = Size;
+            string lastPage = currentPage;
+            Close();
+            await Task.Delay(40);
+            ExpectWorkspace(!Visible && !IsDisposed && timer.Enabled, "close keeps background services alive");
+            Restore();
+            await Task.Delay(40);
+            ExpectWorkspace(Visible && Size == original && currentPage == lastPage, "tray restore keeps size and page");
+        }
+    }
+}
