@@ -100,13 +100,20 @@ namespace Xiaolu.Desktop {
             string selected = SelectedEpisode;
             epMenuRoot.Text = "集数筛选（" + selected + "）";
             var list = (RoundedTrayMenu)epMenuRoot.DropDown;
-            list.Items.Clear();
-            // The scrollable menu keeps every episode reachable even when the
-            // main selector is hidden in focus mode.
-            foreach (object entry in epCombo.Items) {
-                string episode = Convert.ToString(entry);
-                AddEpisodeChoice(list, episode, episode == selected);
-            }
+            // LoadParsedDocument invalidates these commands even for identical episode names.
+            // Batch the first layout so opening the gear doesn't measure each growing list.
+            list.SuspendLayout();
+            try {
+                if (list.Items.Count == 0) {
+                    foreach (object entry in epCombo.Items) {
+                        string episode = Convert.ToString(entry);
+                        AddEpisodeChoice(list, episode, episode == selected);
+                    }
+                } else {
+                    foreach (ToolStripMenuItem item in list.Items)
+                        item.Checked = item.Text == selected;
+                }
+            } finally { list.ResumeLayout(); }
             modelV6Item.Checked = ocrModel == 6;
             modelV5Item.Checked = ocrModel == 5;
             pauseItem.Text = paused ? "恢复识别" : "暂停识别";

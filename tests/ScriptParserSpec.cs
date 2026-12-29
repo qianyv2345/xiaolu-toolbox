@@ -738,6 +738,11 @@ internal static class ScriptParserSpec {
             chooseFirst.PerformClick();
             menu.Close();
             Check(picker.Text == "第1集" && preview.SelectedEpisodeForTest == "第1集", "fresh episode command still works");
+            menu.Show(hud, Point.Empty);
+            Check(Object.ReferenceEquals(chooseFirst, episodes.DropDownItems[1]) &&
+                episodes.DropDownItems.Cast<ToolStripMenuItem>().Single(i => i.Checked).Text == "第1集",
+                "reopening settings reuses episode commands and refreshes the selected episode");
+            menu.Close();
             int invoked = 0;
             preview.AuditEpisode = preview.WriteClipboard = value => invoked++;
             var panel = Field<Control>(preview, "listPanel");
