@@ -1,6 +1,6 @@
 # Windows 桌面工作台开发说明
 
-独立版 v7.6.1 沿用 .NET Framework、Windows Forms、既有设置文件和连接协议。达芬奇内插件仍为 v5.7。运行库准备步骤见 [README](../README.md#开发与构建)，尺寸、动画和验收规则见 [UI 开发规范](UI_SPEC.md)。
+独立版 v7.6.2 沿用 .NET Framework、Windows Forms 和既有设置文件。达芬奇内插件仍为 v5.7。运行库准备步骤见 [README](../README.md#开发与构建)，尺寸、动画和验收规则见 [UI 开发规范](UI_SPEC.md)。
 
 ## 从操作找到代码
 
@@ -16,6 +16,7 @@
 | 下拉框和展开列表 | `RoundedInputs.cs`、`RoundedComboPopup.cs` | 复用原生选择和键盘逻辑，收起时的框高与展开列表行高分开，勾选标记与鼠标悬停分开。 |
 | 连接、轮询和任务进度 | `ResolveSession.cs`、`ResolveProjectCatalog.cs`、`Backend.cs` | 先解析完整目录，再替换页面数据。命令持有项目标识，异步回调还会检查请求是否过期。 |
 | 时间线列表 | `ResolveTimelinePage.cs`、`TimelineGridRows.cs` | 勾选代表批量范围，高亮代表当前视图的行选择。同一项目内按时间线 ID 保留结果与勾选，切项目时清空。 |
+| 时间线管理 | `Dialogs.cs`、`TimelineCopyEpisodes.cs` | 默认批量复制。指定集数时将去重后的有序数组作为 `options.numbers` 传给连接层，留空时仍用 `start` 和 `count`。两者都走整批重名检查。 |
 | 剧本对照 | `ScriptOverlayIntegration.cs`、`ScriptOverlayForm.cs`、`ScriptOverlayLayout.cs`、`ScriptOverlayReadout.cs`、`ScriptOverlayMenu.cs` | 主窗协调自动匹配和入口，悬浮窗分别管理状态、尺寸、字幕绘制和菜单。保留旧版保存的物理宽度及框选坐标。 |
 | 全集台词预览 | `EpisodeScriptPreviewForm.cs`、`SubtitleSource.cs` | 支持独立打开。导入、切换项目和切换集数时校验剧本来源。空白窗支持导入，已有台词时忽略误拖。 |
 | 核对本集 | `SubtitleAuditWindow.cs`、`SubtitleAuditView.cs` | 按发起窗口的选择确定集数。读取字幕、异步回调、定位播放头时校验项目、时间线与轨道。自动核对与手动标记独立。 |
@@ -52,7 +53,7 @@ python tests/run_jianying_page.py
 python tests/run_window_manager_page.py
 python tests/run_freeze_shortcuts.py --fixture-only
 python tests/run_update.py
-python tests/run_desktop_package.py 'outputs/current/小鹿的妙妙工具箱_独立EXE_v7.6.1_首次检查更新修复版/小鹿的妙妙工具箱.exe'
+python tests/run_desktop_package.py 'outputs/current/小鹿的妙妙工具箱_独立EXE_v7.6.2_时间线多段复制版/小鹿的妙妙工具箱.exe'
 ```
 
 `run_desktop_workspace.py`、`run_tray_menu.py` 和 `run_combo_popup.py` 都支持 `--modes native virtual96 sim125 sim150`。工作台和菜单测试还支持 `lite`。`native` 采用系统 DPI，有第二台显示器时移动真实测试窗口并检查返回位置和尺寸。`virtual96` 使用 Windows 的 96 DPI 虚拟化。`sim125` 和 `sim150` 只对测试进程调整尺寸和字体，用于检查分数比例的布局。`lite` 编译无录屏配置。没有改动系统缩放选项。
