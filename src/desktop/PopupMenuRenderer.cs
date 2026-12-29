@@ -51,6 +51,7 @@ namespace Xiaolu.Desktop {
                 case "隐藏到托盘": case "隐藏悬浮控件": return "\uE921";
                 case "打开剧本对照悬浮窗": case "关闭剧本对照悬浮窗": return "\uE8F1";
                 case "全集台词预览": case "打开全集台词预览": case "关闭全集台词预览": return "\uE8BD";
+                case "剧本预览": case "打开剧本预览": case "关闭剧本预览": return "\uE8A5";
                 case "开启悬浮窗鼠标穿透": case "取消悬浮窗穿透": return "\uE962";
                 case "窗口管理": case "打开窗口管理": return Icons.Screen;
                 case "启用窗口管理": case "禁用窗口管理": return Icons.Settings;

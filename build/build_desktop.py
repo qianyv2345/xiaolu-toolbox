@@ -73,8 +73,8 @@ parser.add_argument('--timeline-v6',type=Path,help='Source of the verified defau
 parser.set_defaults(recording=True,jianying=True)
 options=parser.parse_args()
 root=Path(__file__).resolve().parents[1];build=root/'work/independent-build'
-package_prefix='小鹿的妙妙工具箱_独立EXE_v7.6.2_'
-name=package_prefix+('时间线多段复制版' if options.jianying else 'OBS试用版')
+package_prefix='小鹿的妙妙工具箱_独立EXE_v7.6.3_'
+name=package_prefix+('剧本预览与自动上轨版' if options.jianying else 'OBS试用版')
 if not options.recording:name=package_prefix+('剪映版' if options.jianying else '精简检查版')
 out=(options.output or root/'outputs/current'/name).resolve()
 if options.explorer_runtime is not None:

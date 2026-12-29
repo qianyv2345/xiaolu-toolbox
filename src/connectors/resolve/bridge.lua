@@ -593,6 +593,9 @@ local function execute(req)
         end
         local result={projectId=req.projectId,timelineId=id,startFrame=clock.origin,timelineFrameRate=rate}
         if action=='subtitle_snapshot' then
+            -- Only full snapshots need the duration for the script reader's opening and closing actions.
+            local ok,ending=pcall(function() return t:GetEndFrame() end)
+            if ok and tonumber(ending) then result.endFrame=tonumber(ending) end
             local count=tonumber(t:GetTrackCount('subtitle'))
             assert(count and count>=0 and count%1==0,'无法读取字幕轨')
             result.tracks={};result.cues={};result.track=0

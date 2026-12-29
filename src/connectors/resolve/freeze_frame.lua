@@ -89,7 +89,8 @@ return function(M,decode,guard,getResolve,tplHelper)
         local t=p:GetCurrentTimeline();local expectedId=s.expectedTimelineId or s.timelineId
         assert(t and id(t)==expectedId,'当前时间线已切换，操作已停止')
         assert(not p:IsRenderingInProgress(),'正在渲染，操作已停止');assert(getResolve():GetCurrentPage()=='edit','请保持达芬奇剪辑页面，操作已停止')
-        assert(M.fps(t:GetSetting('timelineFrameRate'))==s.fps,'时间线帧率已变化')
+        local expectedFps=expectedId==s.timelineId and s.fps or s.templatePlan.sourceTemplate.fps
+        assert(M.fps(t:GetSetting('timelineFrameRate'))==expectedFps,'时间线帧率已变化')
         if expectedId==s.timelineId then
             local live=M.timeline_clock(t,s.fps)
             assert(live.origin==s.clock.origin and live.offset==s.clock.offset,'时间线起始帧或起始时间码已变化')
@@ -158,11 +159,13 @@ return function(M,decode,guard,getResolve,tplHelper)
         if tplPlan then
             result.modeLabel=tplPlan.modeLabel
             result.templateName=tplPlan.templateName
+            result.templateFps=tplPlan.sourceTemplate.fps
+            result.templateSourceFrames=tplPlan.sourceTemplate.videoDurationFrames
             result.templateDurationFrames=tplPlan.template.videoDurationFrames
             result.templateDurationSeconds=tplPlan.template.videoDurationSeconds
             result.templateAudioLeadFrames=tplPlan.template.audioLeadFrames
             result.audioOffsetFrames=tplPlan.audioOffsetFrames
-            result.anchorLabel=tplPlan.template.anchorLabel
+            result.anchorLabel=tplPlan.sourceTemplate.anchorLabel
             result.targetVideoTrack=tplPlan.freezeVideoTrack
             result.expectedNewClips=tplPlan.expectedNewClips
             result.expectedEndTimecode=tplPlan.expectedEndTimecode
@@ -461,7 +464,14 @@ return function(M,decode,guard,getResolve,tplHelper)
                 local expectedClips=s.mode=='full' and s.templatePlan.expectedNewClips or 1
                 assert(addedCount==expectedClips,'新增片段数量（'..addedCount..'）与预期（'..expectedClips..'）不一致')
                 if s.mode=='full' then
-                    assert(t:GetEndFrame()==s.templatePlan.expectedEnd,'时间线结尾存在额外变化，请核对')
+                    local expectedEnd=s.templatePlan.expectedEnd
+                    if s.templatePlan.sourceTemplate.fps~=s.fps then
+                        -- Recompute only from already verified, unchanged paste endpoints.
+                        expectedEnd=math.max(s.finish,s.insertStart+s.duration)
+                        for _,last in pairs(s.templateVideoIds) do expectedEnd=math.max(expectedEnd,last) end
+                        for _,last in pairs(s.templateAudioIds or {}) do expectedEnd=math.max(expectedEnd,last) end
+                    end
+                    assert(t:GetEndFrame()==expectedEnd,'时间线结尾存在额外变化，请核对')
                 else
                     assert(t:GetEndFrame()==math.max(s.finish,s.insertStart+s.duration),'时间线结尾存在额外变化，请核对')
                 end

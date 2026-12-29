@@ -143,6 +143,7 @@ local function make_env(opts)
         function tl:DuplicateTimeline(newName)
             serial = serial + 1
             local dup = new_timeline('tl-dup-' .. serial, newName, #self.tracks.video, #self.tracks.audio, self.origin)
+            dup.fps = self.fps
             for k, v in pairs(self.tracks.video) do dup.tracks.video[k] = { name = v.name, enabled = v.enabled, locked = v.locked } end
             for k, v in pairs(self.tracks.audio) do dup.tracks.audio[k] = { name = v.name, subType = v.subType, enabled = v.enabled, locked = v.locked } end
             for _, c in ipairs(self.clips) do
@@ -289,6 +290,7 @@ local function make_env(opts)
 
     -- Build standard 定帧模板 (origin=0, V2 adjustment+keyframes, V3 定帧-.mp4, V4 文字003.mov, A1 定帧.mp3 at -8f)
     local tpl = new_timeline('tpl-id', '定帧模板', 4, 5, 0)
+    tpl.fps = opts.templateFps or fps
     tpl:add_clip('video', 2, 8, 76, '', 0, '调整片段', { hasAdjustmentKeyframes = true })
     tpl:add_clip('video', 3, 8, 76, 'm-effect', 0, '定帧-.mp4', { filePath = 'C:\\tpl\\定帧-.mp4', retime = 0.6316 })
     tpl:add_clip('video', 4, 8, 76, 'm-text', 0, '文字003.mov', { filePath = 'C:\\tpl\\文字003.mov' })
@@ -324,7 +326,7 @@ local function make_env(opts)
                 copied[#copied + 1] = c
             end
         end
-        clipboard = { kind = 'multi', minStart = minS, clips = copied }
+        clipboard = { kind = 'multi', minStart = minS, clips = copied, fps = cur.fps }
     end
     local function sim_paste()
         local cur = p.current
@@ -339,11 +341,20 @@ local function make_env(opts)
             end
             return newV, newA
         else
-            local delta = pos - clipboard.minStart
+            -- Snap either the shared edit points (relative to video anchor 8),
+            -- the copied group (relative to its first clip), or a clip duration.
+            local function converted(frame)
+                local pivot=opts.pasteClock=='group' and clipboard.minStart or 8
+                local value=(frame-pivot)*cur.fps/clipboard.fps
+                return value<0 and math.ceil(value-0.5) or math.floor(value+0.5)
+            end
+            local delta = pos - converted(clipboard.minStart)
             local created = {}
             for _, src in ipairs(clipboard.clips) do
                 if not cur.tracks[src.kind][src.track].locked then
-                    created[#created + 1] = cur:add_clip(src.kind, src.track, src.start + delta, src:GetDuration(), src.media, src.source, src.name, {
+                    local duration=converted(src.finish)-converted(src.start)
+                    if opts.pasteClock=='duration' then duration=math.floor(src:GetDuration()*cur.fps/clipboard.fps+0.5) end
+                    created[#created + 1] = cur:add_clip(src.kind, src.track, converted(src.start) + delta, duration, src.media, src.source, src.name, {
                         filePath = src.filePath, frozen = src.frozen, retime = src.retime,
                         hasAdjustmentKeyframes = src.hasAdjustmentKeyframes, volumeDb = src.volumeDb
                     })
@@ -792,5 +803,98 @@ do
     reject(preview,'对白','auto-recognized dialogue protected on explicit index')
     cfg.audioMode='first_free';e.ep.GetIsTrackLocked=function() return nil end
     reject(preview,'锁定状态','unknown lock cannot authorize template write')
+end
+-- Cross-rate workflow, including real-world 24 fps template timing (8..84)
+-- on a 25 fps destination. Source and episode have independent clock origins.
+for _,case in ipairs({
+    {src=24,dst=25,frames=79,lead=8,shift=0},
+    {src=24,dst=25,frames=79,lead=8,shift=0,pasteClock='group',videoEnd=80,audioEnd=80},
+    {src=24,dst=25,frames=79,lead=8,shift=0,pasteClock='duration',audioEnd=80},
+    {src=25,dst=24,frames=73,lead=8,shift=0},
+    {src=24,dst=30,frames=95,lead=10,shift=3,manual=true},
+    {src=30,dst=25,frames=63,lead=7,shift=-2},
+    {src=24,dst=60,frames=190,lead=20,shift=0}
+}) do
+    local origin=400
+    local e=make_env({fps=case.dst,templateFps=case.src,origin=origin,displayOffset=case.dst*3600-origin,nativeAaf=true,pasteClock=case.pasteClock})
+    local source=e.ep:add_clip('video',1,origin,200,'story',0,'剧情')
+    e.ep:add_clip('audio',1,origin,200,'dialogue',0,'对白')
+    e.ep.position=origin+45
+    local cfg={enabled=true,timelineId='tpl-id',audioMode='first_free',audioShiftFrames=case.shift,
+        durationMode=case.manual and 'manual' or 'template'}
+    local function preview()
+        return e.api.preview({id='rate',projectId='proj-1',args={path='C:/tmp/t.otio',template=cfg,seconds=2}})
+    end
+    local function step(name) return e.api.step({projectId='proj-1',args={token='rate',step=name}}) end
+    local plan=preview()
+    local duration=case.manual and 2*case.dst or case.frames
+    check(plan.templateFps==case.src and plan.fps==case.dst and plan.templateSourceFrames==76 and plan.templateDurationFrames==case.frames,'both time bases kept')
+    check(plan.durationFrames==duration and plan.durationTimecode==core.frame_timecode(duration,case.dst),'duration in destination frames')
+    check(plan.audioOffsetFrames==case.shift-case.lead and plan.targetAudioTrack==2,'convert lead before applying target-frame shift')
+    check(plan.insertStartTimecode==core.frame_timecode(case.dst*3600+200,case.dst),'display origin is never scaled')
+    step('before_copy');e.sim_copy_single(source,false);step('before_paste')
+    local freeze=e.sim_paste();step('after_paste');step('before_freeze')
+    freeze.frozen=true;freeze.source=45;step('freeze_ready')
+    step('before_duration');freeze.finish=freeze.start+duration;step('verify_freeze')
+    local prep=step('template_prepare_video')
+    check(prep.combined==(case.shift==0) and e.p.current.fps==case.src,'duplicate retains original clock')
+    e.sim_select_all_and_copy();step('template_before_paste_video')
+    if prep.combined then step('template_check_paste') end
+    local clips=e.sim_paste()
+    check(clips[1].start==origin+200 and clips[1]:GetDuration()==(case.videoEnd or case.frames),'all pasted layers aligned with the freeze')
+    check(step('template_video_ready').ready,'exact converted video matches')
+    clips[1].start=clips[1].start+1
+    check(not step('template_video_ready').ready,'a misplaced layer is still rejected')
+    clips[1].start=clips[1].start-1
+    if case.src==24 and case.dst==25 then
+        local last=clips[1].finish;clips[1].finish=clips[1].start+78
+        check(not step('template_video_ready').ready,'78 frames is not a calculated 24 to 25 fps duration')
+        clips[1].finish=last
+    end
+    step('template_after_paste_video')
+    if not prep.combined then
+        local ap=step('template_prepare_audio')
+        check(ap.method=='clipboard' and not e.p.aafExports,'different time bases never mixed in AAF offset')
+        e.sim_select_all_and_copy();step('template_before_paste_audio');e.sim_paste()
+        check(step('template_audio_ready').ready,'separate audio correctly located')
+        step('template_after_paste_audio')
+    end
+    local sound=e.ep:GetItemListInTrack('audio',2)[1]
+    check(sound.start==origin+200-case.lead+case.shift and sound.finish==origin+200+(case.audioEnd or case.frames)+case.shift,'calculated sound endpoints before and after trim')
+    check(step('finish').verified and e.ep.fps==case.dst and e.tpl.fps==case.src and #e.p.timelines==2,'verified without changing rates or retaining temp timelines')
+    check(e.tpl.clips[1]:GetDuration()==76 and e.tpl.clips[4]:GetDuration()==84,'original source untouched')
+    reject(preview,'请勿重复生成','existing converted template not duplicated')
+    e.ep:DeleteClips({freeze},false)
+    check(preview().mode=='fill_freeze','existing converted template can be filled')
+end
+
+do
+    local e=make_env({fps=25,templateFps=24})
+    local src=e.ep:add_clip('video',1,0,200,'story',0,'剧情')
+    local function preview()
+        return e.api.preview({id='rate-guard',projectId='proj-1',args={path='C:/tmp/t.otio',
+            template={enabled=true,timelineId='tpl-id',audioMode='first_free'}}})
+    end
+    local function step(name) return e.api.step({projectId='proj-1',args={token='rate-guard',step=name}}) end
+    e.ep.position=45;preview()
+    e.ep.fps=30
+    reject(function() step('before_copy') end,'帧率已变化','rate changes after preview still stop')
+    e.ep.fps=25
+    step('before_copy');e.sim_copy_single(src,false);step('before_paste')
+    local freeze=e.sim_paste();step('after_paste');step('before_freeze')
+    freeze.frozen=true;freeze.source=45;step('freeze_ready')
+    step('before_duration');freeze.finish=279;step('verify_freeze')
+    e.tpl.fps=25
+    reject(function() step('template_prepare_video') end,'模板时间线帧率已变化','re-check source in its own clock')
+    step('abort_cleanup')
+    check(e.p.current==e.ep and #e.p.timelines==2,'unexpected template change cleans up the private copy')
+end
+
+do
+    local e=make_env({fps=24,templateFps=60})
+    e.ep:add_clip('video',1,0,200,'story',0,'剧情')
+    e.tpl:add_clip('video',3,8,1,'tiny',0,'一帧')
+    reject(function() e.api.preview({id='tiny',projectId='proj-1',args={path='C:/tmp/t.otio',
+        template={enabled=true,timelineId='tpl-id'}}}) end,'不足一帧','a source layer may not disappear silently')
 end
 print('PASS ' .. checks .. ' freeze template and audio track checks')

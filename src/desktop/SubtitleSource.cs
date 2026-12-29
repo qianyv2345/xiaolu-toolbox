@@ -39,14 +39,13 @@ namespace Xiaolu.Desktop {
         DateTime nextSnapshot;
         object[] tracks=new object[0];
         SubtitleCue[] cues=new SubtitleCue[0];
-        Dictionary<string,int> anchors=new Dictionary<string,int>();
         bool PreviewExists { get { return previewForm!=null&&!previewForm.IsDisposed; } }
         int Track { get { return preferences.SubtitleMode==1?preferences.SubtitleTrack:0; } }
         string Context { get { return projectId()+"|"+timelineId()+"|"+Track; } }
 
         internal void AttachSubtitles(ResolveBackend backend,Func<string> project,Func<string> timeline) {
             subtitleBackend=backend;projectId=project;timelineId=timeline;
-            sourceTimer.Tick+=async(s,e)=>await PollSubtitles();
+            sourceTimer.Tick+=async(s,e)=>await PollSubtitles(subtitleBackend.TrySubtitleRead);
             ResetSource();
         }
         void RefreshSourceMenu() {
@@ -78,17 +77,17 @@ namespace Xiaolu.Desktop {
         void ResetSource() {
             sourceTimer.Stop();sourceTimer.Interval=150;sourceVersion++;emptyReads=0;manualLine=-1;
             lastCue=null;nextSnapshot=DateTime.MinValue;
-            cues=new SubtitleCue[0];anchors.Clear();
+            cues=new SubtitleCue[0];playback=null;
             if(offlineLayout)return;
             if(subtitleBackend==null) {
-                if(Visible && preferences.SubtitleMode==2)monitor.Start();
+                if(WatchingScript && preferences.SubtitleMode==2)monitor.Start();
                 else monitor.Stop();
                 return;
             }
             if(context!=Context)tracks=new object[0];
             context=Context;
             usingOcr=false;monitor.Stop();
-            if((!Visible&&!PreviewVisible)||pickingRegion)return;
+            if(!WatchingScript||pickingRegion)return;
             if(preferences.SubtitleMode==2){
                 sourceHint="OCR v"+ocrModel;usingOcr=true;
                 ApplyMonitorStatus(new ScriptOcrStatus{State=ScriptWatchState.WaitingSubtitle,Message="正在启动 OCR…"});
@@ -116,6 +115,7 @@ namespace Xiaolu.Desktop {
                 currentStatus.Message == message) return;
             if (usingOcr) { monitor.Stop(); usingOcr = false; }
             lastCue = null;
+            playback = null;
             emptyReads = 0;
             nextSnapshot = DateTime.MinValue;
             sourceTimer.Interval = 600;
@@ -131,39 +131,44 @@ namespace Xiaolu.Desktop {
             UpdateWindowSizeAndPosition(true);
             bodyPanel.Invalidate();
         }
-        async Task PollSubtitles() {
-            if(reading||IsDisposed||(!Visible&&!PreviewVisible))return;
+        async Task PollSubtitles(Func<string,string,int,bool,Task<object>> read) {
+            if(reading||IsDisposed||!WatchingScript)return;
             if(context!=Context){tracks=new object[0];ResetSource();return;}
             if (String.IsNullOrEmpty(projectId()) || String.IsNullOrEmpty(timelineId())) {
                 ShowTrackUnavailable(!String.IsNullOrEmpty(projectId()));
                 return;
             }
             bool full=DateTime.UtcNow>=nextSnapshot;
-            if((usingOcr||emptyReads>0)&&!full)return;
+            bool clockOnly = ReaderVisible && playback != null && playback.DurationOnly && emptyReads >= 2;
+            if((usingOcr||emptyReads>0)&&!full&&!clockOnly)return;
             int version=sourceVersion;
             reading=true;
             try {
                 var elapsed=System.Diagnostics.Stopwatch.StartNew();
-                var data=await subtitleBackend.TrySubtitleRead(projectId(),timelineId(),Track,full);
+                var data=await read(projectId(),timelineId(),Track,full);
                 if(version!=sourceVersion||context!=Context||IsDisposed)return;
                 if(data==null){
-                    if (!subtitleBackend.IsRunning) ShowTrackUnavailable(false);
+                    if (subtitleBackend == null || !subtitleBackend.IsRunning) ShowTrackUnavailable(false);
                     return;
                 }
                 if(Data.Text(data,"projectId")!=projectId()||Data.Text(data,"timelineId")!=timelineId())return;
+                if (!full && clockOnly) { UpdateReaderFrame(data, null); return; }
                 if(full) {
                     tracks=Data.Items(Data.Get(data,"tracks"));
                     var fresh=SubtitleCue.Read(data);
+                    int start=Data.Number(data,"startFrame"),end=Data.Number(data,"endFrame",start);
+                    int fps;
+                    if(!Int32.TryParse(Data.Text(data,"timelineFrameRate").Split('.')[0],out fps))fps=25;
                     nextSnapshot=DateTime.UtcNow.AddMilliseconds(Math.Max(1800,elapsed.ElapsedMilliseconds*6));
                     if(fresh.Length==0) {
                         if(++emptyReads<2){
                             nextSnapshot=DateTime.UtcNow.AddMilliseconds(350);
-                            lastCue=null;
+                            lastCue=null;playback=null;
                             ApplyMonitorStatus(new ScriptOcrStatus{Native=true,Message="正在确认字幕轨…"});
                             return;
                         }
                         if(emptyReads==2 && PreviewExists)previewForm.ReconcileNativeProofs(SelectedEpisode,fresh);
-                        cues=fresh;anchors.Clear();
+                        cues=fresh;
                         if(preferences.SubtitleMode==0) {
                             SetSourceHint("无可用轨 · OCR v"+ocrModel);
                             if(!usingOcr){
@@ -175,6 +180,14 @@ namespace Xiaolu.Desktop {
                             SetSourceHint("ST · 空轨道");lastCue="empty";
                             ApplyMonitorStatus(new ScriptOcrStatus{Native=true,Message="所选字幕轨为空或不存在，请检查字幕来源"});
                         }
+                        // Prefer OCR when a usable region is configured. Only the reader
+                        // may fall back to relative duration, after two confirmed empty snapshots.
+                        if (ReaderVisible && (!usingOcr || savedRegion.Width < 16 || savedRegion.Height < 16 ||
+                            currentStatus.State == ScriptWatchState.MissingRuntime || currentStatus.State == ScriptWatchState.MissingScript)) {
+                            if (playback == null || playback.Start != start || playback.End != end)
+                                playback = new ScriptPlayback(scriptDoc, SelectedEpisode, fresh, new SubtitleFinding[0], start, end, fps);
+                            UpdateReaderFrame(data, null);
+                        } else playback = null;
                         return;
                     }
                     emptyReads=0;
@@ -183,33 +196,34 @@ namespace Xiaolu.Desktop {
                     bool enabled = number > 0 && number <= tracks.Length && Data.Bool(tracks[number-1], "enabled");
                     SetSourceHint(number > 0 && number <= tracks.Length
                         ? "ST" + number + (enabled ? " · 已连接" : " · 已停用") : "字幕轨");
-                    if(!fresh.Select(x=>x.Key).SequenceEqual(cues.Select(x=>x.Key))) {
+                    if(playback==null||playback.Start!=start||playback.End!=end||!fresh.Select(x=>x.Key).SequenceEqual(cues.Select(x=>x.Key))) {
+                        var doc=scriptDoc;
+                        string episode=SelectedEpisode;
                         var lines=EpisodeLines(SelectedEpisode);
-                        var hints=await Task.Run(()=>SubtitleAudit.LiveRows(lines,fresh)
-                            .Where(r=>r.Line!=null&&r.Actual!=null).GroupBy(r=>r.Cue.Key)
-                            .ToDictionary(g=>g.Key,g=>g.First().Line.LineIndex));
+                        var aligned=await Task.Run(()=>new ScriptPlayback(doc,episode,fresh,SubtitleAudit.LiveRows(lines,fresh),start,end,fps));
                         if(version!=sourceVersion||context!=Context||IsDisposed)return;
-                        anchors=hints;cues=fresh;lastCue=null;
+                        playback=aligned;cues=fresh;lastCue=null;
                         if(PreviewExists)previewForm.ReconcileNativeProofs(SelectedEpisode,fresh);
                     }
                 }
                 int frame=Data.Number(data,"frame");
                 var cue=cues.FirstOrDefault(c=>c.First<=frame&&frame<c.Last);
                 string key=cue==null?"":cue.Key;
-                if(key==lastCue)return;
+                if(key==lastCue){UpdateReaderFrame(data,cue);return;}
                 int anchor;
-                if(!anchors.TryGetValue(key,out anchor))anchor=-1;
+                if(playback==null||!playback.Anchors.TryGetValue(key,out anchor))anchor=-1;
                 if(manualLine>=0&&cue!=null){anchor=manualLine;manualLine=-1;}
                 var input=EpisodeLines(SelectedEpisode);
                 var status=await Task.Run(()=>ScriptTextInput.Match(cue==null?"":cue.Text,input,anchor,true));
                 if(version!=sourceVersion||context!=Context||IsDisposed)return;
                 status.Cue=cue;
                 lastCue=key;
-                ApplyMonitorStatus(status);
+                ApplyMonitorStatus(status, fromPlayhead:true);
+                UpdateReaderFrame(data,cue);
             } catch(Exception error) {
                 if(version!=sourceVersion||IsDisposed)return;
                 if(usingOcr){monitor.Stop();usingOcr=false;}
-                lastCue=null;emptyReads=0;nextSnapshot=DateTime.MinValue;
+                lastCue=null;emptyReads=0;nextSnapshot=DateTime.MinValue;playback=null;
                 SetSourceHint("ST · 重连中");
                 ApplyMonitorStatus(new ScriptOcrStatus{Native=true,State=ScriptWatchState.Error,Message=error.Message});
                 sourceTimer.Interval=950;

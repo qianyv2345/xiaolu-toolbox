@@ -107,7 +107,10 @@ namespace Xiaolu.Desktop {
                 return sb.ToString();
             }
             sb.AppendLine("执行模式："+Data.Text(plan,"modeLabel"));
-            sb.AppendLine("所选模板："+Data.Text(plan,"templateName")+"（视频 "+Data.Text(plan,"templateDurationFrames")+" 帧 / "+String.Format("{0:0.##}",Convert.ToDouble(Data.Get(plan,"templateDurationSeconds")??0))+" 秒）");
+            int sourceRate=Data.Number(plan,"templateFps"),targetRate=Data.Number(plan,"fps");
+            string rateNote=sourceRate>0&&targetRate>0&&sourceRate!=targetRate
+                ?sourceRate+" fps · "+Data.Text(plan,"templateSourceFrames")+" 帧 → "+targetRate+" fps · ":"视频 ";
+            sb.AppendLine("所选模板："+Data.Text(plan,"templateName")+"（"+rateNote+Data.Text(plan,"templateDurationFrames")+" 帧 / "+String.Format("{0:0.##}",Convert.ToDouble(Data.Get(plan,"templateDurationSeconds")??0))+" 秒）");
             sb.AppendLine("模板参考点："+Data.Text(plan,"anchorLabel"));
             sb.AppendLine("定格插入位置："+Data.Text(plan,"insertStartTimecode")+" → 目标视频轨 V"+Data.Text(plan,"targetVideoTrack")+"（"+Data.Text(plan,"durationFrames")+" 帧）");
             sb.AppendLine("片尾音效目标轨："+Data.Text(plan,"targetAudioTrackLabel"));

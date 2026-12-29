@@ -18,12 +18,37 @@ namespace Xiaolu.Desktop {
         internal string ZhClean = "";
         internal string EnClean = "";
         internal int LineIndex;
+        internal int SourceIndex = -1, SourceEnd = -1;
+    }
+
+    internal enum ScriptParagraphKind { Text, Episode, Scene, Location, Cast, Action, Speaker, Dialogue }
+
+    // Keep the original paragraphs independently of the condensed, bilingual proofing list.
+    internal sealed class ScriptParagraph {
+        internal readonly int Index;
+        internal readonly string Ep, Text;
+        internal ScriptParagraphKind Kind;
+        internal ScriptLine Dialogue;
+        bool english;
+        internal bool Translation { get { return english && Dialogue != null && Dialogue.Zh.Length != 0; } }
+        internal ScriptParagraph(int index, string ep, string text) {
+            Index = index; Ep = ep; Text = text;
+        }
+        internal void Link(ScriptLine line, bool isEnglish) {
+            Kind = ScriptParagraphKind.Dialogue;
+            Dialogue = line;
+            english = isEnglish;
+            if (line.SourceIndex < 0 || !isEnglish) line.SourceIndex = Index;
+            line.SourceEnd = Index;
+        }
     }
 
     internal sealed class ScriptDocument {
+        internal const string Preface = "剧本前言";
         internal string FilePath = "";
         internal readonly List<string> Episodes = new List<string>();
         internal readonly List<ScriptLine> Lines = new List<ScriptLine>();
+        internal readonly List<ScriptParagraph> Paragraphs = new List<ScriptParagraph>();
     }
 
     internal enum ScriptMatchMode {
@@ -59,7 +84,16 @@ namespace Xiaolu.Desktop {
         static readonly Regex TimelineTrailingVersionGuardRegex = new Regex(
             @"(?:版|稿|轮|次|ver|v)\s*[0-9]+$",
             RegexOptions.IgnoreCase | RegexOptions.Compiled);
-        static readonly Regex SceneNumberRegex = new Regex(@"^\d+\s*[-－—\.]\s*\d+(?:\s|$|[A-Za-z\u4e00-\u9fff])", RegexOptions.Compiled);
+        static readonly Regex SceneNumberRegex = new Regex(@"^(?:场\s*[：:]\s*)?\d+\s*[-－—\.]\s*\d+(?:\s|$|[A-Za-z\u4e00-\u9fff])", RegexOptions.Compiled);
+        // A single 景 can also be a character name. Require a location and a separate time/interior marker.
+        const string SceneTime = @"(?:日|夜|晨|昏|清晨|凌晨|白天|深夜|夜晚|傍晚|黄昏|黎明)";
+        const string SceneSeparator = @"[\s/／·\-]*";
+        static readonly Regex SceneLocationRegex = new Regex(
+            @"^景\s*[：:]\s*\S.*[\s（(·/／\-](?:" + SceneTime + SceneSeparator + @"[内外]|[内外]" + SceneSeparator + SceneTime + @")[）)]?$",
+            RegexOptions.Compiled);
+        static readonly Regex LocationLabel = new Regex(@"^景\s*[：:]", RegexOptions.Compiled);
+        static readonly Regex CastHeader = new Regex(@"^(?:人物|角色|出场人物|主要人物|CHARACTERS?)\s*[：:]", RegexOptions.Compiled | RegexOptions.IgnoreCase);
+        static readonly Regex SceneLabel = new Regex(@"^(?:场景\s*\d+|(?:场景|场次|分场|SCENE\s+\d+|INT\.|EXT\.|INT/EXT\.)\s*[：:])", RegexOptions.Compiled | RegexOptions.IgnoreCase);
         static readonly Regex NonDialogueHeaderRegex = new Regex(
             @"^(?:人物|角色|出场人物|主要人物|人物小传|人物介绍|人物关系|人物性格|说话方式|身份|年龄|族裔|身高|身形|外貌|标签|性格|核心需求|代表台词|音色|声线|中文原名|中文备选|英文|西班牙文|葡萄牙文|日文|韩文|场景|分镜|闪回|回忆|时间|地点|道具|服装|妆造|字幕|花字|屏幕字|画面文字|字幕条|后期|音效|音乐|BGM|配乐|转场|画面|镜头|景别|机位|提示|备注|附注|剧名|片名|标题|集数|编剧|导演|简介|梗概|大纲|分场|场次|PO|卡点|时长|字数|INT\.|EXT\.|INT/EXT\.|SCENE\s+\d+|CHARACTERS?|SETTING|TITLE|SUBTITLE|CAPTION|ON[\s\-]?SCREEN(?:\s*TEXT)?|SCREEN\s*TEXT|IDENTITY|PERSONALITY|SPEECH\s*STYLE|AGE|SFX|NOTE)\s*[：:]",
             RegexOptions.IgnoreCase | RegexOptions.Compiled);
@@ -186,8 +220,11 @@ namespace Xiaolu.Desktop {
             bool sawEpisodeHeading = false;
             string pendingSpeaker = "";
             string pendingTag = "";
+            ScriptParagraph pendingName = null;
+            int sceneStart = 0;
 
-            foreach (string line in normalizedLines) {
+            for (int i = 0; i < normalizedLines.Count; i++) {
+                string line = normalizedLines[i];
                 int epNum;
                 string epLabel;
                 if (TryParseEpisodeHeading(line, out epNum, out epLabel)) {
@@ -196,14 +233,22 @@ namespace Xiaolu.Desktop {
                     currentEpNum = epNum;
                     pendingSpeaker = "";
                     pendingTag = "";
+                    sceneStart = doc.Lines.Count;
                     if (episodeSeen.Add(currentEp)) doc.Episodes.Add(currentEp);
+                    doc.Paragraphs.Add(new ScriptParagraph(i, currentEp, line) { Kind = ScriptParagraphKind.Episode });
                     continue;
                 }
 
-                // Skip title/bio/synopsis sections before Episode 1 when the script is episodic.
+                string effectiveEp = sawEpisodeHeading ? currentEp : hasEpisodeHeadings ? ScriptDocument.Preface : "未分集";
+                var paragraph = new ScriptParagraph(i, effectiveEp, line);
+                doc.Paragraphs.Add(paragraph);
+                // Keep the title, biographies and synopsis in the reader only.
                 if (hasEpisodeHeadings && !sawEpisodeHeading) continue;
 
-                if (IsNonDialogueLine(line)) {
+                paragraph.Kind = ClassifyParagraph(normalizedLines, i);
+                if (paragraph.Kind != ScriptParagraphKind.Text) {
+                    if (paragraph.Kind == ScriptParagraphKind.Scene || paragraph.Kind == ScriptParagraphKind.Location)
+                        sceneStart = doc.Lines.Count;
                     // Stage directions inside split-line dialogue keep pendingSpeaker alive and may carry a tag.
                     if (pendingSpeaker != "" && PureBracketLineRegex.IsMatch(line)) {
                         string inner = line.Length >= 2 ? line.Substring(1, line.Length - 2).Trim() : "";
@@ -216,8 +261,9 @@ namespace Xiaolu.Desktop {
                     continue;
                 }
 
-                string effectiveEp = sawEpisodeHeading ? currentEp : "未分集";
                 int effectiveEpNum = sawEpisodeHeading ? currentEpNum : 0;
+                // Only dialogue within the same scene can be the other half of a bilingual pair.
+                ScriptLine previous = doc.Lines.Count > sceneStart ? doc.Lines[doc.Lines.Count - 1] : null;
 
                 int colon = FindSpeakerColon(line);
                 if (colon <= 0) {
@@ -227,13 +273,17 @@ namespace Xiaolu.Desktop {
                         string body = StripLeadingTagBrackets(line, ref useTag);
                         pendingSpeaker = "";
                         pendingTag = "";
-                        if (body.Length > 0) AddDialogueLine(doc, effectiveEp, effectiveEpNum, useSpeaker, useTag, body);
+                        if (body.Length > 0) AddDialogueLine(doc, paragraph, effectiveEpNum, useSpeaker, useTag, body, previous);
+                        if (paragraph.Dialogue != null) pendingName.Kind = ScriptParagraphKind.Speaker;
                         continue;
                     }
-                    if (TryAttachStandaloneEnglishLine(doc.Lines, line, effectiveEp)) continue;
+                    if (TryAttachStandaloneEnglishLine(previous, line, effectiveEp)) {
+                        paragraph.Link(previous, true);
+                        continue;
+                    }
                     string bracketTag, bracketBody;
                     if (TryParseLeadingTagOnlyLine(line, out bracketTag, out bracketBody)) {
-                        AddDialogueLine(doc, effectiveEp, effectiveEpNum, "", bracketTag, bracketBody);
+                        AddDialogueLine(doc, paragraph, effectiveEpNum, "", bracketTag, bracketBody, previous);
                         continue;
                     }
                     if (LooksLikeSplitLineSpeaker(line)) {
@@ -242,6 +292,7 @@ namespace Xiaolu.Desktop {
                         if (sp.Length > 0 || tg != "") {
                             pendingSpeaker = sp;
                             pendingTag = tg;
+                            pendingName = paragraph;
                         }
                     }
                     continue;
@@ -259,10 +310,18 @@ namespace Xiaolu.Desktop {
                 if (bodyPart.Length == 0) continue;
                 if (String.IsNullOrEmpty(tag)) tag = "开口";
 
-                AddDialogueLine(doc, effectiveEp, effectiveEpNum, speaker, tag, bodyPart);
+                // A standalone Latin name must not absorb the next Chinese line
+                // when that line has its own explicitly labelled translation.
+                if (previous != null && previous.Zh.Length == 0 && previous.Speaker == speaker &&
+                    line[colon] == '：' && i + 1 < normalizedLines.Count &&
+                    previous.SourceEnd == i - 1 && normalizedLines[i - 1].StartsWith(speakerPart + "：", StringComparison.Ordinal) &&
+                    normalizedLines[i + 1].StartsWith(speakerPart + ":", StringComparison.Ordinal) &&
+                    ContainsHanzi(bodyPart) && IsEnglishBody(normalizedLines[i + 1].Substring(speakerPart.Length + 1)))
+                    previous = null;
+                AddDialogueLine(doc, paragraph, effectiveEpNum, speaker, tag, bodyPart, previous);
             }
 
-            if (doc.Episodes.Count == 0 && doc.Lines.Count > 0) {
+            if (doc.Episodes.Count == 0 && doc.Paragraphs.Count > 0) {
                 doc.Episodes.Add("未分集");
             }
             return doc;
@@ -288,46 +347,37 @@ namespace Xiaolu.Desktop {
             return ContainsHanzi(line) || ContainsLatinLetter(line);
         }
 
-        static void AddDialogueLine(ScriptDocument doc, string ep, int epNum, string speaker, string tag, string body) {
+        static bool IsEnglishBody(string body) {
+            string clean = CleanForMatch(body);
+            return ContainsLatinLetter(clean) && !ContainsHanzi(clean);
+        }
+
+        static void AddDialogueLine(ScriptDocument doc, ScriptParagraph paragraph, int epNum, string speaker, string tag, string body, ScriptLine prev) {
+            string ep = paragraph.Ep;
             string bodyClean = CleanForMatch(body);
             string langCheck = bodyClean.Length > 0 ? bodyClean : body;
             bool hasHanzi = ContainsHanzi(langCheck);
             bool hasLatin = ContainsLatinLetter(langCheck);
             if (!hasHanzi && !hasLatin) return;
 
-            ScriptLine prev = doc.Lines.Count > 0 ? doc.Lines[doc.Lines.Count - 1] : null;
-            if (hasHanzi) {
-                if (prev != null && prev.Ep == ep && prev.Zh.Length == 0 && prev.En.Length > 0 && SpeakersCompatible(prev.Speaker, speaker)) {
-                    prev.Zh = body;
-                    prev.ZhClean = bodyClean;
-                    if (prev.Speaker.Length == 0 && speaker.Length > 0) prev.Speaker = speaker;
-                    if (prev.Tag == "开口" && tag != "开口") prev.Tag = tag;
-                    return;
-                }
-                doc.Lines.Add(new ScriptLine {
-                    Ep = ep, EpNumber = epNum, Speaker = speaker, Tag = tag,
-                    Zh = body, En = "", ZhClean = bodyClean, EnClean = "",
-                    LineIndex = doc.Lines.Count
-                });
+            bool pair = prev != null && prev.Ep == ep &&
+                (hasHanzi ? prev.Zh.Length == 0 && prev.En.Length > 0 : prev.En.Length == 0 && prev.Zh.Length > 0) &&
+                SpeakersCompatible(prev.Speaker, speaker);
+            var target = prev;
+            if (!pair) {
+                target = new ScriptLine { Ep = ep, EpNumber = epNum, Speaker = speaker, Tag = tag, LineIndex = doc.Lines.Count };
+                doc.Lines.Add(target);
             } else {
-                if (prev != null && prev.Ep == ep && prev.Zh.Length > 0 && prev.En.Length == 0 && SpeakersCompatible(prev.Speaker, speaker)) {
-                    prev.En = body;
-                    prev.EnClean = bodyClean;
-                    if (prev.Tag == "开口" && tag != "开口") prev.Tag = tag;
-                    return;
-                }
-                doc.Lines.Add(new ScriptLine {
-                    Ep = ep, EpNumber = epNum, Speaker = speaker, Tag = tag,
-                    Zh = "", En = body, ZhClean = "", EnClean = bodyClean,
-                    LineIndex = doc.Lines.Count
-                });
+                if (hasHanzi && target.Speaker.Length == 0 && speaker.Length > 0) target.Speaker = speaker;
+                if (target.Tag == "开口" && tag != "开口") target.Tag = tag;
             }
+            if (hasHanzi) { target.Zh = body; target.ZhClean = bodyClean; }
+            else { target.En = body; target.EnClean = bodyClean; }
+            paragraph.Link(target, !hasHanzi);
         }
 
-        static bool TryAttachStandaloneEnglishLine(List<ScriptLine> lines, string line, string ep) {
-            if (lines.Count == 0) return false;
-            var prev = lines[lines.Count - 1];
-            if (prev.Ep != ep || prev.Zh.Length == 0 || prev.En.Length > 0) return false;
+        static bool TryAttachStandaloneEnglishLine(ScriptLine prev, string line, string ep) {
+            if (prev == null || prev.Ep != ep || prev.Zh.Length == 0 || prev.En.Length > 0) return false;
             if (ContainsHanzi(line) || !ContainsLatinLetter(line)) return false;
             if (IsAllUpperDirection(line)) return false;
             string tag = prev.Tag;
@@ -478,26 +528,32 @@ namespace Xiaolu.Desktop {
             return total + section + current;
         }
 
-        internal static bool IsNonDialogueLine(string line) {
-            if (String.IsNullOrWhiteSpace(line)) return true;
+        static ScriptParagraphKind ClassifyParagraph(List<string> lines, int index) {
+            string line = lines[index];
             char first = line[0];
             if (first == '△' || first == '▲' || first == '※' || first == '★' || first == '☆' ||
                 first == '◆' || first == '◇' || first == '●' || first == '○' ||
                 first == '【' || first == '[' || first == '［' || first == '#') {
-                return true;
+                return ScriptParagraphKind.Action;
             }
             if (line.StartsWith("//", StringComparison.Ordinal) || line.StartsWith("/*", StringComparison.Ordinal) ||
                 line.StartsWith("---", StringComparison.Ordinal) || line.StartsWith("===", StringComparison.Ordinal)) {
-                return true;
+                return ScriptParagraphKind.Action;
             }
-            if (SceneNumberRegex.IsMatch(line) || SceneChineseHeaderRegex.IsMatch(line) ||
-                NonDialogueHeaderRegex.IsMatch(line) || NonDialoguePrefixNoColonRegex.IsMatch(line)) {
-                return true;
-            }
+            if (SceneNumberRegex.IsMatch(line) || SceneChineseHeaderRegex.IsMatch(line) || SceneLabel.IsMatch(line))
+                return ScriptParagraphKind.Scene;
+            if (CastHeader.IsMatch(line)) return ScriptParagraphKind.Cast;
+            if (first == '景' && (SceneLocationRegex.IsMatch(line) ||
+                (index > 0 && index + 1 < lines.Count && LocationLabel.IsMatch(line) &&
+                SceneNumberRegex.IsMatch(lines[index - 1]) && CastHeader.IsMatch(lines[index + 1]) &&
+                line.IndexOfAny(new[] { '。', '？', '！', '!', '?', '…' }) < 0)))
+                return ScriptParagraphKind.Location;
+            if (NonDialogueHeaderRegex.IsMatch(line) || NonDialoguePrefixNoColonRegex.IsMatch(line))
+                return ScriptParagraphKind.Action;
             if (PureBracketLineRegex.IsMatch(line) && FindSpeakerColon(line) < 0) {
-                if (AllParenGroupsRegex.Replace(line, "").Trim().Length == 0) return true;
+                if (AllParenGroupsRegex.Replace(line, "").Trim().Length == 0) return ScriptParagraphKind.Action;
             }
-            return false;
+            return ScriptParagraphKind.Text;
         }
 
         static int FindSpeakerColon(string line) {

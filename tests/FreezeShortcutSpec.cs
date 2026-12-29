@@ -221,6 +221,10 @@ internal static class FreezeShortcutSpec {
             // Template preview & summary formatting checks
             string previewText=FreezeTemplateConfig.FormatPreview(Data.Map("timeline","36","timecode","00:00:30:00","candidates",new object[]{"V3 / 36-4.mp4"},"mode","full","modeLabel","全自动生成片尾","templateName","定帧模板","templateDurationFrames",76,"templateDurationSeconds",3.17,"anchorLabel","自动","insertStartTimecode","00:00:52:13","targetVideoTrack",1,"durationFrames",76,"targetAudioTrackLabel","A8 · END_SFX","templateAudioLeadFrames",8,"audioOffsetFrames",-8,"willCreateAudioTrack",true,"expectedNewClips",5,"expectedEndTimecode","00:00:55:17"),"山海经");
             Check(previewText.Contains("全自动生成片尾")&&previewText.Contains("A8 · END_SFX")&&previewText.Contains("提前 8 帧")&&previewText.Contains("需新建音轨：是"),"preview text formats all required template fields");
+            string differentRate=FreezeTemplateConfig.FormatPreview(Data.Map("mode","full","templateFps",24,"fps",25,"templateSourceFrames",76,
+                "templateDurationFrames",79,"templateDurationSeconds",3.16,"durationFrames",50,"targetVideoTrack",1,"audioOffsetFrames",-8),"");
+            Check(differentRate.Contains("24 fps · 76 帧 → 25 fps · 79 帧")&&differentRate.Contains("V1（50 帧）")&&differentRate.Contains("提前 8 帧"),
+                "converted template duration, manual freeze duration, and target audio offset are distinct");
             // Save failure rollback for template config
             using(var locked=new FileStream(Settings.FilePath,FileMode.Open,FileAccess.Read,FileShare.None))
                 Reject(()=>owner.SaveFreezeConfiguration("fixture-b",6m,Keys.Control|Keys.Alt|Keys.F,profileDirectory,tplA,true));

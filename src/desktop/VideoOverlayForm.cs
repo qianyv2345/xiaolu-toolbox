@@ -38,7 +38,7 @@ namespace Xiaolu.Desktop {
         }
         delegate Task<object> OverlayCommand(string action,object args);
 
-        internal Form CreateVideoOverlayDialog(Func<string,string,object,Task<object>> submit=null){
+        internal Form CreateVideoOverlayDialog(Func<string,string,object,Task<object>> submit=null,int refreshInterval=5000){
             var selected=Chosen().OrderBy(t=>t.Name,new NaturalComparer()).ToList();
             string project=CurrentId;
             if(submit==null)submit=Backend.Call;
@@ -69,7 +69,7 @@ namespace Xiaolu.Desktop {
             var mediaClose=UI.Button("关闭",(s,e)=>dialog.Close(),100);
             var markerClose=UI.Button("关闭",(s,e)=>dialog.Close(),100);
             var overlayMarker=BuildFusionOverlayPage(dialog,markerPage,selected,call,mediaTab,markerClose);
-            BuildMediaOverlayPage(dialog,mediaPage,selected,call,video,image,markerTab,mediaClose,overlayMarker);
+            BuildMediaOverlayPage(dialog,mediaPage,selected,call,video,image,markerTab,mediaClose,overlayMarker,refreshInterval);
             Action<bool> selectMarker=marker=>{
                 mediaTab.Active=!marker;markerTab.Active=marker;
                 mediaPage.Visible=!marker;markerPage.Visible=marker;
@@ -82,7 +82,7 @@ namespace Xiaolu.Desktop {
             selectMarker(false);StyleDialog(dialog);return dialog;
         }
         void BuildMediaOverlayPage(Form dialog,Panel page,List<Timeline> selected,OverlayCommand call,SoftCheckBox video,
-            SoftCheckBox image,SoftButton markerTab,SoftButton close,Func<FusionSelection> overlayMarker){
+            SoftCheckBox image,SoftButton markerTab,SoftButton close,Func<FusionSelection> overlayMarker,int refreshInterval){
             var layout=UI.Stack(page,48,48,48,48,0,48,55,54);
             layout.Padding=Padding.Empty;
             var directory=UI.Text();directory.Name="OverlayDirectory";
@@ -110,23 +110,34 @@ namespace Xiaolu.Desktop {
             bool running=false,readingDirectory=false,expanded=false;
             var preview=UI.Button("检查并预览",null,140);preview.Name="OverlayPreview";
             var apply=UI.Button("执行素材上轨",null,160,true);apply.Name="OverlayApply";
+            var refreshButton=UI.Button("刷新",null,94);refreshButton.Name="OverlayRefresh";refreshButton.Icon=Icons.Refresh;
+            var automatic=new SoftCheckBox{Name="OverlayAutoRefresh",Text="自动刷新，全部匹配后上轨",AutoSize=true};
+            var timer=new Timer{Interval=refreshInterval};
+            var stableFor=new System.Diagnostics.Stopwatch();
+            OverlayDownloadBatch previous=null;
+            bool autoChecking=false,closing=false;
+            int scanVersion=0;
+            var tips=new ToolTip();
+            tips.SetToolTip(refreshButton,"重新扫描目录，保留手动指定的文件，重新检查下载状态");
+            tips.SetToolTip(automatic,"每 5 秒刷新，文件稳定且通过检查后执行一次。不同帧率按时长换算。取消勾选可停止等待。");
             var status=new Label{Name="OverlayStatus",Dock=DockStyle.Fill,AutoEllipsis=true};
             var withMarker=new SoftCheckBox{Name="OverlayWithMarker",Text="同时铺 AI 标记",AutoSize=true};
             var details=UI.Button("轨道设置 ▸",null,120);
             details.Name="OverlayTrackSettings";details.Ghost=true;
             var videoPosition=UI.Row(UI.Label("视频位置",88),mode,trackLabel,track);
             var imagePosition=UI.Row(UI.Label("图片位置",88),imageMode,imageTrackLabel,imageTrack);
-            Func<OverlayRow,bool> matched=item=>(!video.Checked||item.Video!="")&&(!image.Checked||item.Image!="");
+            Func<OverlayRow,bool> matched=item=>(!video.Checked||(item.Video!=""&&item.VideoIssue==""))&&
+                (!image.Checked||(item.Image!=""&&item.ImageIssue==""));
             Action<DataGridViewRow> refresh=row=>{
                 var item=(OverlayRow)row.Tag;
                 row.Cells[1].Value=video.Checked?(item.Video==""?"未选择":Path.GetFileName(item.Video)):"未启用";
                 row.Cells[2].Value=image.Checked?(item.Image==""?"未选择":Path.GetFileName(item.Image)):"未启用";
                 row.Cells[1].ToolTipText=item.Video;row.Cells[2].ToolTipText=item.Image;
                 if(!video.Checked&&!image.Checked)row.Cells[4].Value="请选择素材类型";
-                else if(matched(item))row.Cells[4].Value="待预览";
+                else if(matched(item))row.Cells[4].Value=automatic.Checked?"已匹配":"待预览";
                 else row.Cells[4].Value=String.Join("；",new[]{
-                    video.Checked&&item.Video==""?(item.VideoIssue==""?"缺视频":item.VideoIssue):"",
-                    image.Checked&&item.Image==""?(item.ImageIssue==""?"缺图片":item.ImageIssue):""
+                    video.Checked?(item.VideoIssue!=""?item.VideoIssue:item.Video==""?"缺视频":""):"",
+                    image.Checked?(item.ImageIssue!=""?item.ImageIssue:item.Image==""?"缺图片":""):""
                 }.Where(message=>message!=""));
                 row.Cells[4].ToolTipText=Convert.ToString(row.Cells[4].Value);
             };
@@ -146,36 +157,72 @@ namespace Xiaolu.Desktop {
                 else status.Text="已匹配 "+ready+" / "+selected.Count+" 条。选中缺素材的行，手动指定对应文件。";
             };
             Action update=null;
+            Func<int,OverlayDownloadBatch,Task> autoSubmit=null;
+            Func<Task<OverlayDownloadBatch>> scan=()=>{
+                string root=directory.Text.Trim();
+                bool useVideo=video.Checked,useImage=image.Checked,ordered=matching.SelectedIndex==1,checkMovie=automatic.Checked;
+                var choices=grid.Rows.Cast<DataGridViewRow>().Select(row=>{
+                    var item=(OverlayRow)row.Tag;
+                    return new OverlayDownloadBatch.Choice{Name=item.Timeline.Name,
+                        Video=item.ManualVideo?item.Video:"",Image=item.ManualImage?item.Image:sharedImage};
+                }).ToArray();
+                return Task.Run(()=>new OverlayDownloadBatch(root,choices,useVideo,useImage,ordered,checkMovie));
+            };
+            Func<int,bool> current=version=>!closing&&!dialog.IsDisposed&&!dialog.Disposing&&version==scanVersion;
+            Action<OverlayDownloadBatch> display=batch=>{
+                foreach(DataGridViewRow row in grid.Rows){
+                    var item=(OverlayRow)row.Tag;
+                    var found=batch.Rows[row.Index];
+                    if(video.Checked){item.Video=found.Video;item.VideoIssue=found.VideoIssue;}
+                    if(image.Checked){item.Image=found.Image;item.ImageIssue=found.ImageIssue;}
+                    refresh(row);
+                }
+            };
             Func<Task> match=async()=>{
                 string root=directory.Text.Trim();
-                if(running||readingDirectory||root==""||(!video.Checked&&!image.Checked))return;
-                invalidate();readingDirectory=true;update();
+                if(running||readingDirectory||closing||root==""||(!video.Checked&&!image.Checked))return;
+                timer.Stop();
+                int version=++scanVersion;
+                OverlayDownloadBatch ready=null;
+                if(!automatic.Checked)invalidate();
+                readingDirectory=true;update();
                 try{
-                    status.Text="正在读取素材目录…";
-                    var all=await Task.Run(()=>Directory.GetFiles(root));
-                    if(dialog.IsDisposed)return;
+                    if(!automatic.Checked||previous==null)status.Text="正在读取素材目录…";
+                    var batch=await scan();
+                    if(!current(version))return;
                     matchedDirectory=root;
-                    foreach(bool isImage in new[]{false,true}){
-                        if(isImage?!image.Checked:!video.Checked)continue;
-                        var files=all.Where(f=>(isImage?OverlayMatching.ImageExtensions:OverlayMatching.Extensions).Contains(Path.GetExtension(f),StringComparer.OrdinalIgnoreCase))
-                            .OrderBy(Path.GetFileName,new NaturalComparer()).ToArray();
-                        bool shared=isImage&&sharedImage!="";
-                        bool order=matching.SelectedIndex==1;
-                        bool countOK=shared||!order||(files.Length==selected.Count&&selected.Select(t=>t.Name).Distinct(StringComparer.OrdinalIgnoreCase).Count()==selected.Count);
-                        foreach(DataGridViewRow row in grid.Rows){
-                            var item=(OverlayRow)row.Tag;
-                            if(isImage?item.ManualImage:item.ManualVideo)continue;
-                            var found=shared?new[]{sharedImage}:!countOK?new string[0]:order?new[]{files[row.Index]}:OverlayMatching.Candidates(item.Timeline.Name,files,isImage);
-                            string type=isImage?"图片":"视频";
-                            string issue=!countOK?type+"无法按顺序匹配":found.Length>1?type+"有多个候选":found.Length==0?"未匹配到"+type:"";
-                            if(isImage){item.Image=found.Length==1?found[0]:"";item.ImageIssue=issue;}
-                            else{item.Video=found.Length==1?found[0]:"";item.VideoIssue=issue;}
-                        }
+                    display(batch);
+                    if(!automatic.Checked)showMatchingStatus();
+                    else{
+                        bool same=batch.SameFiles(previous);
+                        if(!same)stableFor.Restart();
+                        previous=batch;
+                        if(same&&stableFor.ElapsedMilliseconds>=refreshInterval)ready=batch;
+                        else status.Text="自动刷新中 · 已匹配 "+batch.Rows.Count(r=>r.Ready)+" / "+selected.Count+
+                            (batch.Ready?" 条，正在确认下载完成。":" 条，每 5 秒检查一次。")+
+                            "文件稳定后自动上轨，取消勾选可停止。";
                     }
-                    foreach(DataGridViewRow row in grid.Rows)refresh(row);
-                    showMatchingStatus();
-                }catch(Exception error){if(!dialog.IsDisposed)status.Text=error.Message;}
-                finally{readingDirectory=false;if(!dialog.IsDisposed)update();}
+                }catch(Exception error){
+                    if(!current(version))return;
+                    previous=null;
+                    foreach(DataGridViewRow row in grid.Rows){
+                        var item=(OverlayRow)row.Tag;
+                        if(video.Checked)item.VideoIssue="目录读取失败";
+                        if(image.Checked)item.ImageIssue="目录读取失败";
+                        refresh(row);
+                    }
+                    status.Text=(automatic.Checked?"目录暂不可用，5 秒后重试。":"")+error.Message;
+                }finally{readingDirectory=false;if(!closing&&!dialog.IsDisposed)update();}
+                if(!current(version)||!automatic.Checked)return;
+                if(ready==null){
+                    // A Windows timer may fire slightly early. Do not repeat the
+                    // full wait or let repeated manual refreshes bypass it.
+                    int remaining=previous!=null&&previous.Ready
+                        ?refreshInterval-(int)Math.Min(refreshInterval,stableFor.ElapsedMilliseconds):refreshInterval;
+                    timer.Interval=Math.Max(50,remaining);
+                    timer.Start();
+                }
+                else await autoSubmit(version,ready);
             };
             var browse=UI.Button("选择目录",async(s,e)=>{
                 try{
@@ -185,7 +232,7 @@ namespace Xiaolu.Desktop {
             },122);
             var rematch=UI.Button("匹配目录",async(s,e)=>await match(),116);
             Action<bool> manual=isImage=>{
-                if(grid.SelectedRows.Count!=1||running||readingDirectory)return;
+                if(grid.SelectedRows.Count!=1||running||readingDirectory||automatic.Checked)return;
                 var extensions=isImage?OverlayMatching.ImageExtensions:OverlayMatching.Extensions;
                 try{
                     string type=isImage?"图片":"视频";
@@ -213,20 +260,23 @@ namespace Xiaolu.Desktop {
             var selectedLabel=UI.Label("选中行",165);
             selectedLabel.AutoEllipsis=true;
             update=()=>{
-                bool idle=!running&&!readingDirectory;
+                bool idle=!running&&!readingDirectory&&!automatic.Checked;
                 withMarker.Enabled=idle&&video.Checked;
                 bool hasType=video.Checked||image.Checked;
                 bool hasFolder=!String.IsNullOrWhiteSpace(directory.Text);
                 bool hasRow=grid.SelectedRows.Count==1;
                 browse.Enabled=directory.Enabled=video.Enabled=image.Enabled=matching.Enabled=details.Enabled=idle;
                 rematch.Enabled=idle&&hasFolder&&hasType;
+                refreshButton.Enabled=!running&&!readingDirectory&&hasFolder&&hasType;
+                automatic.Enabled=automatic.Checked?(!running||autoChecking):idle&&hasFolder&&video.Checked;
                 manualVideo.Enabled=idle&&video.Checked&&hasRow;
                 manualImage.Enabled=idle&&image.Checked&&hasRow;
                 manualVideo.Visible=video.Checked;manualImage.Visible=commonImage.Visible=image.Checked;
                 commonImage.Enabled=idle&&image.Checked;
                 preview.Enabled=idle&&hasType&&grid.Rows.Cast<DataGridViewRow>().All(r=>matched((OverlayRow)r.Tag));
                 apply.Enabled=idle&&token!="";
-                close.Enabled=markerTab.Enabled=idle;
+                close.Enabled=!running;
+                markerTab.Enabled=idle;
                 details.Text=expanded?"轨道设置 ▾":"轨道设置 ▸";
                 float trackRowHeight=UI.RowHeight(dialog,48);
                 layout.RowStyles[2].Height=expanded&&video.Checked?trackRowHeight:0;
@@ -246,6 +296,8 @@ namespace Xiaolu.Desktop {
             video.CheckedChanged+=async(s,e)=>{refreshOptions();if(video.Checked)await match();};
             image.CheckedChanged+=async(s,e)=>{refreshOptions();if(image.Checked)await match();};
             directory.TextChanged+=(s,e)=>{
+                if(automatic.Checked)automatic.Checked=false;
+                scanVersion++;
                 sharedImage=matchedDirectory="";
                 foreach(DataGridViewRow row in grid.Rows){
                     var item=(OverlayRow)row.Tag;
@@ -261,8 +313,7 @@ namespace Xiaolu.Desktop {
             details.Click+=(s,e)=>{expanded=!expanded;update();};
             grid.SelectionChanged+=(s,e)=>update();
             grid.CellDoubleClick+=(s,e)=>{if(e.RowIndex>=0&&(e.ColumnIndex==1||e.ColumnIndex==2))manual(e.ColumnIndex==2);};
-            preview.Click+=async(s,e)=>{
-                if(!preview.Enabled)return;
+            Func<Task> checkPlan=async()=>{
                 invalidate();running=true;update();
                 try{
                     bool joint=video.Checked&&withMarker.Checked;
@@ -285,12 +336,18 @@ namespace Xiaolu.Desktop {
                     var args=Data.Map("mappings",mappings.ToArray(),"binBaseName",baseName);
                     if(joint)Data.Obj(args)["marker"]=markerSelection.PreviewArgs();
                     var result=await call("video_overlay_preview",args);
+                    if(closing||dialog.IsDisposed)return;
                     markerPlan=Data.Get(result,"marker");
                     var markers=Data.Items(Data.Get(markerPlan,"rows")).ToDictionary(x=>Data.Text(x,"id"));
                     var plans=Data.Items(Data.Get(result,"rows")).ToLookup(x=>Data.Text(x,"id"));
                     foreach(var pair in byId){
                         var row=pair.Value;
                         var entries=plans[pair.Key].ToArray();
+                        if(entries.Length!=(video.Checked?1:0)+(image.Checked?1:0)||
+                            entries.Count(x=>Data.Text(x,"kind")=="video")!=(video.Checked?1:0)||
+                            entries.Count(x=>Data.Text(x,"kind")=="image")!=(image.Checked?1:0)||
+                            entries.Any(x=>Data.Number(x,"track")<1||Data.Number(x,"duration")<1))
+                            throw new InvalidOperationException("未收到完整的素材上轨计划，请重新预览。");
                         var tracks=entries.Select(x=>(Data.Text(x,"kind")=="image"?"图片":"视频")+" V"+Data.Number(x,"track")+(Data.Bool(x,"newTrack")?"（新建）":"")).ToList();
                         string info="覆盖 "+Data.Number(entries[0],"duration")+" 帧，保留原音轨";
                         if(joint){
@@ -307,10 +364,12 @@ namespace Xiaolu.Desktop {
                         row.Cells[4].Value=row.Cells[4].ToolTipText=info;
                     }
                     token=Data.Text(result,"token");
+                    if(String.IsNullOrWhiteSpace(token))throw new InvalidOperationException("没有收到预览凭据，请重新预览。");
                     status.Text=(joint?"预览完成。每集上轨后立即补标，再处理下一集。":"预览完成。")+"执行时新建素材目录："+Data.Text(result,"folder");
-                }catch(Exception error){status.Text=error.Message;}
-                finally{running=false;update();}
+                }catch(Exception error){token="";if(!closing&&!dialog.IsDisposed)status.Text=error.Message;}
+                finally{running=false;if(!closing&&!dialog.IsDisposed)update();}
             };
+            preview.Click+=async(s,e)=>{if(preview.Enabled)await checkPlan();};
             Action markPending=()=>{
                 foreach(var row in byId.Values){
                     var entry=(OverlayRow)row.Tag;
@@ -343,8 +402,8 @@ namespace Xiaolu.Desktop {
                 if(!byId.TryGetValue(Data.Text(value,"timelineId"),out row))return;
                 status.Text=Data.Number(value,"index")+" / "+Data.Number(value,"total")+"　"+((OverlayRow)row.Tag).Timeline.Name+" · "+Data.Text(value,"message");
             };
-            apply.Click+=async(s,e)=>{
-                if(!apply.Enabled)return;
+            Func<bool,Task> execute=async auto=>{
+                if(running||readingDirectory||token==""||closing||dialog.IsDisposed)return;
                 string confirmed=token;token="";running=true;update();
                 OperationProgress+=report;
                 try{
@@ -356,8 +415,9 @@ namespace Xiaolu.Desktop {
                         var batch=await call("video_overlay_apply",args);
                         if(!Data.Bool(batch,"needsConfirmation"))return batch;
                         showResults(batch);
-                        bool proceed;
-                        using(var confirmation=CreateOverlayRateConfirmation(batch))proceed=confirmation.ShowDialog(dialog)==DialogResult.OK;
+                        if(Data.Get(batch,"rateMismatch")==null)throw new InvalidOperationException("上轨请求需要核对，请检查达芬奇。");
+                        bool proceed=auto;
+                        if(!auto)using(var confirmation=CreateOverlayRateConfirmation(batch))proceed=confirmation.ShowDialog(dialog)==DialogResult.OK;
                         if(!proceed){
                             await call("video_overlay_cancel",Data.Map("token",confirmed));
                             markPending();
@@ -376,7 +436,72 @@ namespace Xiaolu.Desktop {
                     status.Text=Data.Text(result,"message");
                     Notify("素材上轨",status.Text);
                 }catch(Exception error){status.Text="未确认完成，请检查时间线后重新预览："+error.Message;}
-                finally{OperationProgress-=report;running=false;update();}
+                finally{OperationProgress-=report;running=false;if(!closing&&!dialog.IsDisposed)update();}
+            };
+            apply.Click+=async(s,e)=>{if(apply.Enabled)await execute(false);};
+            bool finishing=false;
+            autoSubmit=async(version,batch)=>{
+                // No timer is armed during preview or apply. A preview can still be
+                // cancelled, but a write is never abandoned or retried automatically.
+                autoChecking=true;
+                try{
+                    await checkPlan();
+                    if(closing||dialog.IsDisposed)return;
+                    if(token==""){
+                        if(current(version))status.Text="自动上轨已停止。"+status.Text;
+                        return;
+                    }
+                    running=true;update();
+                    string errorMessage="";
+                    if(current(version)){
+                        status.Text="预检通过，正在复查下载文件…";
+                        OverlayDownloadBatch latest=null;
+                        try{latest=await scan();}catch(Exception error){errorMessage=error.Message;}
+                        if(current(version)&&latest!=null&&latest.SameFiles(batch)){
+                            autoChecking=false;
+                            running=false;
+                            await execute(true);
+                            return;
+                        }
+                        if(current(version)&&latest!=null){invalidate();display(latest);}
+                    }
+                    string unused=token;token="";
+                    try{await call("video_overlay_cancel",Data.Map("token",unused));}catch{ /* No apply was sent. */ }
+                    if(!closing&&!dialog.IsDisposed)
+                        status.Text=current(version)?"预检期间文件发生变化或不可读，未上轨，请刷新后重试。"+errorMessage:"已取消自动上轨，未写入素材。";
+                }catch(Exception error){
+                    token="";
+                    if(!closing&&!dialog.IsDisposed)status.Text="自动上轨已停止。"+error.Message;
+                }finally{
+                    autoChecking=running=false;
+                    if(!closing&&!dialog.IsDisposed){
+                        finishing=true;
+                        automatic.Checked=false;
+                        finishing=false;
+                        update();
+                    }
+                }
+            };
+            refreshButton.Click+=async(s,e)=>await match();
+            timer.Tick+=async(s,e)=>{
+                timer.Stop();
+                if(!closing&&automatic.Checked&&page.Visible)await match();
+            };
+            automatic.CheckedChanged+=async(s,e)=>{
+                timer.Stop();previous=null;stableFor.Reset();scanVersion++;
+                if(closing||finishing)return;
+                if(automatic.Checked){
+                    if(withMarker.Checked){
+                        try{overlayMarker();}
+                        catch(Exception error){automatic.Checked=false;status.Text=error.Message;return;}
+                    }
+                    invalidate();update();
+                    await match();
+                }else{
+                    if(!autoChecking)invalidate();
+                    status.Text=autoChecking?"已取消自动上轨，等待本次检查结束。":"已停止自动刷新，未自动上轨。";
+                    update();
+                }
             };
             layout.Controls.Add(UI.FlexRow(new Control[]{UI.Label("素材目录",88),directory,browse},0,100,0),0,0);
             layout.Controls.Add(UI.Row(UI.Label("匹配方式",88),matching,rematch,details,withMarker),0,1);
@@ -385,10 +510,18 @@ namespace Xiaolu.Desktop {
             layout.Controls.Add(grid,0,4);
             layout.Controls.Add(UI.Row(selectedLabel,manualVideo,manualImage,commonImage),0,5);
             layout.Controls.Add(status,0,6);
-            layout.Controls.Add(UI.Row(preview,apply,close),0,7);
+            layout.Controls.Add(UI.FlexRow(new Control[]{preview,apply,close,new Panel(),refreshButton,automatic},0,0,0,100,0,0),0,7);
             dialog.DpiChanged+=(s,e)=>update();
-            page.VisibleChanged+=(s,e)=>{if(!page.Visible&&token!=""&&!dialog.Disposing)refreshOptions();};
-            dialog.FormClosing+=(s,e)=>{if(running||readingDirectory)e.Cancel=true;};
+            page.VisibleChanged+=(s,e)=>{
+                if(page.Visible||closing||dialog.Disposing)return;
+                if(automatic.Checked&&!running)automatic.Checked=false;
+                if(token!="")refreshOptions();
+            };
+            dialog.FormClosing+=(s,e)=>{
+                if(running){e.Cancel=true;return;}
+                closing=true;scanVersion++;timer.Stop();
+            };
+            dialog.Disposed+=(s,e)=>{closing=true;scanVersion++;timer.Dispose();tips.Dispose();};
             refreshOptions();
         }
     }

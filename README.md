@@ -4,13 +4,13 @@
 
 ## 下载 Windows 版
 
-**v7.6.2 · 时间线多段复制版**（2026-12-29）
+**v7.6.3 · 剧本预览与自动上轨版**（2026-12-29）
 
-[下载 Windows x64 完整包](https://github.com/qianyv2345/xiaolu-toolbox/releases/download/v7.6.2/xiaolu-toolbox-windows-v7.6.2.zip) · [SHA-256 校验文件](https://github.com/qianyv2345/xiaolu-toolbox/releases/download/v7.6.2/SHA256SUMS.txt) · [GitHub Releases](https://github.com/qianyv2345/xiaolu-toolbox/releases/tag/v7.6.2) · [更新日志](docs/release-v7.6.2.md)
+[下载 Windows x64 完整包](https://github.com/qianyv2345/xiaolu-toolbox/releases/download/v7.6.3/xiaolu-toolbox-windows-v7.6.3.zip) · [SHA-256 校验文件](https://github.com/qianyv2345/xiaolu-toolbox/releases/download/v7.6.3/SHA256SUMS.txt) · [GitHub Releases](https://github.com/qianyv2345/xiaolu-toolbox/releases/tag/v7.6.3) · [更新日志](docs/release-v7.6.3.md)
 
-勾选源时间线，打开「时间线管理」即进入「批量复制」。在「指定集数」填 `1-10 20-30`，一次复制 21 集。填 `1-2.4-5`，只复制第 1、2、4、5 集。核对预览后点「复制并命名」。留空仍可按起始编号和复制数量连续复制。
+在「全集台词预览」顶部点「剧本预览」，或按 Ctrl+K 搜索「剧本预览」。播放或拖动达芬奇播放头，窗口会跟着滚动，显示场景、人物、动作与中英对白。手动翻阅时暂停跟随，点「回到当前」继续。动作和没有字幕时的进度会标明估算。剧本里的场景描述会保留在原文中，不再误算成角色“景”的台词。
 
-本版还支持视频、图片和 AI 标记按集一起上轨，修复还原窗口后顶栏留白的问题，并加快长剧本的齿轮菜单打开速度。
+视频还在下载时，可以在「素材上轨」点「刷新」，也可以勾选「自动刷新，全部匹配后上轨」。每 5 秒检查一次，所有勾选的素材匹配、文件稳定且预检通过后自动执行一次。取消勾选即可停止等待。「当前帧接片尾」支持不同整数帧率的模板，例如把 24 fps 模板用于 25 fps 时间线。
 
 完成手头的任务并保存录屏，从托盘退出旧版。把 ZIP 完整解压到新目录，再运行 `小鹿的妙妙工具箱.exe`。个人设置和剧本绑定会保留。达芬奇内插件仍为 v5.7。
 
@@ -21,6 +21,7 @@
 ## 核心功能
 
 - **达芬奇工具箱**（需 Resolve Studio）：时间线批量改名／复制、按拆集表处理、轨道开关分组、批量渲染（含分轨 WAV）、批量导出（DRT／SRT／素材）、素材上轨、当前帧接片尾及多目录自动同步。
+- **批量复制时间线** 打开「时间线管理」，在「指定集数」填 `1-10 20-30`，一次复制 21 集。填 `1-2.4-5`，只复制第 1、2、4、5 集。留空仍可按起始编号和数量连续复制。
 - **星酱联动**：与星酱声幕同步当前达芬奇项目，连接时自动检测并补装「`星酱横屏`」「`星酱竖屏`」渲染预设，仅在对应预设渲染完成时自动推送或拉起星酱并匹配 16:9 / 9:16 比例；支持将导出的字幕与音频导回指定素材箱，可在设置中指定星酱声幕程序路径（留空自动检测）。
 - **高质量录屏**：支持整个显示器、指定窗口与框选区域录制，支持系统声音／指定应用独立音频与麦克风采集、GPU 硬件加速及悬浮窗控制。
 - **剪映字幕批处理**（试验功能）：自动配对素材与文稿，批处理导出同名 SRT 字幕。默认保持剪映前台，按 Esc 停止；可选“识别时可切出”（仅识别／匹配等待可后台，勿最小化或锁屏）。[后台方案与边界](docs/JIANYING_BACKGROUND.md)
@@ -92,7 +93,7 @@ if (-not (Test-Path -LiteralPath $payload)) {
 }
 python build/build_desktop.py --jianying-runtime (Join-Path $bundle 'jianying-runtime') `
     --explorer-runtime (Join-Path $bundle 'shell-extension') `
-    --output 'outputs/current/小鹿的妙妙工具箱_独立EXE_v7.6.2_时间线多段复制版'
+    --output 'outputs/current/小鹿的妙妙工具箱_独立EXE_v7.6.3_剧本预览与自动上轨版'
 ```
 
 默认生成 Windows 完整包和 ZIP。省略 `--explorer-runtime` 时仍使用原有的本地扩展编译和签名流程。`--no-zip` 可跳过压缩。

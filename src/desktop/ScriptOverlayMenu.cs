@@ -8,7 +8,7 @@ namespace Xiaolu.Desktop {
         readonly List<ToolStripMenuItem> opacityItems = new List<ToolStripMenuItem>();
         readonly List<ToolStripMenuItem> fontItems = new List<ToolStripMenuItem>();
         ToolStripMenuItem modelV6Item, modelV5Item, pauseItem, showOcrItem, excludeCaptureItem,
-            autoMatchItem, autoEpisodeItem, bilingualItem, focusModeItem, previewWindowItem, clickThroughItem, epMenuRoot;
+            autoMatchItem, autoEpisodeItem, bilingualItem, focusModeItem, previewWindowItem, readerItem, clickThroughItem, epMenuRoot;
 
         static ToolStripMenuItem Command(RoundedTrayMenu menu, string text, EventHandler action) {
             var item = new ToolStripMenuItem(text, null, action);
@@ -25,6 +25,7 @@ namespace Xiaolu.Desktop {
         void BuildMoreMenu() {
             // The same menu serves the gear, body right-click and compact focus mode.
             previewWindowItem = Command(moreMenu, "全集台词预览", (s, e) => TogglePreviewWindow());
+            readerItem = Command(moreMenu, "剧本预览", (s, e) => ToggleReader());
             Command(moreMenu, "核对本集字幕", (s, e) => ReviewSelectedEpisode());
             moreMenu.Items.Add(new ToolStripSeparator());
 
@@ -87,6 +88,7 @@ namespace Xiaolu.Desktop {
             RefreshSourceMenu();
             string project = getCurrentProjectName == null ? "" : getCurrentProjectName();
             previewWindowItem.Checked = PreviewVisible;
+            readerItem.Checked = ReaderVisible;
             focusModeItem.Checked = focusMode;
             bilingualItem.Checked = bilingualMode;
             clickThroughItem.Checked = clickThrough;

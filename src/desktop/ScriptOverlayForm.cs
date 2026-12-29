@@ -263,7 +263,7 @@ namespace Xiaolu.Desktop {
             monitor = new ScriptOcrMonitor(status => {
                 if (IsDisposed || !IsHandleCreated) return;
                 try { BeginInvoke((Action)(() => {
-                    if (!IsDisposed && (Visible || PreviewVisible) && monitor.IsCurrent(status)) ApplyMonitorStatus(status);
+                    if (!IsDisposed && WatchingScript && monitor.IsCurrent(status)) ApplyMonitorStatus(status);
                 })); } catch (InvalidOperationException) { }
             });
 
@@ -400,6 +400,7 @@ namespace Xiaolu.Desktop {
             moreMenu.ApplyTheme(hudPalette);
             if (auditChoices != null) auditChoices.ApplyTheme(hudPalette);
             if (previewForm != null && !previewForm.IsDisposed) previewForm.Style(sourcePalette);
+            if (ReaderExists) readerForm.Style(sourcePalette);
             if(auditWindow!=null&&!auditWindow.IsDisposed){
                 sourcePalette.Apply(auditWindow);((ThemedForm)auditWindow).ApplyWindowTheme(sourcePalette);
             }
@@ -586,7 +587,7 @@ namespace Xiaolu.Desktop {
             string nextTl = timelineName ?? "";
             if (!force && String.Equals(nextTl, lastTimelineSynced, StringComparison.Ordinal)) return false;
             lastTimelineSynced = nextTl;
-            if (!autoEpisodeByTimeline || scriptDoc == null || scriptDoc.Lines.Count == 0 || epCombo.IsDisposed) return false;
+            if (!autoEpisodeByTimeline || scriptDoc == null || scriptDoc.Paragraphs.Count == 0 || epCombo.IsDisposed) return false;
 
             int epNum;
             string epLabel;
@@ -610,6 +611,7 @@ namespace Xiaolu.Desktop {
                 if (previewForm != null && !previewForm.IsDisposed) {
                     previewForm.SyncEpisode(SelectedEpisode);
                 }
+                if (ReaderExists) readerForm.SetLiveEpisode(SelectedEpisode);
                 ApplyMonitorStatus(new ScriptOcrStatus {
                     State = savedRegion.Width >= 16 ? ScriptWatchState.WaitingSubtitle : ScriptWatchState.MissingRegion,
                     Message = savedRegion.Width >= 16
@@ -747,7 +749,7 @@ namespace Xiaolu.Desktop {
                     path = PathPicker.ChooseFile(target, "导入剧本文件", "剧本文件 (*.docx;*.txt;*.md)|*.docx;*.txt;*.md|Word 剧本 (*.docx)|*.docx|文本剧本 (*.txt;*.md)|*.txt;*.md", start);
                 }
                 if (path == null || target.IsDisposed || IsDisposed) return;
-                LoadScriptFile(path, null, true);
+                LoadScriptFile(path, allowReaderText: target == readerForm);
             } catch (Exception error) {
                 if (target.IsDisposed || IsDisposed) return;
                 if (target != this) UI.ShowInfo(target, sourcePalette, "导入剧本失败", error.Message);
@@ -755,10 +757,10 @@ namespace Xiaolu.Desktop {
             }
         }
 
-        internal void LoadScriptFile(string path, string preferredEpisode = null, bool persist = true, bool manualPick = true) {
+        internal void LoadScriptFile(string path, string preferredEpisode = null, bool persist = true, bool manualPick = true, bool allowReaderText = false) {
             ScriptDocument doc = ScriptParser.ParseFile(path);
             // Reject an accidental empty import before replacing the project binding or review marks.
-            if (manualPick && doc.Lines.Count == 0)
+            if (manualPick && doc.Lines.Count == 0 && !(allowReaderText && doc.Paragraphs.Count > 0))
                 throw new InvalidDataException("没有找到有效台词。请检查剧本中的说话人和台词格式。");
             LoadParsedDocument(doc, preferredEpisode, persist, manualPick);
         }
@@ -816,6 +818,7 @@ namespace Xiaolu.Desktop {
 
             string fileLabel = ShortLabel(String.IsNullOrEmpty(scriptDoc.FilePath) ? "剧本" : Path.GetFileNameWithoutExtension(scriptDoc.FilePath), 18);
             string epNote = !String.IsNullOrEmpty(tlEpHint) ? " · 已锁 " + tlEpHint : "";
+            if (ReaderExists) readerForm.SetDocument(scriptDoc, SelectedEpisode);
 
             if (scriptDoc.Lines.Count == 0) {
                 ApplyMonitorStatus(new ScriptOcrStatus {
@@ -853,6 +856,7 @@ namespace Xiaolu.Desktop {
             if (previewForm != null && !previewForm.IsDisposed) {
                 previewForm.SyncEpisode(SelectedEpisode);
             }
+            if (ReaderExists) readerForm.SetLiveEpisode(SelectedEpisode);
         }
 
         void PickSubtitleRegion() {
@@ -900,7 +904,7 @@ namespace Xiaolu.Desktop {
                     Icon,
                     () => {
                         SyncPreviewButtonVisual();
-                        if(!Visible && subtitleBackend!=null && !Disposing && !IsDisposed)ResetSource();
+                        if(!Visible && !ReaderVisible && subtitleBackend!=null && !Disposing && !IsDisposed)ResetSource();
                         if (onVisibilityChanged != null) onVisibilityChanged();
                     },
                     line => {
@@ -922,6 +926,7 @@ namespace Xiaolu.Desktop {
                     });
                 previewForm.ImportDocument = path => ImportUserScript(previewForm, path);
                 previewForm.AuditEpisode = OpenPreviewAudit;
+                previewForm.OpenReader = episode => ShowReader(episode);
                 previewForm.SetDocument(scriptDoc, SelectedEpisode);
                 if (currentStatus != null) previewForm.ApplyMonitorStatus(currentStatus);
             }
@@ -947,7 +952,7 @@ namespace Xiaolu.Desktop {
             tip.SetToolTip(btnPreview, PreviewVisible ? "关闭全集台词预览" : "打开全集台词预览，查看疑漏和待复核台词");
         }
 
-        internal void ApplyMonitorStatus(ScriptOcrStatus status) {
+        internal void ApplyMonitorStatus(ScriptOcrStatus status, bool fromPlayhead = false) {
             if (IsDisposed || status == null) return;
             if (status.State == ScriptWatchState.Matched && status.Match != null && scriptDoc != null &&
                 (previewForm == null || previewForm.IsDisposed)) EnsurePreviewForm();
@@ -957,6 +962,8 @@ namespace Xiaolu.Desktop {
             if (previewForm != null && !previewForm.IsDisposed) {
                 previewForm.ApplyMonitorStatus(status);
             }
+            // A frame update resolves both dialogue and the actions between cues in one pass.
+            if (!fromPlayhead) UpdateReaderStatus(status);
             UpdateWindowSizeAndPosition(true);
             bodyPanel.Invalidate();
         }
@@ -1095,6 +1102,7 @@ namespace Xiaolu.Desktop {
         protected override void Dispose(bool disposing) {
             if (disposing) {
                 if (auditWindow != null && !auditWindow.IsDisposed) auditWindow.Dispose();
+                if (ReaderExists) readerForm.Dispose();
                 if (previewForm != null && !previewForm.IsDisposed) previewForm.CloseForOwnerDispose();
                 sourceTimer.Dispose();
                 sourceVersion++;

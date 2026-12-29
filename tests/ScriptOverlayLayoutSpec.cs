@@ -6,11 +6,35 @@ using System.IO;
 using System.Linq;
 using System.Reflection;
 using System.Runtime.InteropServices;
+using System.Threading.Tasks;
 using System.Windows.Forms;
 
 namespace Xiaolu.Desktop {
     internal sealed partial class ScriptOverlayForm {
         internal int ToolbarBreakpoint { get { return OneRowWidth; } }
+
+        internal void SimulateFrame(int frame, object[] snapshot = null, string current = "timeline") {
+            projectId = () => "project";
+            timelineId = () => "timeline";
+            context = Context;
+            preferences.SubtitleMode = 1;
+            nextSnapshot = snapshot == null ? DateTime.MaxValue : DateTime.MinValue;
+            // This isolated spec has no Application.Run loop. DoEvents may remove
+            // the context between calls. Keep async UI work on the window thread.
+            if (!(System.Threading.SynchronizationContext.Current is WindowsFormsSynchronizationContext))
+                System.Threading.SynchronizationContext.SetSynchronizationContext(new WindowsFormsSynchronizationContext());
+            var task = PollSubtitles((project, timeline, track, full) => {
+                if (full != (snapshot != null)) throw new InvalidOperationException("Unexpected read type");
+                return Task.FromResult(Data.Map("projectId", project, "timelineId", current,
+                    "startFrame", 90000, "endFrame", 90500, "frame", frame, "timelineFrameRate", "25",
+                    "timecode", String.Format("01:00:{0:00}:{1:00}", (frame - 90000) / 25, frame % 25),
+                    "tracks", new[] { Data.Map("enabled", true) }, "track", 1, "cues", snapshot));
+            });
+            while (!task.IsCompleted) { Application.DoEvents(); System.Threading.Thread.Sleep(1); }
+            task.GetAwaiter().GetResult();
+            if (PreviewExists && previewForm.InvokeRequired) throw new Exception("Preview created on a worker thread");
+            if (currentStatus.State == ScriptWatchState.Error) throw new Exception(currentStatus.Message);
+        }
 
         internal void SimulateSizing(bool begin) {
             var message = Message.Create(Handle, begin ? WmEnterSizeMove : WmExitSizeMove, IntPtr.Zero, IntPtr.Zero);
@@ -26,6 +50,18 @@ namespace Xiaolu.Desktop {
                 usingOcr || sourceTimer.Enabled || hotkeyAvailable)
                 throw new InvalidOperationException("Unexpected offline state " + currentStatus.Message + " / " + sourceHint);
         }
+    }
+
+    internal sealed partial class ScriptReaderForm {
+        internal ScriptPosition Current { get { return position; } }
+        internal ReaderPage Page { get { return page; } }
+        internal int ScrollOffset {
+            get { return (int)typeof(ReaderPage).GetField("offset", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(page); }
+        }
+        internal TextBox SearchInput { get { return search; } }
+        internal SoftButton FollowButton { get { return follow; } }
+        internal SoftButton BilingualButton { get { return bilingual; } }
+        internal void NextResult() { down.PerformClick(); }
     }
 
     internal static class ScriptOverlayLayoutSpec {
@@ -292,7 +328,130 @@ namespace Xiaolu.Desktop {
                                          excludeCapture: false, restoreLastScript: false, offlineLayout: true);
         }
 
+        static void CheckReader() {
+            var prefs = new Settings { ScriptPreviewTopMost = false, SubtitleMode = 1 };
+            prefs.ScriptReader["pinned"] = false;
+            var doc = ScriptParser.ParseLines(new[] {
+                "《归航》", "人物小传：家住海边的兄妹。", "第22集", "场：22-1", "景：老船坞 黄昏 外",
+                "人物：小岚、陈舟", "△小岚站在船头，望向岸边。", "小岚：船开了。", "Lan: We're leaving.",
+                "△陈舟拉紧绳子，把缆绳从木桩上解下来。", "△小岚看了一眼岸边的灯塔。",
+                "陈舟：等等我！", "Zhou: Wait for me!", "△他背起帆布包，沿着甲板朝她跑去。",
+                "场：22-2", "景：驾驶室 夜 内", "人物：小岚、陈舟、船长",
+                "△舱门推开，船长把一封信递给小岚。", "△小岚展开那封迟到了十年的信。",
+                "小岚（OS）：原来他一直都在等我。", "Lan (O.S.): All this time, he was waiting for me.",
+                "△船长看向窗外，岸边的灯光渐渐远去。", "第23集", "场：23-1", "景：海边 日 外",
+                "人物：陈舟", "△海边雾气散去。", "陈舟：我们到了。", "Zhou: We're here."
+            });
+            var cues = new[] {
+                Data.Map("id","a","first",90025,"last",90055,"text","We're leaving."),
+                Data.Map("id","b","first",90150,"last",90190,"text","Wait for me!"),
+                Data.Map("id","c","first",90350,"last",90440,"text","All this time, he was waiting for me.")
+            };
+            using (var hud = Create(prefs)) {
+                hud.ShowReader();
+                var reader = hud.ReaderWindow;
+                Check(reader, "reader-empty");
+                Require(!hud.Visible && !hud.PreviewVisible && hud.WatchingScript, "standalone reader must be sufficient for monitoring");
+                hud.LoadParsedDocument(doc, "第22集", false);
+                hud.SimulateFrame(90001, cues);
+                Check(reader, "reader-opening");
+                Require(reader.Current.Kind == ScriptPositionKind.Action && reader.Current.Paragraph.Text.Contains("船头"),
+                    "estimate opening action from the timeline start");
+                hud.SimulateFrame(90035);
+                Check(reader, "reader-dialogue");
+                Require(reader.Current.Kind == ScriptPositionKind.Subtitle && reader.Current.Paragraph.Dialogue == doc.Lines[0],
+                    "subtitle head selects the original paragraph");
+                hud.SimulateFrame(90065);
+                var firstAction = reader.Current.Paragraph;
+                hud.SimulateFrame(90145);
+                Require(reader.Current.Kind == ScriptPositionKind.Action && reader.Current.Paragraph != firstAction &&
+                    reader.Current.Paragraph.Text.Contains("灯塔"), "two different positions within an empty cue");
+                var preview = hud.PreviewWindow;
+                Require(preview.SelectedEpisode == "第22集", "hidden preview retains selected episode: " + preview.SelectedEpisode);
+                hud.TogglePreviewWindow();
+                Require(preview.SelectedEpisode == "第22集" && preview.EpisodeSelector.SelectedIndex > 0,
+                    "first show retains selected episode: " + preview.SelectedEpisode);
+                Require(preview.VisitedCountForTest == 1 && preview.GapCountForTest == 0, "reader estimates never mark a line as checked");
+                preview.Size = preview.MinimumSize;
+                Check(preview, "reader-entry");
+                hud.TogglePreviewWindow();
+                reader.Size = reader.MinimumSize;
+                hud.SimulateFrame(90362);
+                Check(reader, "reader-dialogue-minimum");
+                Require(reader.Current.Paragraph.Dialogue == doc.Lines[2] && reader.Page.SceneNumber == 1 &&
+                    reader.Page.Caption.Contains("驾驶室") && reader.ScrollOffset > 0, "seek to a new scene");
+                int bottom = reader.ScrollOffset;
+                hud.SimulateFrame(90040);
+                Require(reader.Page.SceneNumber == 0 && reader.ScrollOffset < bottom, "backward seek repositions the page");
+                hud.SimulateFrame(90451);
+                Require(reader.Current.Kind == ScriptPositionKind.Action && reader.Current.Paragraph.Text.Contains("灯光"),
+                    "estimate final action from timeline end");
+                SendMessage(reader.Page.Handle, 0x020A, (IntPtr)(240 << 16), IntPtr.Zero);
+                Check(reader, "reader-manual");
+                int pausedAt = reader.ScrollOffset;
+                Require(!reader.Following && reader.FollowButton.Text == "回到当前", "wheel suspends follow");
+                hud.SimulateFrame(90045);
+                Require(reader.ScrollOffset == pausedAt, "the playhead must not pull a browsing user back");
+                reader.FollowButton.PerformClick();
+                Require(reader.Following && reader.Current.Paragraph.Dialogue == doc.Lines[0] && reader.ScrollOffset < pausedAt,
+                    "resume uses the most recent frame");
+                reader.SearchInput.Text = "船长";
+                reader.NextResult();
+                Check(reader, "reader-search");
+                Require(!reader.Following && reader.Page.HitCount == 3 && reader.Page.HitNumber == 1,
+                    "search both stage directions and cast, keep the neighbouring script");
+                reader.SearchInput.Text = "找不到这句";
+                Check(reader, "reader-no-result");
+                Require(reader.Page.HitCount == 0, "empty search leaves the original readable");
+                reader.SearchInput.Clear();
+                reader.BilingualButton.PerformClick();
+                reader.SearchInput.Text = "waiting for me";
+                Require(reader.Page.HitCount == 1, "search reveals a normally hidden translation");
+                reader.SearchInput.Clear();
+                reader.FollowButton.PerformClick();
+                hud.SimulateFrame(90290);
+                foreach (var theme in Palette.All) {
+                    hud.Style(theme);
+                    Check(reader, "reader-action-" + theme.Name);
+                }
+                var drop = OpenEpisodes(reader, "reader-episodes");
+                drop.SelectedItem = ScriptDocument.Preface;
+                Check(reader, "reader-preface");
+                Require(!reader.Following && reader.Page.SceneCount == 0 && reader.ScrollOffset == 0, "preface is separate");
+                hud.SyncEpisodeFromTimeline("第23集", true);
+                Require(reader.SelectedEpisode == ScriptDocument.Preface, "manual episode survives playback changes");
+                reader.FollowButton.PerformClick();
+                Require(reader.SelectedEpisode == "第23集", "resume uses current episode");
+                hud.SimulateFrame(90000, new object[0]);
+                hud.SimulateFrame(90020, new object[0]);
+                hud.SimulateFrame(90450);
+                Require(reader.Current.Kind == ScriptPositionKind.Duration && reader.Current.Paragraph.Dialogue == doc.Lines.Last(),
+                    "confirmed empty track follows by duration without a second poller");
+                Check(reader, "reader-duration");
+                hud.SimulateFrame(90001, cues, "stale");
+                Require(reader.Current.Kind == ScriptPositionKind.Duration && reader.Current.Paragraph.Dialogue == doc.Lines.Last(),
+                    "ignore another timeline's snapshot");
+                hud.ApplyMonitorStatus(ScriptTextInput.Match("We're here.", new[] { doc.Lines.Last() }, -1, false));
+                Require(reader.Current.Kind == ScriptPositionKind.Ocr, "OCR points to the same source paragraph");
+                hud.ToggleReader();
+                Require(!hud.WatchingScript, "close the last window to stop monitoring");
+                hud.TogglePreviewWindow();
+                VisibleChildren(preview).OfType<SoftButton>().Single(b => b.Text == "剧本预览").PerformClick();
+                Require(hud.ReaderVisible && hud.PreviewVisible && hud.ReaderWindow == reader, "launch from dialogue preview and reuse reader");
+                hud.ClearProjectScript();
+                Check(reader, "reader-cleared");
+                Require(reader.Current.Paragraph == null && reader.SelectedEpisode == "" && reader.Page.SceneCount == 0,
+                    "project change clears the old script and position");
+                hud.ToggleReader();
+                hud.TogglePreviewWindow();
+                var saved = Settings.Load().ScriptReader;
+                Require(!Data.Bool(saved, "pinned") && !Data.Bool(saved, "english") &&
+                    Data.Number(saved, "width") == reader.Width, "reader preferences persist separately");
+            }
+        }
+
         static void Run() {
+            CheckReader();
             using (var standard = Create(new Settings { ScriptPreviewTopMost = false })) {
                 standard.ShowOverlay();
                 standard.CheckUnavailable();

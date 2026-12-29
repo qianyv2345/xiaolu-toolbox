@@ -82,7 +82,7 @@ namespace Xiaolu.Desktop {
             scriptOverlayBtn.Icon = Icons.Manage;
             scriptOverlayBtn.Navigation = true;
             scriptOverlayBtn.Margin = new Padding(0, 0, 8, 4);
-            statusTip.SetToolTip(scriptOverlayBtn, "左键开关剧本对照，右键打开全集预览、核对本集或找回悬浮窗");
+            statusTip.SetToolTip(scriptOverlayBtn, "左键开关剧本对照，右键查看完整剧本、全集台词或核对本集");
             var recoveryMenu = new RoundedTrayMenu();
             recoveryMenu.Items.Add("移到本屏并允许远控显示", null, (s, e) => {
                 var screen = Screen.FromControl(scriptOverlayBtn);
@@ -92,6 +92,7 @@ namespace Xiaolu.Desktop {
             });
             recoveryMenu.Items.Add(new ToolStripSeparator());
             recoveryMenu.Items.Add("全集台词预览", null, (s, e) => ShowEpisodePreview());
+            recoveryMenu.Items.Add("剧本预览", null, (s, e) => ShowScriptReader());
             recoveryMenu.Items.Add("核对本集", null, (s, e) => ReviewCurrentScriptEpisode());
             recoveryMenu.Opening += (s, e) => recoveryMenu.ApplyTheme(CurrentPalette);
             scriptOverlayBtn.ContextMenuStrip = recoveryMenu;

@@ -237,10 +237,11 @@ namespace Xiaolu.Desktop {
                 "keyword search across modules and word order");
             ExpectWorkspace(ToolDestination.Find(tools, "OBS").Any() == RecordingBuild, "missing features are not searchable");
             ExpectWorkspace(ToolDestination.Find(tools, "全集预览").First().Title == "全集台词预览" &&
+                ToolDestination.Find(tools, "剧本预览").First().Title == "剧本预览" &&
                 ToolDestination.Find(tools, "字幕核对").First().Title == "核对本集" &&
                 ToolDestination.Find(tools, "剧本对照").First().Title == "剧本对照", "distinct script destinations");
             ExpectWorkspace(scriptOverlayBtn.ContextMenuStrip.Items.OfType<ToolStripMenuItem>()
-                .Select(item => item.Text).SequenceEqual(new[] { "移到本屏并允许远控显示", "全集台词预览", "核对本集" }),
+                .Select(item => item.Text).SequenceEqual(new[] { "移到本屏并允许远控显示", "全集台词预览", "剧本预览", "核对本集" }),
                 "recovery, preview and review are reachable directly from the toolbar");
             ExpectWorkspace(shell.RowStyles[2].Height == 0 && statusLabel.Text == "", "no empty footer or startup banner");
             CheckSidebarHints();
@@ -280,6 +281,7 @@ namespace Xiaolu.Desktop {
             if (mode == "native") await ExerciseDisplayMove();
             await ExerciseDesktopLayout();
             await ExerciseJointOverlay();
+            await ExerciseOverlayRefresh();
             Console.WriteLine("PASS " + mode + " " + workspaceChecks + " workspace checks");
         }
 
@@ -322,10 +324,14 @@ namespace Xiaolu.Desktop {
             }
         }
 
+        static byte[] OverlayMovieFixture() {
+            return System.Text.Encoding.ASCII.GetBytes("\0\0\0\x0c"+"ftypisom"+"\0\0\0\x0c"+"moovmeta"+"\0\0\0\0mdatpayload");
+        }
+
         async Task ExerciseJointOverlay() {
             string[] ids = { "42", "43", "44", "56", "57" };
             var input = Directory.CreateDirectory(Path.Combine(Settings.Folder, "超清视频")).FullName;
-            foreach (var id in ids) File.WriteAllText(Path.Combine(input, id + ".mp4"), "matching fixture");
+            foreach (var id in ids) File.WriteAllBytes(Path.Combine(input, id + ".mp4"), OverlayMovieFixture());
             var data = WorkspaceExample("joint");
             Data.Obj(data)["timelines"] = ids.Concat(new[] { "标记模板" }).Select((id, index) =>
                 Data.Map("id", id, "name", id, "index", index + 1, "tracks", 1, "folder", "Master")).ToArray();
@@ -374,7 +380,7 @@ namespace Xiaolu.Desktop {
                 if (pause) ExpectWorkspace(prior == archive, "resume reuses the prepared marker file");
                 return Task.FromResult(Data.Map("results", results, "message", "已完成 5 集素材上轨和 AI 标记。"));
             };
-            using (var dialog = CreateVideoOverlayDialog(submit)) {
+            using (var dialog = CreateVideoOverlayDialog(submit, 120)) {
                 dialog.Show(this);
                 Func<string, Control> find = name => dialog.Controls.Find(name, true).Single();
                 Func<string, SoftButton> button = text => Descendants(dialog).OfType<SoftButton>().Single(b => b.Text == text);
@@ -389,6 +395,10 @@ namespace Xiaolu.Desktop {
                 joint.Checked = true;
                 preview.PerformClick();
                 ExpectWorkspace(!apply.Enabled && calls.Count == 0 && status.Text.Contains("请先"), "missing template blocks preview locally");
+                var automatic = (SoftCheckBox)find("OverlayAutoRefresh");
+                automatic.Checked = true;
+                ExpectWorkspace(!automatic.Checked && calls.Count == 0 && status.Text.Contains("请先"),
+                    "missing marker template also stops automatic mode before any preview");
                 button("AI 标记").PerformClick();
                 var source = (ComboBox)find("OverlayTemplateSource");
                 source.SelectedItem = Timelines.Single(t => t.Id == "标记模板");
@@ -436,10 +446,161 @@ namespace Xiaolu.Desktop {
                             "confirm or cancel presents partial results " + status.Text);
                     }
                 }
+                int beforeAuto = calls.Count;
+                automatic.Checked = true;
+                await AwaitOverlay(() => !automatic.Checked && preview.Enabled, "joint automatic overlay completes");
+                ExpectWorkspace(calls.Skip(beforeAuto).SequenceEqual(new[] { "video_overlay_preview", "fusion_overlay_sources",
+                    "video_overlay_apply", "video_overlay_apply" }) && !apply.Enabled && !File.Exists(archive) &&
+                    grid.Rows.Cast<DataGridViewRow>().All(r => r.Cells[4].ToolTipText.Contains("已铺满")),
+                    "automatic joint overlay resumes a rate mismatch with the same assets, then releases them " + status.Text);
                 preview.PerformClick();
                 joint.Checked = false;
                 ExpectWorkspace(!apply.Enabled && String.IsNullOrEmpty(grid.Rows[0].Cells[3].ToolTipText), "options invalidate joint plan");
                 dialog.Close();
+            }
+        }
+
+        async Task AwaitOverlay(Func<bool> done, string reason) {
+            for (int i = 0; i < 250 && !done(); i++) await Task.Delay(20);
+            ExpectWorkspace(done(), reason);
+        }
+
+        async Task ExerciseOverlayRefresh() {
+            string[] ids = { "21", "22", "23", "24" };
+            string root = Directory.CreateDirectory(Path.Combine(Settings.Folder, "下载中")).FullName;
+            Func<string,string> path = id => Path.Combine(root, id + ".mp4");
+            var movie = OverlayMovieFixture();
+            foreach (var id in ids.Take(2)) File.WriteAllBytes(path(id), movie);
+            File.WriteAllBytes(path("23.part"), movie);
+            File.WriteAllText(path("24"), "");
+            var truncated=(byte[])movie.Clone();
+            truncated[27]=127;
+            ExpectWorkspace(OverlayDownloadBatch.HasMovieData(new MemoryStream(movie))&&
+                !OverlayDownloadBatch.HasMovieData(new MemoryStream(truncated))&&
+                !OverlayDownloadBatch.HasMovieData(new MemoryStream(movie,0,24)),"missing or truncated media rejected without reading the payload");
+            var data = WorkspaceExample("downloads");
+            Data.Obj(data)["timelines"] = ids.Select((id,i) => Data.Map("id",id,"name",id,"index",i+1,"tracks",1,"folder","Master")).ToArray();
+            ApplySnapshot(data);
+            foreach (var t in Timelines) t.Checked = true;
+            BuildTimelineRows();
+            var calls = new List<string>();
+            string test = "ok";
+            TaskCompletionSource<bool> gate = null;
+            Func<string,string,object,Task<object>> submit = async (action,project,args) => {
+                ExpectWorkspace(project=="downloads","auto overlay bound to the selected project");
+                calls.Add(action);
+                if (action=="video_overlay_preview") {
+                    var maps = Data.Items(Data.Get(args,"mappings"));
+                    ExpectWorkspace(maps.Length==4 && maps.All(m=>Data.Text(m,"path")==path(Data.Text(m,"id"))),
+                        "one intended path per timeline");
+                    if (gate!=null) await gate.Task;
+                    if (test=="blocked") throw new InvalidOperationException("模拟锁定轨道");
+                    if (test=="changed") File.AppendAllText(path("24"),"changed during preview");
+                    var rows=ids.Select(id=>Data.Map("id",id,"track",3,"kind","video","duration",123)).ToArray();
+                    return Data.Map("token","ready","rows",test=="short"?rows.Take(3).ToArray():rows,"folder","Master / 视频");
+                }
+                ExpectWorkspace(Data.Text(args,"token")=="ready","the current plan is consumed");
+                if(action=="video_overlay_cancel")return Data.Map("completed",0);
+                ExpectWorkspace(action=="video_overlay_apply","unexpected command "+action);
+                if (test=="error") throw new InvalidOperationException("模拟写入中断");
+                if (test=="rate"&&!Data.Bool(args,"confirmRateMismatch"))
+                    return Data.Map("needsConfirmation",true,"results",new object[0],"rateMismatch",
+                        Data.Map("name","21","path",path("21"),"sourceFps",24,"timelineFps",25));
+                return Data.Map("message","已完成 4 集视频上轨","results",
+                    ids.Select(id=>Data.Map("id",id,"kind","video","message","已放入 V3")).ToArray());
+            };
+            using (var dialog=CreateVideoOverlayDialog(submit,130)) {
+                dialog.Show(this);
+                Func<string,Control> find=name=>dialog.Controls.Find(name,true).Single();
+                var refresh=(SoftButton)find("OverlayRefresh");
+                var auto=(SoftCheckBox)find("OverlayAutoRefresh");
+                var preview=(SoftButton)find("OverlayPreview");
+                var apply=(SoftButton)find("OverlayApply");
+                var status=find("OverlayStatus");
+                var grid=(DataGridView)find("OverlayGrid");
+                var image=(SoftCheckBox)find("OverlayImage");
+                var video=(SoftCheckBox)find("OverlayVideo");
+                var directory=find("OverlayDirectory");
+                ExpectWorkspace(!auto.Checked&&!auto.Enabled&&!refresh.Enabled,"no automatic work without a folder");
+                directory.Text=root;
+                refresh.PerformClick();
+                await AwaitOverlay(()=>refresh.Enabled,"manual refresh returns");
+                ExpectWorkspace(!preview.Enabled&&status.Text.Contains("2 / 4")&&grid.Rows[2].Cells[4].ToolTipText.Contains("未匹配")&&
+                    grid.Rows[3].Cells[4].ToolTipText.Contains("为空"),"partial names and empty files are not ready");
+                File.Move(path("23.part"),path("23"));
+                File.WriteAllBytes(path("24"),movie);
+                File.WriteAllText(path("24")+".aria2","sidecar");
+                refresh.PerformClick();
+                await AwaitOverlay(()=>refresh.Enabled&&status.Text.Contains("3 / 4"),"refresh sees new video but not a preallocated active download");
+                ExpectWorkspace(calls.Count==0,"manual refresh never calls Resolve");
+                auto.Checked=true;
+                await AwaitOverlay(()=>refresh.Enabled&&status.Text.Contains("自动刷新中"),"start automatically refreshing");
+                ExpectWorkspace(!apply.Enabled&&!preview.Enabled&&!directory.Enabled&&auto.Enabled,"cancel remains accessible while waiting");
+                SaveWorkspaceWindow("24-等待视频",dialog);
+                dialog.Size=dialog.MinimumSize;
+                await Task.Delay(50);
+                ExpectWorkspace(auto.Parent.ClientRectangle.Contains(auto.Bounds)&&refresh.Parent.ClientRectangle.Contains(refresh.Bounds)&&
+                    !auto.Bounds.IntersectsWith(refresh.Bounds)&&auto.Width>=auto.GetPreferredSize(Size.Empty).Width,
+                    "automatic refresh fully fits the minimum window");
+                SaveWorkspaceWindow("25-等待视频最小窗口",dialog);
+                using(var writer=new FileStream(path("24"),FileMode.Append,FileAccess.Write,FileShare.ReadWrite)) {
+                    File.Delete(path("24")+".aria2");
+                    await AwaitOverlay(()=>grid.Rows[3].Cells[4].ToolTipText.Contains("写入"),"wait for writer to release file");
+                    await Task.Delay(310);
+                    ExpectWorkspace(calls.Count==0,"no preview while write handle is open");
+                }
+                File.WriteAllBytes(path("24"),truncated);
+                await AwaitOverlay(()=>grid.Rows[3].Cells[4].ToolTipText.Contains("结构不完整"),"stalled incomplete MP4 is not ready");
+                File.WriteAllBytes(path("24"),movie);
+                await AwaitOverlay(()=>status.Text.Contains("确认下载完成")&&refresh.Enabled,"first stable sample");
+                File.AppendAllText(path("24"),"one more chunk");
+                refresh.PerformClick();
+                await AwaitOverlay(()=>refresh.Enabled,"manual refresh while armed");
+                ExpectWorkspace(calls.Count==0,"growing file resets stability, manual clicks cannot bypass it");
+                await AwaitOverlay(()=>!auto.Checked&&status.Text.Contains("已完成 4 集"),"auto apply after all downloads settle");
+                await Task.Delay(350);
+                ExpectWorkspace(calls.SequenceEqual(new[]{"video_overlay_preview","video_overlay_apply"})&&!apply.Enabled&&
+                    grid.Rows.Cast<DataGridViewRow>().All(r=>r.Cells[4].ToolTipText.Contains("已放入")),"single preview, single write, results retained");
+                SaveWorkspaceWindow("26-自动上轨完成",dialog);
+                calls.Clear();
+                image.Checked=true;
+                await AwaitOverlay(()=>refresh.Enabled,"image requested");
+                auto.Checked=true;
+                await Task.Delay(340);
+                auto.Checked=false;
+                await AwaitOverlay(()=>image.Enabled,"cancel while missing pictures");
+                ExpectWorkspace(calls.Count==0,"missing required pictures block auto apply");
+                video.Checked=false;
+                ExpectWorkspace(!auto.Enabled,"auto mode is scoped to video batches");
+                image.Checked=false;video.Checked=true;
+                await AwaitOverlay(()=>preview.Enabled,"restore complete video batch");
+                auto.Checked=true;
+                await AwaitOverlay(()=>refresh.Enabled&&status.Text.Contains("确认下载完成"),"arm cancellation test");
+                auto.Checked=false;
+                await Task.Delay(310);
+                ExpectWorkspace(calls.Count==0,"cancelled wait never executes");
+                gate=new TaskCompletionSource<bool>();
+                auto.Checked=true;
+                await AwaitOverlay(()=>calls.Count==1,"read-only preview in progress");
+                ExpectWorkspace(auto.Enabled,"automatic preview can still be cancelled");
+                auto.Checked=false;
+                gate.SetResult(true);gate=null;
+                await AwaitOverlay(()=>refresh.Enabled,"preview cancellation finished");
+                ExpectWorkspace(calls.SequenceEqual(new[]{"video_overlay_preview","video_overlay_cancel"})&&!apply.Enabled,"no late apply after cancellation");
+                foreach(var scenario in new[]{"blocked","short","changed","error","rate"}) {
+                    test=scenario;calls.Clear();
+                    auto.Checked=true;
+                    await AwaitOverlay(()=>!auto.Checked&&refresh.Enabled,"one-shot completion for "+scenario);
+                    await Task.Delay(180);
+                    int writes=scenario=="error"?1:scenario=="rate"?2:0;
+                    ExpectWorkspace(calls.Count(a=>a=="video_overlay_preview")==1&&calls.Count(a=>a=="video_overlay_apply")==writes&&
+                        !apply.Enabled&&(scenario!="changed"||calls.Last()=="video_overlay_cancel"),"no repeat or stale write "+scenario+" "+status.Text);
+                }
+                calls.Clear();
+                auto.Checked=true;
+                dialog.Close();
+                await Task.Delay(320);
+                ExpectWorkspace(calls.Count==0&&!Backend.IsRunning,"closing stops the timer and discards in-flight scans");
             }
         }
 

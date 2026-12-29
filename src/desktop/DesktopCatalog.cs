@@ -96,6 +96,7 @@ namespace Xiaolu.Desktop {
             AddResolveTool("星酱联动", "声幕 导回", null, "星酱联动");
             AddResolveTool("剧本对照", "剧本 悬浮窗 OCR 字幕 台词 专注 穿透", ShowScriptOverlay);
             AddResolveTool("全集台词预览", "剧本对照 全集预览 台词搜索 跟随 字幕 疑漏 待复核", ShowEpisodePreview);
+            AddResolveTool("剧本预览", "完整剧本 剧本原文 场景 人物 动作 画面 对白 跟随播放 播放头", ShowScriptReader);
             AddResolveTool("核对本集", "剧本对照 字幕文字核对 字幕核对 全集核对 逐条核对 错词 缺词 待复核", ReviewCurrentScriptEpisode);
             AddResolveTool("时间线管理", "改名 重命名 复制 拆集表", OpenManagement);
             AddResolveTool("素材上轨", "AI 标记 SRT 叠加 视频 图片", OpenVideoOverlay);

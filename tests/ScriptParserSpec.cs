@@ -56,7 +56,106 @@ internal static class ScriptParserSpec {
         return text.Replace("&", "&amp;").Replace("<", "&lt;").Replace(">", "&gt;");
     }
 
+    static void TestSceneHeadings() {
+        var doc = ScriptParser.ParseLines(new[] {
+            "第22集", "场：22-1", "景：山边客栈 夜 内", "人物：阿宁",
+            "阿宁：走吧。", "Ning: Let's go.",
+            "场：22-2", "景：二楼书房 夜 内", "人物：夫人",
+            "夫人：备车。", "Madam: Ready the carriage."
+        });
+        Check(doc.Lines.Count == 2 && doc.Lines[0].Speaker == "阿宁" && doc.Lines[1].Speaker == "夫人",
+            "abbreviated scene labels must not become dialogue or inflate episode totals");
+        Check(doc.Lines[0].LineIndex == 0 && doc.Lines[1].LineIndex == 1 &&
+            doc.Lines[0].En == "Let's go." && doc.Lines[1].En == "Ready the carriage.",
+            "scene changes preserve bilingual pairs and contiguous line numbers");
+        var audit = SubtitleAudit.Compare(doc.Lines.ToArray(), new[] {
+            new SubtitleCue { First = 0, Text = "走吧。" }, new SubtitleCue { First = 25, Text = "备车。" }
+        });
+        Check(audit.Count == 2 && audit.All(row => row.Kind == "完全匹配"),
+            "episode audit does not report scene descriptions as missing dialogue");
+
+        var mixed = ScriptParser.ParseLines(new[] {
+            "景 ： Ella花店　日　外", "景: 街道 外/夜", "景：客厅（日内）",
+            "景：快进来！", "景（OS）：三日内必须赶回去。", "景明：二楼书房 夜 内",
+            "景：三日内", "小景", "明天再来。"
+        });
+        Check(mixed.Lines.Select(l => l.Speaker).SequenceEqual(new[] { "景", "景", "景明", "景", "小景" }) &&
+            mixed.Lines[0].Tag == "开口" && mixed.Lines[1].Tag == "OS" && mixed.Lines[3].Zh == "三日内",
+            "match scene formatting, not a character named 景, a name containing 景, or spoken location text");
+
+        var separate = ScriptParser.ParseLines(new[] {
+            "甲：有人吗？", "场：22-2A", "景：门口 日 外", "Sam: Come in.",
+            "景：客厅 夜 内", "乙：我在这里。", "景：院子 日 外", "Tom", "别走。"
+        });
+        Check(separate.Lines.Count == 4 && separate.Lines[0].En == "" && separate.Lines[1].Zh == "" &&
+            separate.Lines[2].En == "" && separate.Lines[3].Speaker == "Tom",
+            "neither named nor standalone translations attach across scene boundaries");
+        var source = new[] { "剧名：归航", "人物小传：兄妹二人", "第22集", "场：22-1", "景：船舱", "人物：小兰",
+            "△她放下手中的信。", "小兰", "（OS）", "终于回来了。", "Lan: At last, we're back.",
+            "场：22-2", "景：快走！", "人物：小景", "小景：出发。", "Go!" };
+        var raw = ScriptParser.ParseLines(source);
+        Check(raw.Paragraphs.Select(p=>p.Text).SequenceEqual(source) && raw.Paragraphs.Select(p=>p.Index).SequenceEqual(Enumerable.Range(0,source.Length)),
+            "reader keeps every nonempty paragraph in original order");
+        Check(raw.Paragraphs[0].Ep==ScriptDocument.Preface && raw.Paragraphs[4].Kind==ScriptParagraphKind.Location &&
+            raw.Paragraphs[5].Kind==ScriptParagraphKind.Cast && raw.Paragraphs[6].Kind==ScriptParagraphKind.Action &&
+            raw.Paragraphs[7].Kind==ScriptParagraphKind.Speaker && raw.Paragraphs[8].Kind==ScriptParagraphKind.Action,
+            "scene context recognises abbreviated location, cast, direction and split name");
+        Check(raw.Lines.Count==3 && raw.Lines[0].Tag=="OS" && raw.Lines[0].SourceIndex==9 && raw.Lines[0].SourceEnd==10 &&
+            raw.Lines[1].Speaker=="景" && raw.Lines.Last().En=="Go!" && raw.Paragraphs[15].Translation,
+            "spoken commands between headings remain dialogue and OS pairs retain exact source positions");
+        var name=ScriptParser.ParseLines(new[]{"Eva：Tom。","Eva：你来了。","Eva: You're here.","Ben: Hello.","Ben：你好。"});
+        Check(name.Lines.Count==3 && name.Lines[0].En=="Tom。" && name.Lines[0].Zh=="" && !name.Paragraphs[0].Translation &&
+            name.Lines[1].En=="You're here." && name.Paragraphs[2].Translation && name.Paragraphs[3].Translation &&
+            name.Lines[2].SourceIndex==4 && name.Paragraphs[3].Dialogue==name.Paragraphs[4].Dialogue,
+            "standalone Latin name, forward and reverse translations");
+    }
+
+    static void TestPlayhead() {
+        var doc=ScriptParser.ParseLines(new[]{"第1集","场：1-1","景：街头 夜 外","△路灯亮起。","甲：快进来！","A: Come in quickly.",
+            "△他关上门。","△一阵风吹过。","乙：等等。","B: Wait.","丙：等等。","C: Wait.",
+            "丁：你先走。","D: Go ahead.","戊：我留下。","E: I'll stay.","△众人散去。","第2集","△另一个场景。","甲：天亮了。"});
+        var lines=doc.Lines.Where(l=>l.Ep=="第1集").ToArray();
+        var cues=new[]{
+            new SubtitleCue{Id="a",First=110,Last=129,Text="Come in"},
+            new SubtitleCue{Id="b",First=135,Last=150,Text="quickly!"},
+            new SubtitleCue{Id="c",First=200,Last=220,Text="Wait."},
+            new SubtitleCue{Id="d",First=225,Last=245,Text="Wait."},
+            new SubtitleCue{Id="e",First=255,Last=345,Text="Go ahead. I'll stay."}
+        };
+        var rows=SubtitleAudit.Compare(lines,cues);
+        var map=new ScriptPlayback(doc,"第1集",cues,rows,80,400,25);
+        Check(map.At(79).Paragraph==null&&map.At(80).Kind==ScriptPositionKind.Action&&map.At(109).Paragraph.Text.Contains("路灯")&&
+            map.At(110).Kind==ScriptPositionKind.Subtitle&&map.At(129).Kind==ScriptPositionKind.Nearby &&
+            map.At(135).Paragraph.Dialogue==lines[0],"half-open boundaries and split dialogue at nonzero timeline start");
+        Check(map.At(150).Kind==ScriptPositionKind.Action&&map.At(199).Paragraph.Text.Contains("风")&&
+            map.At(200).Paragraph.Dialogue==lines[1]&&map.At(225).Paragraph.Dialogue==lines[2]&&
+            map.Anchors[cues[0].Key]==map.Anchors[cues[1].Key],"interpolated stage directions and repeated lines retain distinct anchors");
+        Check(map.At(255).Kind==ScriptPositionKind.SharedCue&&map.At(255).Paragraph.Dialogue==lines[3]&&
+            map.At(344).Paragraph.Dialogue==lines[4]&&map.At(345).Paragraph.Text.Contains("散去")&&map.At(400).Paragraph==null,
+            "merged cues advance in script order and stay within their episode");
+        Check(map.At(214).Paragraph.Dialogue==lines[1]&&map.At(113).Paragraph.Dialogue==lines[0],"seek backward without walking prior positions");
+        var none=new SubtitleCue[0];
+        var duration=new ScriptPlayback(doc,"第1集",none,new SubtitleFinding[0],80,400,25);
+        Check(duration.DurationOnly&&duration.At(90).Kind==ScriptPositionKind.Duration&&duration.At(399).Paragraph.Text.Contains("散去")&&
+            Enumerable.Range(80,320).Select(f=>duration.At(f).Paragraph).All(p=>p.Ep=="第1集"&&!p.Translation),
+            "duration fallback excludes translations and later episodes");
+        Check(new ScriptPlayback(doc,"全部集数",none,rows,80,400,25).At(200).Paragraph==null &&
+            new ScriptPlayback(doc,"第1集",none,rows,80,80,25).At(80).Paragraph==null,"no invented timing for unknown duration or episode");
+        var notConfirmed=new[]{new SubtitleFinding {Line=lines[0],Cue=cues[0],Kind="整句缺失"},
+            new SubtitleFinding {Line=lines[1],Cue=cues[1],Kind="错词",Segments=new[]{cues[1]}}};
+        var partial=new ScriptPlayback(doc,"第1集",cues,notConfirmed,80,400,25);
+        Check(!partial.Anchors.ContainsKey(cues[0].Key)&&partial.At(118).Paragraph==null&&partial.At(140).Paragraph==null,
+            "a missing or unreliable line is never a reliable reader anchor");
+        var silent=ScriptParser.ParseLines(new[]{"△拉开窗帘。","△她停下来。","△阳光洒满房间。"});
+        var fast=new ScriptPlayback(silent,"全部集数",none,new SubtitleFinding[0],0,20,25);
+        Check(silent.Lines.Count==0 && fast.At(0).Paragraph==silent.Paragraphs[0]&&fast.At(19).Paragraph==fast.At(0).Paragraph,
+            "pure action script and a short pause hold a readable position");
+        Check(ScriptPosition.FromLine(doc,ScriptParser.ParseLines(new[]{"甲：别走。"}).Lines[0],ScriptPositionKind.Ocr).Paragraph==null,
+            "stale hits from another document cannot move the current script");
+    }
+
     static void TestScriptSuite(string workDir) {
+        TestSceneHeadings();
         var doc = ScriptParser.ParseLines(new[] {
             "《测试双语短剧》",
             "人物小传：",
@@ -153,6 +252,7 @@ internal static class ScriptParserSpec {
             "<w:document xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\">" +
             "<w:body>" +
             "<w:p><w:r><w:t>" + EscXml("第1集") + "</w:t></w:r></w:p>" +
+            "<w:p><w:r><w:t>场：1-1</w:t><w:br/><w:t>景：</w:t></w:r><w:r><w:t>木屋 夜 内</w:t></w:r></w:p>" +
             "<w:p><w:r><w:t>" + EscXml("Perla（OS）：我叫Perla……") + "</w:t><w:br/><w:t>" + EscXml("Perla （OS）: I'm Perla...") + "</w:t></w:r>" +
             "<w:del><w:r><w:t>DELETED TEXT</w:t></w:r></w:del></w:p>" +
             "<w:tbl><w:tr><w:tc><w:p><w:r><w:t>" + EscXml("Javier：（电话音）老大，怎么半天联系不上你？") + "</w:t></w:r></w:p></w:tc></w:tr>" +
@@ -979,6 +1079,7 @@ internal static class ScriptParserSpec {
             Directory.CreateDirectory(workDir);
             TestScriptSuite(workDir);
             TestSubtitleAudit();
+            TestPlayhead();
             ProbeOcrRuntimeIfRequested(args, workDir);
             File.WriteAllText(Path.Combine(workDir, "result.txt"), "PASS " + checks + " script parser & HUD checks");
             Console.WriteLine("PASS " + checks + " script parser & HUD checks");

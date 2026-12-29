@@ -1,6 +1,6 @@
 # Windows 桌面工作台开发说明
 
-独立版 v7.6.2 沿用 .NET Framework、Windows Forms 和既有设置文件。达芬奇内插件仍为 v5.7。运行库准备步骤见 [README](../README.md#开发与构建)，尺寸、动画和验收规则见 [UI 开发规范](UI_SPEC.md)。
+独立版 v7.6.3 沿用 .NET Framework、Windows Forms 和既有设置文件。达芬奇内插件仍为 v5.7。运行库准备步骤见 [README](../README.md#开发与构建)，尺寸、动画和验收规则见 [UI 开发规范](UI_SPEC.md)。
 
 ## 从操作找到代码
 
@@ -19,6 +19,8 @@
 | 时间线管理 | `Dialogs.cs`、`TimelineCopyEpisodes.cs` | 默认批量复制。指定集数时将去重后的有序数组作为 `options.numbers` 传给连接层，留空时仍用 `start` 和 `count`。两者都走整批重名检查。 |
 | 剧本对照 | `ScriptOverlayIntegration.cs`、`ScriptOverlayForm.cs`、`ScriptOverlayLayout.cs`、`ScriptOverlayReadout.cs`、`ScriptOverlayMenu.cs` | 主窗协调自动匹配和入口，悬浮窗分别管理状态、尺寸、字幕绘制和菜单。保留旧版保存的物理宽度及框选坐标。 |
 | 全集台词预览 | `EpisodeScriptPreviewForm.cs`、`SubtitleSource.cs` | 支持独立打开。导入、切换项目和切换集数时校验剧本来源。空白窗支持导入，已有台词时忽略误拖。 |
+| 剧本预览 | `ScriptParser.cs`、`ScriptPlayback.cs`、`ScriptReaderIntegration.cs`、`ScriptReaderForm.cs`、`ScriptReaderWindow.cs`、`ScriptReaderPage.cs` | 保留原文段落，与台词核对共用字幕快照。估算位置只用于显示，手动翻阅要暂停跟随。 |
+| 等待下载和自动上轨 | `VideoOverlayForm.cs`、`OverlayDownloadBatch.cs` | 在后台读取目录，保留手动指定。文件稳定后预检，预检后再核对同一批文件。写入前可取消，失败后不自动重试写入。 |
 | 核对本集 | `SubtitleAuditWindow.cs`、`SubtitleAuditView.cs` | 按发起窗口的选择确定集数。读取字幕、异步回调、定位播放头时校验项目、时间线与轨道。自动核对与手动标记独立。 |
 | 文件夹同步 | `ResolveSyncPage.cs`、`SyncRequest.cs`、`SyncSources.cs` | 交给后台前复制来源、目标、间隔和映射。检查返回后重新核对项目和选择。目标失效时请用户重选。 |
 | 历史记录和设置 | `TaskHistory.cs`、`TaskHistoryForm.cs`、`DesktopSettingsPage.cs` | 新建记录写入成功后才淘汰旧记录。按记录 ID 恢复光标。质检可按原范围复查，历史窗口不会重放写入操作。 |
@@ -53,7 +55,7 @@ python tests/run_jianying_page.py
 python tests/run_window_manager_page.py
 python tests/run_freeze_shortcuts.py --fixture-only
 python tests/run_update.py
-python tests/run_desktop_package.py 'outputs/current/小鹿的妙妙工具箱_独立EXE_v7.6.2_时间线多段复制版/小鹿的妙妙工具箱.exe'
+python tests/run_desktop_package.py 'outputs/current/小鹿的妙妙工具箱_独立EXE_v7.6.3_剧本预览与自动上轨版/小鹿的妙妙工具箱.exe'
 ```
 
 `run_desktop_workspace.py`、`run_tray_menu.py` 和 `run_combo_popup.py` 都支持 `--modes native virtual96 sim125 sim150`。工作台和菜单测试还支持 `lite`。`native` 采用系统 DPI，有第二台显示器时移动真实测试窗口并检查返回位置和尺寸。`virtual96` 使用 Windows 的 96 DPI 虚拟化。`sim125` 和 `sim150` 只对测试进程调整尺寸和字体，用于检查分数比例的布局。`lite` 编译无录屏配置。没有改动系统缩放选项。

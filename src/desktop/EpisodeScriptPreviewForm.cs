@@ -60,7 +60,8 @@ namespace Xiaolu.Desktop {
         readonly LiveBannerPanel bannerPanel;
         readonly PreviewListPanel listPanel;
 
-        readonly SoftButton btnLocate, btnPin, btnClose, btnAudit, btnImport;
+        readonly SoftButton btnLocate, btnPin, btnClose, btnAudit, btnImport, btnReader;
+        internal Action<string> OpenReader;
         readonly SoftComboBox epCombo;
         readonly RoundedInputFrame epFrame, searchFrame;
         readonly TextBox searchBox;
@@ -123,6 +124,9 @@ namespace Xiaolu.Desktop {
             KeyPreview = true;
 
             headerPanel = new HeaderStripPanel(this) { Dock = DockStyle.Top };
+            btnReader = new SoftButton { Text = "剧本预览", Margin = Padding.Empty };
+            tip.SetToolTip(btnReader, "另开剧本原文，跟随播放头查看场景、动作和台词");
+            btnReader.Click += (s, e) => { if (OpenReader != null) OpenReader(SelectedEpisode); };
             btnLocate = new SoftButton { Text = "定位", Margin = Padding.Empty };
             tip.SetToolTip(btnLocate, "滚动定位到当前字幕命中的台词");
             btnLocate.Click += (s, e) => ScrollToActiveLine(true);
@@ -135,7 +139,7 @@ namespace Xiaolu.Desktop {
             btnClose.AccessibleName = "关闭全集预览";
             tip.SetToolTip(btnClose, "关闭全集预览窗");
             btnClose.Click += (s, e) => HidePreview();
-            headerPanel.Controls.AddRange(new Control[] { btnLocate, btnPin, btnClose });
+            headerPanel.Controls.AddRange(new Control[] { btnReader, btnLocate, btnPin, btnClose });
 
             controlsPanel = new ControlsStripPanel(this) { Dock = DockStyle.Top };
             epCombo = (SoftComboBox)UI.Combo(120, "全部集数");
@@ -405,12 +409,15 @@ namespace Xiaolu.Desktop {
             int pad = S(narrow ? 8 : 12), gap = S(narrow ? 6 : 8);
             int h = S(compact ? 30 : 32);
             headerPanel.Height = S(compact ? 50 : 56);
-            int y = (headerPanel.Height - h) / 2, titleButtonW = S(narrow ? 52 : 74);
-            btnPin.Icon = narrow ? "" : "\uE718";
-            btnLocate.Icon = narrow ? "" : Icons.Screen;
+            bool tightHeader = w < S(500);
+            int y = (headerPanel.Height - h) / 2, titleButtonW = S(tightHeader ? 50 : 74);
+            btnPin.Icon = tightHeader ? "" : "\uE718";
+            btnLocate.Icon = tightHeader ? "" : Icons.Screen;
             btnClose.SetBounds(w - pad - h, y, h, h);
             btnPin.SetBounds(btnClose.Left - gap - titleButtonW, y, titleButtonW, h);
             btnLocate.SetBounds(btnPin.Left - gap - titleButtonW, y, titleButtonW, h);
+            int readerW = S(tightHeader ? 82 : 86);
+            btnReader.SetBounds(btnLocate.Left - gap - readerW, y, readerW, h);
 
             int inputH = S(compact ? 32 : 36), firstY = S(2);
             int secondY = firstY + inputH + (compact ? S(6) : gap);
@@ -802,6 +809,7 @@ namespace Xiaolu.Desktop {
             }
             btnAudit.Enabled = selected.Count > 0;
             controlsPanel.Visible = btnLocate.Visible = HasScript;
+            btnReader.Visible = OpenReader != null && HasScript;
             bannerPanel.Visible = selected.Count > 0;
             btnImport.Enabled = ImportDocument != null;
             btnImport.Visible = !HasScript;
@@ -933,7 +941,7 @@ namespace Xiaolu.Desktop {
                 base.OnPaint(e);
                 var g = e.Graphics;
                 var p = owner.hudPalette;
-                int x = owner.S(14), right = owner.btnLocate.Left - owner.S(8);
+                int x = owner.S(14), right = (owner.btnReader.Visible ? owner.btnReader.Left : owner.btnLocate.Left) - owner.S(8);
                 int total = owner.listPanel.TotalEpisodeLines;
                 int shown = owner.listPanel.Entries.Count;
                 int titleH = owner.S(23), infoH = total == 0 ? 0 : owner.S(18);

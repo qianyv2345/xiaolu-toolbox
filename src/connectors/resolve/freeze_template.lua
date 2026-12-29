@@ -455,7 +455,8 @@ return function(M)
                 return false
             end
         end
-        if live:GetDuration()~=tplItem.duration then return false end
+        local duration=live:GetDuration()
+        if duration~=tplItem.duration and (not tplItem.pasteDuration or duration~=tplItem.pasteDuration) then return false end
         local okMpi,mpi=pcall(function() return live:GetMediaPoolItem() end)
         mpi=okMpi and mpi or nil
         if tplItem.hasMedia then
@@ -467,6 +468,11 @@ return function(M)
         else
             return mpi==nil
         end
+    end
+
+    local function placed(clip,entry,anchor)
+        local first=anchor+entry.offset
+        return clip:GetStart()==first and match_clip(clip,entry) and clip:GetEnd()==first+clip:GetDuration()
     end
 
     function T.detect_existing(t,tpl,mappedVideos,freezeVideoTrack,videoMaxEnd,durationFrames)
@@ -514,32 +520,31 @@ return function(M)
 
         local completeAnchors={}
         for _,anchor in ipairs(candidateAnchors) do
-            local allVideoMatch=true
+            local allVideoMatch,matchedEnd=true,anchor
             for _,mv in ipairs(mappedVideos) do
                 if mv.targetTrack>vCount then allVideoMatch=false;break end
-                local expectedStart=anchor+mv.offset
-                local expectedEnd=anchor+mv.endOffset
                 local found=false
                 for _,clip in ipairs(cached_items('video',mv.targetTrack)) do
-                    if clip:GetStart()==expectedStart and clip:GetEnd()==expectedEnd and match_clip(clip,mv) then
+                    if placed(clip,mv,anchor) then
+                        matchedEnd=math.max(matchedEnd,clip:GetEnd())
                         found=true;break
                     end
                 end
                 if not found then allVideoMatch=false;break end
             end
-            if allVideoMatch and anchor+tpl.videoCoverEndOffset>=videoMaxEnd then
+            if allVideoMatch and matchedEnd>=videoMaxEnd then
                 local matchedAudioTrack=nil
                 if tpl.hasAudio then
-                    local aTpl=tpl.audioItems[1]
-                    local aStart=anchor+aTpl.offset
-                    local aEnd=anchor+aTpl.endOffset
                     for tr=1,aCount do
-                        for _,clip in ipairs(cached_items('audio',tr)) do
-                            if clip:GetStart()==aStart and clip:GetEnd()==aEnd and match_clip(clip,aTpl) then
-                                matchedAudioTrack=tr;break
+                        local complete=true
+                        for _,aTpl in ipairs(tpl.audioItems) do
+                            local found=false
+                            for _,clip in ipairs(cached_items('audio',tr)) do
+                                if placed(clip,aTpl,anchor) then found=true;break end
                             end
+                            if not found then complete=false;break end
                         end
-                        if matchedAudioTrack then break end
+                        if complete then matchedAudioTrack=tr;break end
                     end
                 end
                 if not tpl.hasAudio or matchedAudioTrack then
@@ -575,23 +580,69 @@ return function(M)
         }
     end
 
+    -- Keep the original template in its own clock for checking the temporary
+    -- copy. Map shared edit points once relative to the anchor, so adjacent
+    -- clips cannot drift apart and the episode's timecode origin never scales.
+    local function project_template(source,fps,shift)
+        local function frame(n)
+            local rounded=math.floor(math.abs(n)*fps/source.fps+0.5)
+            return n<0 and -rounded or rounded
+        end
+        local tpl={
+            videoItems={},audioItems={},hasAudio=source.hasAudio,
+            minTemplateVideoTrack=source.minTemplateVideoTrack,
+            videoStartOffset=frame(source.videoStartOffset),videoEndOffset=frame(source.videoEndOffset),
+            videoCoverStartOffset=frame(source.videoCoverStartOffset),videoCoverEndOffset=frame(source.videoCoverEndOffset),
+            audioOffsetFrames=source.hasAudio and frame(source.audioOffsetFrames)+shift or 0,
+            audioEndOffset=source.hasAudio and frame(source.audioEndOffset)+shift or 0
+        }
+        tpl.videoDurationFrames=tpl.videoCoverEndOffset-tpl.videoCoverStartOffset
+        tpl.videoDurationSeconds=tpl.videoDurationFrames/fps
+        tpl.audioLeadFrames=math.max(0,-tpl.audioOffsetFrames)
+        tpl.audioLimit=tpl.audioEndOffset
+        local combined=source.hasAudio and shift==0
+        for _,item in ipairs(source.items) do
+            local audio=item.kind=='audio'
+            local delta=audio and shift or 0
+            local first,last=frame(item.offset)+delta,frame(item.endOffset)+delta
+            assert(last>first,'模板片段「'..item.name..'」换算后不足一帧，请延长该片段再执行')
+            -- A native paste can snap the duration or both edges relative to
+            -- the clipboard start. Accept only those calculated integer lengths
+            -- at the exact planned start, never a blanket +/- one frame window.
+            local alternate=nil
+            if source.fps~=fps then
+                local groupStart=audio and source.audioOffsetFrames or source.videoStartOffset
+                if combined then groupStart=math.min(source.videoStartOffset,source.audioOffsetFrames) end
+                local function allow(length)
+                    if length>0 and math.abs(length-(last-first))==1 then alternate=length end
+                end
+                allow(frame(item.duration))
+                if frame(groupStart)+frame(item.offset-groupStart)+delta==first then
+                    allow(frame(item.endOffset-groupStart)-frame(item.offset-groupStart))
+                end
+            end
+            local limit=math.max(last,first+(alternate or 0))
+            if audio then tpl.audioLimit=math.max(tpl.audioLimit,limit) end
+            local group=audio and tpl.audioItems or tpl.videoItems
+            group[#group+1]={
+                key=item.key,kind=item.kind,track=item.track,name=item.name,
+                offset=first,endOffset=last,duration=last-first,pasteDuration=alternate,endLimit=limit,
+                hasMedia=item.hasMedia,mediaId=item.mediaId,filePath=item.filePath,isAdjustment=item.isAdjustment
+            }
+        end
+        return tpl
+    end
+
     function T.plan_preview(p,t,fps,baseline,cfg,manualSeconds)
         local clock=M.timeline_clock(t,fps)
         assert(type(cfg)=='table' and cfg.enabled==true,'模板配置无效')
         assert(tostring(cfg.timelineId or '')~='','请先在“当前帧接片尾”中选择一条片尾模板时间线')
-        local tpl=T.inspect_template(p,cfg.timelineId,{anchorKey=cfg.anchorKey,readFlags=false})
-        assert(norm_id(t:GetUniqueId())~=tpl.rawId,'不能在模板时间线自身上执行片尾定格')
-        assert(tpl.fps==fps,'模板时间线帧率（'..tpl.fps..'fps）与当前时间线（'..fps..'fps）不一致')
-        if #tpl.issues>0 then error(tpl.issues[1]) end
+        local source=T.inspect_template(p,cfg.timelineId,{anchorKey=cfg.anchorKey,readFlags=false})
+        assert(norm_id(t:GetUniqueId())~=source.rawId,'不能在模板时间线自身上执行片尾定格')
+        if #source.issues>0 then error(source.issues[1]) end
         local shift=tonumber(cfg.audioShiftFrames or 0)
         assert(shift and shift%1==0 and math.abs(shift)<=9999,'音效微调须为 -9999 至 9999 的整数帧')
-        if tpl.hasAudio then
-            tpl.audioOffsetFrames=tpl.audioOffsetFrames+shift
-            tpl.audioEndOffset=tpl.audioEndOffset+shift
-            for _,clip in ipairs(tpl.audioItems) do
-                clip.offset=clip.offset+shift;clip.endOffset=clip.endOffset+shift
-            end
-        end
+        local tpl=project_template(source,fps,shift)
 
         local freezeVideoTrack=tonumber(cfg.freezeVideoTrack or 1)
         assert(freezeVideoTrack and freezeVideoTrack>=1 and freezeVideoTrack==math.floor(freezeVideoTrack) and freezeVideoTrack<=32,'目标冻结视频轨须为 1–32 的整数')
@@ -614,14 +665,10 @@ return function(M)
         if tpl.minTemplateVideoTrack<=freezeVideoTrack then
             videoTrackShift=freezeVideoTrack-tpl.minTemplateVideoTrack+1
         end
-        local mappedVideos={}
-        for _,v in ipairs(tpl.videoItems) do
-            local targetTrack=v.track+videoTrackShift
-            mappedVideos[#mappedVideos+1]={
-                key=v.key,kind='video',sourceTrack=v.track,targetTrack=targetTrack,
-                name=v.name,offset=v.offset,endOffset=v.endOffset,duration=v.duration,
-                hasMedia=v.hasMedia,mediaId=v.mediaId,filePath=v.filePath,isAdjustment=v.isAdjustment
-            }
+        local mappedVideos=tpl.videoItems
+        for _,v in ipairs(mappedVideos) do
+            v.sourceTrack=v.track
+            v.targetTrack=v.track+videoTrackShift
         end
 
         local videoMaxEnd=nil
@@ -653,7 +700,7 @@ return function(M)
                 if mv.targetTrack>maxNeededVTrack then maxNeededVTrack=mv.targetTrack end
                 if mv.targetTrack<=vCount then
                     M.require_writable_track(t,'video',mv.targetTrack)
-                    local hits=track_overlaps(t,'video',mv.targetTrack,baseFrame+mv.offset,baseFrame+mv.endOffset)
+                    local hits=track_overlaps(t,'video',mv.targetTrack,baseFrame+mv.offset,baseFrame+mv.endLimit)
                     assert(#hits==0,'模板目标视频轨 V'..mv.targetTrack..' 在目标区间存在已有素材，请检查时间线')
                 end
             end
@@ -664,7 +711,7 @@ return function(M)
                 audioStart=baseFrame+tpl.audioOffsetFrames
                 audioEnd=baseFrame+tpl.audioEndOffset
                 assert(audioStart>=t:GetStartFrame(),'片尾音效提前进入位置（'..audioStart..'）早于时间线起点（'..t:GetStartFrame()..'），无法插入')
-                audioPlan=T.resolve_audio_target(t,cfg,audioStart,audioEnd)
+                audioPlan=T.resolve_audio_target(t,cfg,audioStart,baseFrame+tpl.audioLimit)
                 expectedNewClips=expectedNewClips+#tpl.audioItems
             end
         else
@@ -691,10 +738,10 @@ return function(M)
         return {
             mode=mode,
             modeLabel=mode=='fill_freeze' and '已有模板，仅补冻结画面' or '全自动生成片尾（定格 + 模板）',
-            template=tpl,
-            templateId=tpl.id,
-            templateRawId=tpl.rawId,
-            templateName=tpl.name,
+            template=tpl,sourceTemplate=source,targetFps=fps,
+            templateId=source.id,
+            templateRawId=source.rawId,
+            templateName=source.name,
             freezeVideoTrack=freezeVideoTrack,
             videoTrackShift=videoTrackShift,
             combined=mode=='full' and tpl.hasAudio and shift==0,
@@ -758,7 +805,8 @@ return function(M)
     end
 
     local function check_target_clock(t,plan)
-        local clock=M.timeline_clock(t,plan.template.fps)
+        assert(M.fps(t:GetSetting('timelineFrameRate'))==plan.targetFps,'目标时间线帧率已变化，请重新预览')
+        local clock=M.timeline_clock(t,plan.targetFps)
         assert(clock.origin==plan.origin and clock.offset==plan.displayOffset,'目标时间线起点或时间码已变化，请重新预览')
         return clock
     end
@@ -769,7 +817,7 @@ return function(M)
         local name=t:GetTrackName('audio',index)
         assert(name==plan.audioPlan.trackName,'目标音轨已改名或移动，请重新预览')
         assert(M.audio_role(name,index,plan.audioRoles)~='对白','目标音轨为对白轨，请重新预览')
-        assert(#track_overlaps(t,'audio',index,plan.audioStart,plan.audioEnd)==0,'A'..index..' 目标时间范围存在素材')
+        assert(#track_overlaps(t,'audio',index,plan.audioStart,plan.baseFrame+plan.template.audioLimit)==0,'A'..index..' 目标时间范围存在素材')
     end
     local function ensure_audio_destination(t,plan)
         -- Create target audio track(s) on target timeline if planned.
@@ -804,16 +852,19 @@ return function(M)
         M.require_writable_track(dup,'audio',dstTr)
     end
 
-    -- Select All operates on the live duplicate. Check its complete contents
-    -- against the plan before sending a mixed native clipboard to the episode.
-    local function verify_combined_source(dup,plan)
-        local source=plan.template
+    -- Select All operates on the live duplicate. Its clips are still in
+    -- source frames even when the destination uses a different frame rate.
+    local function verify_copy_source(dup,plan,video,audio)
+        local source=plan.sourceTemplate
+        assert(M.fps(dup:GetSetting('timelineFrameRate'))==source.fps,'模板时间线帧率已变化，请重新预览')
         local expected={video={},audio={},subtitle={}}
         for _,clip in ipairs(source.items) do
-            local tr=clip.kind=='audio' and plan.audioPlan.trackIndex or clip.track+plan.videoTrackShift
-            local byTrack=expected[clip.kind]
-            byTrack[tr]=byTrack[tr] or {}
-            byTrack[tr][clip.index]=clip
+            if (clip.kind=='video' and video) or (clip.kind=='audio' and audio) then
+                local tr=clip.kind=='audio' and plan.audioPlan.trackIndex or clip.track+plan.videoTrackShift
+                local byTrack=expected[clip.kind]
+                byTrack[tr]=byTrack[tr] or {}
+                byTrack[tr][clip.index]=clip
+            end
         end
         local origin=dup:GetStartFrame()
         for _,kind in ipairs({'video','audio','subtitle'}) do
@@ -851,7 +902,7 @@ return function(M)
     local function check_video_destination(t,plan)
         for _,mv in ipairs(plan.mappedVideos) do
             M.require_writable_track(t,'video',mv.targetTrack)
-            assert(#track_overlaps(t,'video',mv.targetTrack,plan.baseFrame+mv.offset,plan.baseFrame+mv.endOffset)==0,'模板目标视频轨 V'..mv.targetTrack..' 出现占用')
+            assert(#track_overlaps(t,'video',mv.targetTrack,plan.baseFrame+mv.offset,plan.baseFrame+mv.endLimit)==0,'模板目标视频轨 V'..mv.targetTrack..' 出现占用')
         end
     end
     function T.check_combined_destination(t,s)
@@ -892,7 +943,7 @@ return function(M)
         activate_timeline(p,dupId,'临时模板视频副本')
 
         if plan.combined then
-            align_audio_track(dup,plan.template,plan.audioPlan.trackIndex)
+            align_audio_track(dup,plan.sourceTemplate,plan.audioPlan.trackIndex)
         else
             local audioClips={}
             for tr=1,dup:GetTrackCount('audio') do
@@ -911,9 +962,9 @@ return function(M)
         end
         -- Verify live template items match planned signature before copying.
         assert(dup:GetTrackCount('video')>=plan.freezeVideoTrack,'临时模板轨道数不足')
+        verify_copy_source(dup,plan,true,plan.combined)
         local pasteAt=plan.baseFrame+plan.minVideoOffset
         if plan.combined then
-            verify_combined_source(dup,plan)
             pasteAt=math.min(pasteAt,plan.audioStart)
         end
         s.expectedTimelineId=dupId
@@ -948,18 +999,16 @@ return function(M)
         local foundMap={}
         local matchedCount=0
         for _,mv in ipairs(plan.mappedVideos) do
-            local targetStart=plan.baseFrame+mv.offset
-            local targetEnd=plan.baseFrame+mv.endOffset
             local hit=nil
             for _,clip in ipairs(items(t,'video',mv.targetTrack)) do
                 local cid=raw_id(clip)
                 if not s.baseline[cid] and cid~=raw_id(s.copy.clip) then
-                    if clip:GetStart()==targetStart and clip:GetEnd()==targetEnd and match_clip(clip,mv) then
+                    if placed(clip,mv,plan.baseFrame) then
                         hit=clip;break
                     end
                 end
             end
-            if hit then matchedCount=matchedCount+1;foundMap[raw_id(hit)]=true end
+            if hit then matchedCount=matchedCount+1;foundMap[raw_id(hit)]=hit:GetEnd() end
             if strict then assert(hit,'模板视频层未在 V'..mv.targetTrack..' 到位：'..mv.name) end
         end
         if not strict then return matchedCount==#plan.mappedVideos end
@@ -971,6 +1020,9 @@ return function(M)
                     error('粘贴模板视频后出现非预期片段：V'..tr..' '..tostring(clip:GetName()))
                 end
             end
+        end
+        if s.templateVideoIds then
+            for key,last in pairs(s.templateVideoIds) do assert(foundMap[key]==last,'模板视频复核时发生变化') end
         end
         s.templateVideoIds=foundMap
         return true
@@ -1046,7 +1098,7 @@ return function(M)
             last=now
         end
         local plan=s.templatePlan
-        local tpl=plan.template
+        local tpl=plan.sourceTemplate
         assert(tpl.hasAudio and plan.audioPlan,'当前模板无需复制音频')
         local t=activate_timeline(p,s.timelineId,'目标时间线')
         s.expectedTimelineId=s.timelineId
@@ -1084,6 +1136,7 @@ return function(M)
         local dstTr=aPlan.trackIndex
         delete_trailing_tracks(dup,'audio',srcTr)
         align_audio_track(dup,tpl,dstTr)
+        verify_copy_source(dup,plan,false,true)
         mark('alignTracksMs')
 
         local minTplAudioStart=nil
@@ -1095,7 +1148,9 @@ return function(M)
         end
         local insertOffset=(plan.audioStart-dstOrigin)-(minTplAudioStart or 0)
         local resolve=type(getResolve)=='function' and getResolve() or nil
-        local canNativeAaf=resolve and resolve.EXPORT_AAF~=nil and resolve.EXPORT_AAF_NEW~=nil
+        -- AAF insertWithOffset mixes source and target frame numbers. Use the
+        -- existing timecode-positioned clipboard path across different rates.
+        local canNativeAaf=tpl.fps==plan.targetFps and resolve and resolve.EXPORT_AAF~=nil and resolve.EXPORT_AAF_NEW~=nil
             and type(dup.Export)=='function' and type(t.ImportIntoTimeline)=='function' and insertOffset>=0
 
         if canNativeAaf then
@@ -1212,20 +1267,19 @@ return function(M)
         local matchedCount=0
         for _,aTpl in ipairs(plan.template.audioItems) do
             local targetStart=plan.baseFrame+aTpl.offset
-            local targetEnd=plan.baseFrame+aTpl.endOffset
             local hit=nil
             for _,clip in ipairs(targetItems) do
                 local cid=raw_id(clip)
                 if not s.baseline[cid] and not foundMap[cid] then
-                    if clip:GetStart()==targetStart and clip:GetEnd()==targetEnd and match_clip(clip,aTpl) then
+                    if placed(clip,aTpl,plan.baseFrame) then
                         hit=clip;break
                     end
                 end
             end
             if hit then
                 matchedCount=matchedCount+1
-                foundMap[raw_id(hit)]=true
-                matched[#matched+1]={first=targetStart,last=targetEnd}
+                foundMap[raw_id(hit)]=hit:GetEnd()
+                matched[#matched+1]={first=targetStart,last=hit:GetEnd()}
                 if not s.templateAudioId then s.templateAudioId=raw_id(hit) end
             end
             if strict then assert(hit,'片尾音效未在 A'..aPlan.trackIndex..'（'..aPlan.trackName..'）准确到位：'..aTpl.name) end
@@ -1245,6 +1299,9 @@ return function(M)
                     transitionEdges[edge]=true
                 end
             end
+        end
+        if s.templateAudioIds then
+            for key,last in pairs(s.templateAudioIds) do assert(foundMap[key]==last,'模板音效复核时发生变化') end
         end
         s.templateAudioIds=foundMap
         s.templateAudioTransitionIds=transitionIds

@@ -66,6 +66,8 @@ end
 local ids={'unique:'..t1.id,'unique:'..t2.id}
 local oldItems,oldStart=t1.GetItemListInTrack,t1.GetStartFrame
 local reads=0
+local endReads=0
+t1.GetEndFrame=function() endReads=endReads+1;return 90900 end
 t1.GetStartFrame=function() return 90000 end
 t1.GetStartTimecode=function() return '01:00:00:00' end
 t1.GetCurrentTimecode=function() return '01:00:02:00' end
@@ -75,16 +77,19 @@ t1.GetItemListInTrack=function()
         GetStart=function() return 90050 end,GetEnd=function() return 90075 end}}
 end
 request('subtitle_head',{timelineId=ids[1]},function(r)
-    check(r.ok and r.data.frame==90050 and reads==0,'light poll never enumerates subtitles')
+    check(r.ok and r.data.frame==90050 and reads==0 and endReads==0,'light poll never enumerates subtitles or reads duration')
 end)
 request('subtitle_snapshot',{timelineId=ids[1],track=0},function(r)
     check(r.ok and r.data.track==1 and r.data.tracks[1].enabled and reads==1,'auto enabled track')
+    check(r.data.startFrame==90000 and r.data.endFrame==90900 and endReads==1,'absolute bounds for script playback')
+    t1.GetEndFrame=function() error('end frame unavailable') end
     local c=r.data.cues[1]
     check(c.id=='unique:cue1' and c.text=='Hello!\n你好' and c.tc=='01:00:02:00' and c.last==90075,'raw identity and absolute clock')
     t1.states.subtitle1=false
 end)
 request('subtitle_snapshot',{timelineId=ids[1],track=0},function(r)
-    check(r.ok and r.data.track==0 and reads==1,'disabled track excluded in auto')
+    check(r.ok and r.data.track==0 and reads==1 and not r.data.endFrame,'disabled track excluded even if duration is unavailable')
+    t1.GetEndFrame=nil
 end)
 request('subtitle_snapshot',{timelineId=ids[1],track=1},function(r)
     check(r.ok and r.data.track==1 and reads==2,'explicit disabled track readable')

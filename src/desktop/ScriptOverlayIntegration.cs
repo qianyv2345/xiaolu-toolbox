@@ -13,7 +13,7 @@ namespace Xiaolu.Desktop {
     internal sealed partial class MainForm {
         ScriptOverlayForm scriptOverlayForm;
         SoftButton scriptOverlayBtn;
-        ToolStripMenuItem scriptOverlayTrayToggle, scriptOverlayTrayLock, scriptOverlayTrayPreview;
+        ToolStripMenuItem scriptOverlayTrayToggle, scriptOverlayTrayLock, scriptOverlayTrayPreview, scriptReaderTray;
         volatile int scriptAutoMatchGen;
         string lastScriptAutoMatchKey = "", scriptProjectId = "";
         internal Task ScriptMatchTask = Task.FromResult(0);
@@ -52,6 +52,8 @@ namespace Xiaolu.Desktop {
             else hud.PreviewWindow.Activate();
         }
 
+        void ShowScriptReader() { EnsureScriptOverlay().ShowReader(); }
+
         async void ReviewCurrentScriptEpisode() {
             ShowScriptOverlay();
             var hud = scriptOverlayForm;
@@ -75,7 +77,7 @@ namespace Xiaolu.Desktop {
                 if(!testMode&&!String.IsNullOrWhiteSpace(CurrentTimelineName)){
                     form.SyncEpisodeFromTimeline(CurrentTimelineName);
                 }
-                if(!testMode&&ScriptMatchTask.IsCompleted&&!String.IsNullOrWhiteSpace(CurrentName)&&(form.Document==null||form.Document.Lines.Count==0)){
+                if(!testMode&&ScriptMatchTask.IsCompleted&&!String.IsNullOrWhiteSpace(CurrentName)&&(form.Document==null||form.Document.Paragraphs.Count==0)){
                     ScriptMatchTask=AutoMatchScriptForCurrentProjectAsync(false);
                 }
             }
@@ -139,7 +141,7 @@ namespace Xiaolu.Desktop {
                     try{
                         var boundDoc=await Task.Run(()=>ScriptParser.ParseFile(boundFile));
                         if(IsDisposed||exiting||gen!=scriptAutoMatchGen||CurrentId!=targetId)return;
-                        if(boundDoc!=null&&boundDoc.Lines.Count>0){
+                        if(boundDoc!=null&&boundDoc.Paragraphs.Count>0){
                             ApplyAutoMatchedDocument(boundDoc,boundEp);
                             return;
                         }
@@ -174,7 +176,7 @@ namespace Xiaolu.Desktop {
             }
         }
         void ApplyAutoMatchedDocument(ScriptDocument doc,string episode){
-            if(doc==null||doc.Lines.Count==0)return;
+            if(doc==null||doc.Paragraphs.Count==0)return;
             if(scriptOverlayForm!=null&&!scriptOverlayForm.IsDisposed){
                 scriptOverlayForm.LoadParsedDocument(doc,episode??"",true,false);
             }else{
@@ -187,12 +189,14 @@ namespace Xiaolu.Desktop {
             if(trayMenu==null)return;
             scriptOverlayTrayToggle=new ToolStripMenuItem("打开剧本对照悬浮窗",null,(s,e)=>ToggleScriptOverlay());
             scriptOverlayTrayPreview=new ToolStripMenuItem("打开全集台词预览",null,(s,e)=>EnsureScriptOverlay().TogglePreviewWindow());
+            scriptReaderTray=new ToolStripMenuItem("打开剧本预览",null,(s,e)=>EnsureScriptOverlay().ToggleReader());
             scriptOverlayTrayLock=new ToolStripMenuItem("切换悬浮窗鼠标穿透",null,(s,e)=>{
                 if(scriptOverlayForm!=null&&!scriptOverlayForm.IsDisposed&&scriptOverlayForm.Visible){
                     scriptOverlayForm.SetClickThrough(!scriptOverlayForm.ClickThrough);
                 }
             }){Enabled=false};
             trayMenu.Items.Insert(2,scriptOverlayTrayLock);
+            trayMenu.Items.Insert(2,scriptReaderTray);
             trayMenu.Items.Insert(2,scriptOverlayTrayPreview);
             trayMenu.Items.Insert(2,scriptOverlayTrayToggle);
             trayMenu.Opening+=(s,e)=>SyncScriptOverlayState();
@@ -207,6 +211,7 @@ namespace Xiaolu.Desktop {
             }
             if(scriptOverlayTrayToggle!=null)scriptOverlayTrayToggle.Text=visible?"关闭剧本对照悬浮窗":"打开剧本对照悬浮窗";
             if(scriptOverlayTrayPreview!=null)scriptOverlayTrayPreview.Text=pvVisible?"关闭全集台词预览":"打开全集台词预览";
+            if(scriptReaderTray!=null)scriptReaderTray.Text=scriptOverlayForm!=null&&!scriptOverlayForm.IsDisposed&&scriptOverlayForm.ReaderVisible?"关闭剧本预览":"打开剧本预览";
             if(scriptOverlayTrayLock!=null){
                 scriptOverlayTrayLock.Enabled=visible;
                 scriptOverlayTrayLock.Text=visible&&scriptOverlayForm.ClickThrough?"取消悬浮窗穿透":"开启悬浮窗鼠标穿透";
