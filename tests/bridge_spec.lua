@@ -141,6 +141,22 @@ end)
 request('snapshot',{},function(r) check(r.ok and imports==0 and #a.jobs==0 and t1.name=='0000','reconnection reads never mutate project') end)
 request('rename',{ids=ids,oldNames={'0000','10'},newNames={'293','294'},options={mode=3,sort=3,start=293,digits=0,prefix='',suffix=''}},function(r) check(r.ok and t1.name=='293' and t2.name=='294','rename') end)
 request('copy',{ids={ids[1]},targetId='unique:'..a.root.id,options={count=2,start=300,digits=0,prefix='',suffix=''}},function(r) check(r.ok and #a.timelines==4 and t1.name=='293','duplicate keeps original') end)
+request('copy',{ids={ids[2]},targetId='',options={count=5,numbers={20,1,2,4,5},digits=3,prefix='第',suffix='集'}},function(r)
+    check(r.ok and #a.timelines==9 and t2.name=='294' and a.current==t1,'explicit copy uses one source and restores the active timeline')
+    for i,expected in ipairs({'第020集','第001集','第002集','第004集','第005集'}) do
+        check(a.timelines[4+i].name==expected,'copy preserves specified order and gaps at '..i)
+    end
+end)
+for _,invalid in ipairs({
+    {count=2,numbers={21}}, {count=1,numbers={21,22}}, {count=1,numbers='21'}, {count=2,numbers={21,21}},
+    {count=2,numbers={21,300}}, {count=2,numbers={21,293}}, {count=2,numbers={21,0.5}},
+    {count=2,numbers={21,-1}}, {count=2,numbers={21,1000000001}}, {count=2,numbers={21,'22'}}
+}) do
+    invalid.start=401;invalid.digits=0
+    request('copy',{ids={ids[1]},targetId='unique:'..a.root.id,options=invalid},function(r)
+        check(not r.ok and #a.timelines==9 and t1.name=='293','invalid or occupied episode rejects the full batch before the first copy')
+    end)
+end
 request('snapshot',{},function(r) a.switchLog={} end)
 for _,kind in ipairs({'video','audio','subtitle'}) do local trackKind=kind;request('track_state',{ids=ids,kind=trackKind,indices='1'},function(r)
     check(r.ok and #r.data.results==2 and r.data.results[1].message:find('开启',1,true) and r.data.results[2].message:find('开启',1,true),'batch track state reads active context for '..trackKind)

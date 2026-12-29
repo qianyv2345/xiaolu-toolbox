@@ -19,65 +19,156 @@ namespace Xiaolu.Desktop {
             Action<string> onError=message=>{if(!dialog.IsDisposed)status.Text=message;};OperationProgress+=onProgress;OperationError+=onError;
             dialog.FormClosed+=(s,e)=>{OperationProgress-=onProgress;OperationError-=onError;};
         }
-        internal static string NumberName(string prefix,string suffix,int start,int digits,int index){return prefix+(start+index).ToString("D"+Math.Max(1,digits))+suffix;}
-        internal Form CreateManagementDialog(){
-            var initial=Chosen();string projectId=CurrentId;var dialog=UI.Dialog(this,"小鹿的妙妙工具箱 · 时间线管理",1180,760);dialog.MinimumSize=new Size(900,620);
+        static string NumberName(string prefix,string suffix,int number,int digits){return prefix+number.ToString("D"+Math.Max(1,digits),System.Globalization.CultureInfo.InvariantCulture)+suffix;}
+        internal Form CreateManagementDialog(Func<string,object,Task<object>> submit=null){
+            var initial=Chosen();string projectId=CurrentId;var dialog=UI.Dialog(this,"小鹿的妙妙工具箱 · 时间线管理",1180,760);dialog.MinimumSize=new Size(900,500);
             var layout=UI.Stack(dialog,48,48,48,48,48,0,52,50);
             var operation=UI.Combo(148,"批量改名","批量复制");var scope=UI.Combo(162,"已勾选时间线","当前显示列表","全部时间线");var mode=UI.Combo(172,"直接改名","前缀 / 后缀","查找替换","顺序连续编号");mode.SelectedIndex=3;var sorting=UI.Combo(224,"原名称升序（数字顺序）","原名称降序（数字顺序）","按编号","手动顺序");
-            layout.Controls.Add(UI.FlexRow(new Control[] {
-                UI.Label("操作", 44), operation, UI.Label("范围", 44), scope, UI.Label("方式", 44), mode, sorting
-            }, 0, 19, 0, 23, 0, 24, 34), 0, 0);
-            var prefix=UI.Text(180);var suffix=UI.Text(180);var start=UI.Number(1);start.Name="RenameStart";var digits=UI.Number(0,0,10,85);var count=UI.Number(10,1,999,85);operation.Name="ManagementOperation";
-            layout.Controls.Add(UI.FlexRow(new Control[] {
+            operation.Name="ManagementOperation";
+            operation.SelectedIndex=1;
+            var episodes=new TimelineEpisodeBox{Name="CopyEpisodes",AccessibleName="指定集数",MaxLength=0};
+            const string example="可填 1-10 20-30 或 1-2.4-5，留空连续编号";
+            episodes.AccessibleDescription=example;
+            dialog.Shown+=(s,e)=>{if(operation.SelectedIndex==1)episodes.Focus();};
+            var hint=UI.Label(example,306);
+            var clear=UI.Button("清空",(s,e)=>{episodes.Clear();episodes.Focus();},72);
+            clear.Name="ClearCopyEpisodes";clear.AccessibleName="清空指定集数，恢复连续编号";
+            var episodeRow=UI.FlexRow(new Control[]{UI.Label("指定集数",72),episodes,clear,hint},0,100,0,0);
+            var renameRow=UI.FlexRow(new Control[]{UI.Label("范围",44),scope,UI.Label("方式",44),mode,sorting},0,23,0,24,34);
+            var choices=new Panel{Dock=DockStyle.Fill,Margin=Padding.Empty};
+            choices.Controls.Add(episodeRow);choices.Controls.Add(renameRow);
+            var header=UI.FlexRow(new Control[]{UI.Label("操作",44),operation,choices},0,0,100);
+            header.Padding=Padding.Empty;
+            layout.Controls.Add(header,0,0);
+            var prefix=UI.Text(180);var suffix=UI.Text(180);var start=UI.Number(1,0,TimelineCopyEpisodes.MaxNumber);
+            var digits=UI.Number(0,0,10,85);var count=UI.Number(10,1,TimelineCopyEpisodes.Limit,85);
+            prefix.Name="RenamePrefix";suffix.Name="RenameSuffix";start.Name="RenameStart";digits.Name="RenameDigits";count.Name="CopyCount";
+            var numberingRow=UI.FlexRow(new Control[] {
                 UI.Label("前缀", 44), prefix, UI.Label("后缀", 44), suffix,
                 UI.Label("起始编号", 78), start, UI.Label("编号位数", 78), digits
-            }, 0, 50, 0, 50, 0, 0, 0, 0), 0, 1);
+            }, 0, 50, 0, 50, 0, 0, 0, 0);
+            layout.Controls.Add(numberingRow,0,1);
             var name=UI.Text(200);var find=UI.Text(180);var replacement=UI.Text(180);
-            layout.Controls.Add(UI.FlexRow(new Control[]{UI.Label("新名称",70),name,UI.Label("查找",44),find,UI.Label("替换为",70),replacement},0,36,0,32,0,32),0,2);
+            var textRow=UI.FlexRow(new Control[]{UI.Label("新名称",70),name,UI.Label("查找",44),find,UI.Label("替换为",70),replacement},0,36,0,32,0,32);
+            layout.Controls.Add(textRow,0,2);
             var source=UI.Combo(260);source.Items.AddRange(Timelines.OrderBy(t=>t.Name,new NaturalComparer()).ToArray());source.SelectedItem=initial[0];var target=UI.Combo(240);target.Items.Add(new MediaFolder{Id="",Path="源时间线所在文件夹"});target.Items.AddRange(Folders.ToArray());target.SelectedIndex=0;
+            source.Name="CopySource";target.Name="CopyTarget";
             var copyRow=UI.FlexRow(new Control[]{UI.Label("源时间线",78),source,UI.Label("复制数量",78),count,UI.Label("存放位置",78),target},0,52,0,0,0,48);layout.Controls.Add(copyRow,0,3);
             var insert=UI.Combo(300);insert.Items.AddRange(Timelines.OrderBy(t=>t.Name,new NaturalComparer()).ToArray());if(insert.Items.Count>0)insert.SelectedIndex=0;
             var add=UI.Button("插入到选中行后",null,170);var up=UI.Button("上移",null,80);var down=UI.Button("下移",null,80);var remove=UI.Button("移出列表",null,110);var manualRow=UI.WrapRow(48,insert,add,up,down,remove);layout.Controls.Add(manualRow,0,4);
             var grid=UI.Grid();grid.Name="RenamePreview";UI.Column(grid,"index","编号",45);UI.Column(grid,"folder","所在文件夹",180);UI.Column(grid,"old","原名称",120);UI.Column(grid,"new","新名称",120);layout.Controls.Add(grid,0,5);
-            var message=new Label{Dock=DockStyle.Fill,Text="",Padding=new Padding(0,8,0,0)};layout.Controls.Add(message,0,6);
+            var message=new Label{Name="ManagementMessage",Dock=DockStyle.Fill,UseMnemonic=false,Padding=new Padding(0,8,0,0)};layout.Controls.Add(message,0,6);
             var apply=UI.Button("应用改名",null,200,true);var split=UI.Button("按拆集表处理",null,170);var close=UI.Button("关闭",(s,e)=>dialog.Close(),120);var bar=new SoftProgressBar{Width=190,Height=28,Visible=false,Margin=new Padding(8,6,8,0)};layout.Controls.Add(UI.Row(apply,split,bar,close),0,7);BindOperation(dialog,message,bar);
-            var ordered=initial.ToList();bool updating=false;Action preview=null;
-            preview=()=>{
-                if(updating)return;updating=true;
+            apply.Name="ManagementApply";
+            var ordered=initial.ToList();
+            bool updating=false,working=false,usingEpisodes=false;
+            decimal savedStart=start.Value,savedCount=count.Value;
+            int[] numbers=null;
+            Action preview=()=>{
+                if(updating||working)return;updating=true;
                 try{
-                    bool copy=operation.SelectedIndex==1;copyRow.Visible=copy;manualRow.Visible=!copy;scope.Enabled=!copy;mode.Enabled=!copy;sorting.Enabled=!copy;apply.Text=copy?"复制并命名":"应用改名";
+                    bool copy=operation.SelectedIndex==1;
+                    episodeRow.Visible=copyRow.Visible=copy;
+                    renameRow.Visible=manualRow.Visible=!copy;
+                    textRow.Visible=!copy&&(mode.SelectedIndex==0||mode.SelectedIndex==2);
+                    apply.Text=copy?"复制并命名":"应用改名";
                     int visibleRow=UI.RowHeight(dialog,46);
                     layout.RowStyles[2].Height=!copy&&(mode.SelectedIndex==0||mode.SelectedIndex==2)?visibleRow:0;layout.RowStyles[3].Height=copy?visibleRow:0;layout.RowStyles[4].Height=copy?0:visibleRow;
-                    prefix.Enabled=copy||mode.SelectedIndex==1||mode.SelectedIndex==3;suffix.Enabled=prefix.Enabled;start.Enabled=copy||mode.SelectedIndex==3;digits.Enabled=start.Enabled;name.Enabled=!copy&&mode.SelectedIndex==0;find.Enabled=!copy&&mode.SelectedIndex==2;replacement.Enabled=find.Enabled;
-                    if(!copy){if(sorting.SelectedIndex==0)ordered=ordered.OrderBy(t=>t.Name,new NaturalComparer()).ToList();else if(sorting.SelectedIndex==1)ordered=ordered.OrderByDescending(t=>t.Name,new NaturalComparer()).ToList();else if(sorting.SelectedIndex==2)ordered=ordered.OrderBy(t=>t.Index).ToList();}
-                    string focused=grid.CurrentRow==null?"":Convert.ToString(grid.CurrentRow.Tag);grid.Rows.Clear();
-                    int total=copy?(int)count.Value:ordered.Count;var sourceTimeline=source.SelectedItem as Timeline;
-                    for(int i=0;i<total;i++){
-                        var t=copy?sourceTimeline:ordered[i];if(t==null)continue;string next;
-                        if(copy||mode.SelectedIndex==3)next=NumberName(prefix.Text,suffix.Text,(int)start.Value,(int)digits.Value,i);
-                        else if(mode.SelectedIndex==0)next=name.Text;else if(mode.SelectedIndex==1)next=prefix.Text+t.Name+suffix.Text;else next=find.Text==""?t.Name:t.Name.Replace(find.Text,replacement.Text);
-                        int row=grid.Rows.Add(t.Index,t.Folder,t.Name,next);grid.Rows[row].Tag=t.Id;if(t.Id==focused)grid.CurrentCell=grid.Rows[row].Cells[0];
+                    bool specified=copy&&!String.IsNullOrWhiteSpace(episodes.Text);
+                    int duplicates=0;
+                    string error=null;
+                    numbers=null;
+                    if(specified){
+                        if(!usingEpisodes){savedStart=start.Value;savedCount=count.Value;}
+                        try{numbers=TimelineCopyEpisodes.Parse(episodes.Text,out duplicates);}
+                        catch(FormatException invalid){error=invalid.Message;}
+                        count.Minimum=0;
+                        count.Value=numbers==null?0:numbers.Length;
+                        start.Value=numbers==null?0:numbers[0];
+                    }else if(usingEpisodes){
+                        count.Minimum=1;count.Value=savedCount;start.Value=savedStart;
                     }
+                    usingEpisodes=specified;
+                    clear.Enabled=episodes.TextLength>0;
+                    hint.Text=error==null?example:"指定集数有误，请检查下方提示。";
+                    hint.ForeColor=error==null?CurrentPalette.SecondaryText:CurrentPalette.AccentText;
+                    count.Enabled=!specified;
+                    prefix.Enabled=suffix.Enabled=copy||mode.SelectedIndex==1||mode.SelectedIndex==3;
+                    digits.Enabled=copy||mode.SelectedIndex==3;
+                    start.Enabled=digits.Enabled&&!specified;
+                    name.Enabled=!copy&&mode.SelectedIndex==0;find.Enabled=replacement.Enabled=!copy&&mode.SelectedIndex==2;
+                    if(!copy){if(sorting.SelectedIndex==0)ordered=ordered.OrderBy(t=>t.Name,new NaturalComparer()).ToList();else if(sorting.SelectedIndex==1)ordered=ordered.OrderByDescending(t=>t.Name,new NaturalComparer()).ToList();else if(sorting.SelectedIndex==2)ordered=ordered.OrderBy(t=>t.Index).ToList();}
+                    var sourceTimeline=source.SelectedItem as Timeline;
+                    var folder=target.SelectedItem as MediaFolder;
+                    if(copy&&(sourceTimeline==null||folder==null))error="请选择源时间线和存放位置。";
+                    int total=copy?(int)count.Value:ordered.Count;
+                    string focused=grid.CurrentRow==null?"":Convert.ToString(grid.CurrentRow.Tag);
+                    int focusRow=-1;
+                    grid.Rows.Clear();
+                    grid.Columns[0].HeaderText=copy?"集数":"编号";
+                    grid.Columns[1].HeaderText=copy?"存放位置":"所在文件夹";
+                    if(error!=null){
+                        ((RoundedGrid)grid).EmptyMessage=error;
+                        message.Text="请修正后再复制。"+example;
+                        apply.Enabled=false;
+                        return;
+                    }
+                    ((RoundedGrid)grid).EmptyMessage="请添加需要改名的时间线。";
+                    var rows=new DataGridViewRow[total];
+                    for(int i=0;i<total;i++){
+                        var t=copy?sourceTimeline:ordered[i];string next;
+                        int number=numbers==null?(int)start.Value+i:numbers[i];
+                        if(copy||mode.SelectedIndex==3)next=NumberName(prefix.Text,suffix.Text,number,(int)digits.Value);
+                        else if(mode.SelectedIndex==0)next=name.Text;else if(mode.SelectedIndex==1)next=prefix.Text+t.Name+suffix.Text;else next=find.Text==""?t.Name:t.Name.Replace(find.Text,replacement.Text);
+                        var row=(DataGridViewRow)grid.RowTemplate.Clone();
+                        row.CreateCells(grid,copy?number:t.Index,copy&&folder.Id!=""?folder.Path:t.Folder,t.Name,next);
+                        rows[i]=row;row.Tag=t.Id;
+                        if(!copy&&t.Id==focused)focusRow=i;
+                    }
+                    if(total>0)grid.Rows.AddRange(rows);
+                    if(focusRow>=0)grid.CurrentCell=grid.Rows[focusRow].Cells[0];
                     message.Text="预览 "+total+" "+(copy?"个副本":"条时间线");
+                    if(specified)message.Text+="　按输入顺序复制"+(duplicates==0?"":"，已跳过 "+duplicates+" 个重复集数");
                     apply.Enabled=total>0&&(copy||mode.SelectedIndex!=0||total==1);
                 }finally{updating=false;}
             };
             foreach(var control in new Control[]{operation,mode,sorting,source,target})((ComboBox)control).SelectedIndexChanged+=(s,e)=>preview();
             scope.SelectedIndexChanged+=(s,e)=>{ordered=scope.SelectedIndex==0?Timelines.Where(t=>t.Checked).ToList():scope.SelectedIndex==1?VisibleTimelines().ToList():Timelines.ToList();preview();};
-            foreach(var box in new[]{prefix,suffix,name,find,replacement})box.TextChanged+=(s,e)=>preview();foreach(var number in new[]{start,digits,count})number.ValueChanged+=(s,e)=>preview();
+            foreach(var box in new[]{prefix,suffix,name,find,replacement,episodes})box.TextChanged+=(s,e)=>preview();foreach(var number in new[]{start,digits,count})number.ValueChanged+=(s,e)=>preview();
             add.Click+=(s,e)=>{var t=insert.SelectedItem as Timeline;if(t==null||ordered.Any(value=>value.Id==t.Id)){message.Text="该时间线已在列表中。";return;}int after=grid.CurrentRow==null?ordered.Count:grid.CurrentRow.Index+1;ordered.Insert(after,t);sorting.SelectedIndex=3;preview();};
             Action<int> move=offset=>{int index=grid.CurrentRow==null?-1:grid.CurrentRow.Index;int next=index+offset;if(index<0||next<0||next>=ordered.Count)return;var t=ordered[index];ordered.RemoveAt(index);ordered.Insert(next,t);sorting.SelectedIndex=3;preview();grid.CurrentCell=grid.Rows[next].Cells[0];};up.Click+=(s,e)=>move(-1);down.Click+=(s,e)=>move(1);
             remove.Click+=(s,e)=>{int index=grid.CurrentRow==null?-1:grid.CurrentRow.Index;if(index>=0&&index<ordered.Count){ordered.RemoveAt(index);preview();}};
-            bool working=false;split.Click+=(s,e)=>{if(working)return;using(var child=CreateEpisodeSplitDialog())child.ShowDialog(dialog);dialog.Close();};apply.Click+=async(s,e)=>{
-                if(working)return;try{
-                    CheckContext(projectId);preview();working=true;apply.Enabled=false;close.Enabled=false;operation.Enabled=false;object result;
-                    if(operation.SelectedIndex==1){var t=source.SelectedItem as Timeline;var folder=target.SelectedItem as MediaFolder;if(t==null||folder==null)throw new InvalidOperationException("请选择源时间线和存放位置。");result=await RunCommand("copy",Data.Map("ids",new[]{t.Id},"targetId",folder.Id,"options",Data.Map("count",(int)count.Value,"start",(int)start.Value,"digits",(int)digits.Value,"prefix",prefix.Text,"suffix",suffix.Text)));}
-                    else{
+            var editors=new Control[]{header,numberingRow,textRow,copyRow,manualRow,split,close,apply};
+            split.Click+=(s,e)=>{if(working)return;using(var child=CreateEpisodeSplitDialog())child.ShowDialog(dialog);dialog.Close();};
+            apply.Click+=async(s,e)=>{
+                if(working)return;
+                try{
+                    CheckContext(projectId);preview();
+                    if(!apply.Enabled)return;
+                    bool copy=operation.SelectedIndex==1;
+                    object args;
+                    if(copy){
+                        var t=(Timeline)source.SelectedItem;var folder=(MediaFolder)target.SelectedItem;
+                        var options=Data.Obj(Data.Map("count",(int)count.Value,"digits",(int)digits.Value,"prefix",prefix.Text,"suffix",suffix.Text));
+                        if(numbers==null)options["start"]=(int)start.Value;
+                        else options["numbers"]=numbers;
+                        args=Data.Map("ids",new[]{t.Id},"targetId",folder.Id,"options",options);
+                    }else{
                         if(mode.SelectedIndex==2&&find.Text=="")throw new InvalidOperationException("请输入查找文字。");
-                        result=await RunCommand("rename",Data.Map("ids",ordered.Select(t=>t.Id).ToArray(),"oldNames",ordered.Select(t=>t.Name).ToArray(),"newNames",grid.Rows.Cast<DataGridViewRow>().Select(r=>Convert.ToString(r.Cells[3].Value)).ToArray(),"options",Data.Map("mode",mode.SelectedIndex,"sort",3,"name",name.Text,"prefix",prefix.Text,"suffix",suffix.Text,"find",find.Text,"replacement",replacement.Text,"start",(int)start.Value,"digits",(int)digits.Value)));
+                        args=Data.Map("ids",ordered.Select(t=>t.Id).ToArray(),"oldNames",ordered.Select(t=>t.Name).ToArray(),"newNames",grid.Rows.Cast<DataGridViewRow>().Select(r=>Convert.ToString(r.Cells[3].Value)).ToArray(),"options",Data.Map("mode",mode.SelectedIndex,"sort",3,"name",name.Text,"prefix",prefix.Text,"suffix",suffix.Text,"find",find.Text,"replacement",replacement.Text,"start",(int)start.Value,"digits",(int)digits.Value));
                     }
+                    working=true;
+                    foreach(var editor in editors)editor.Enabled=false;
+                    bar.Visible=false;
+                    message.Text=copy?"正在复制时间线…":"正在应用改名…";
+                    string action=copy?"copy":"rename";
+                    object result=submit==null?await RunCommand(action,args):await submit(action,args);
                     if(result!=null){if(Data.Number(result,"failed")==0){working=false;dialog.Close();}else message.Text=Data.Text(result,"message");}
-                }catch(Exception error){message.Text=error.Message;}finally{working=false;if(!dialog.IsDisposed){apply.Enabled=true;close.Enabled=true;operation.Enabled=true;}}
+                }catch(Exception error){message.Text=error.Message;}
+                finally{
+                    if(working&&!dialog.IsDisposed){foreach(var editor in editors)editor.Enabled=true;bar.Visible=false;}
+                    working=false;
+                }
             };
             dialog.FormClosing+=(s,e)=>{if(working)e.Cancel=true;};StyleDialog(dialog);preview();return dialog;
         }

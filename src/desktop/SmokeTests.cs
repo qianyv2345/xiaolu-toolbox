@@ -114,10 +114,20 @@ namespace Xiaolu.Desktop {
             foreach(var p in Palette.All){CurrentPalette=p;ApplyTheme();CheckSoftCheckBoxPalette(p);Check(Descendants(this).OfType<CheckBox>().All(c=>c is SoftCheckBox&&((SoftCheckBox)c).Palette==p),"checkbox controls use shared theme");Check(Descendants(this).OfType<SoftCheckBox>().Where(c=>c.AutoSize).All(c=>c.Width>=c.GetPreferredSize(Size.Empty).Width),"automatic checkbox widths fit their complete labels");Check(TimelineGrid.DefaultCellStyle.BackColor==p.Surface,"theme grid colors");CheckComboPopup(FolderFilter);}
             CurrentPalette=Palette.Find("浅樱粉");ApplyTheme();CaptureWindow(this,Path.Combine(folder,"03-pink.png"));
             using(var dialog=CreateManagementDialog()){
-                dialog.Show(this);var start=(NumericUpDown)dialog.Controls.Find("RenameStart",true)[0];start.Value=293;
+                dialog.Show(this);
+                var operation=(ComboBox)dialog.Controls.Find("ManagementOperation",true)[0];
+                Check(operation.SelectedIndex==1,"management defaults to copy");
+                operation.SelectedIndex=0;
+                var start=(NumericUpDown)dialog.Controls.Find("RenameStart",true)[0];start.Value=293;
                 var preview=(DataGridView)dialog.Controls.Find("RenamePreview",true)[0];Check(Convert.ToString(preview.Rows[0].Cells[3].Value)=="293","live rename preview");Check(Convert.ToString(preview.Rows[1].Cells[3].Value)=="294","sequential rename preview");CaptureWindow(dialog,Path.Combine(folder,"04-rename.png"));
                 CheckDialogCorners(dialog);
-                ((ComboBox)dialog.Controls.Find("ManagementOperation",true)[0]).SelectedIndex=1;Check(preview.Rows.Count==10,"copy count preview");Check(Convert.ToString(preview.Rows[9].Cells[3].Value)=="302","copy numbering preview");CaptureWindow(dialog,Path.Combine(folder,"05-copy.png"));dialog.Close();
+                operation.SelectedIndex=1;Check(preview.Rows.Count==10,"copy count preview");Check(Convert.ToString(preview.Rows[9].Cells[3].Value)=="302","copy numbering preview");CaptureWindow(dialog,Path.Combine(folder,"05-copy.png"));
+                var episodes=(TextBox)dialog.Controls.Find("CopyEpisodes",true)[0];
+                episodes.Text="1-10 20-30";
+                Check(preview.RowCount==21&&Convert.ToString(preview.Rows[10].Cells[3].Value)=="20"&&!start.Enabled,"copy ranges skip gaps");
+                episodes.Text="1-2.4-5";
+                Check(preview.RowCount==4&&Convert.ToString(preview.Rows[2].Cells[3].Value)=="4","dot-separated copy ranges");
+                CaptureWindow(dialog,Path.Combine(folder,"05-copy-episodes.png"));dialog.Close();
             }
             using(var dialog=CreateTrackDialog()){dialog.Show(this);CheckDialogCorners(dialog);CaptureWindow(dialog,Path.Combine(folder,"06-tracks.png"));dialog.Close();}
             using(var dialog=CreateRenderDialog()){dialog.Show(this);CheckDialogCorners(dialog);CaptureWindow(dialog,Path.Combine(folder,"07-render.png"));dialog.Close();}

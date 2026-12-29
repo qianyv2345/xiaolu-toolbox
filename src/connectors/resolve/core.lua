@@ -1248,7 +1248,7 @@ function M.sort_main_entries(entries,mode)
     return sorted
 end
 
-function M.rename_plan(entries,options)
+function M.rename_plan(entries,options,copyNumbers)
     entries=M.sort_rename_entries(entries,options.sort)
     assert(#entries>0,'请选择时间线')
     if options.mode==0 then assert(#entries==1,'直接改名只能选择一条时间线') end
@@ -1262,11 +1262,18 @@ function M.rename_plan(entries,options)
             assert(options.find and options.find~='','请输入查找文字')
             new=replace_literal(old,options.find,options.replacement or '')
         else
-            local start=assert(tonumber(options.start),'请输入有效起始编号')
+            local value
+            if copyNumbers then
+                value=copyNumbers[i]
+                assert(type(value)=='number' and value>=0 and value<=1000000000 and value==math.floor(value),'指定集数无效，请重新预览')
+            else
+                local start=assert(tonumber(options.start),'请输入有效起始编号')
+                assert(start>=0 and start==math.floor(start) and start<=1000000000,'起始编号须为非负整数')
+                value=start+i-1
+            end
             local digits=assert(tonumber(options.digits),'请输入有效位数')
-            assert(start>=0 and start==math.floor(start) and start<=1000000000,'起始编号须为非负整数')
             assert(digits>=0 and digits<=10 and digits==math.floor(digits),'位数须为 0 至 10 的整数')
-            local number=string.format('%0'..math.max(digits,1)..'d',start+i-1)
+            local number=string.format('%0'..math.max(digits,1)..'d',value)
             new=(options.prefix or '')..number..(options.suffix or '')
         end
         assert(type(new)=='string' and new:find('%S') and not new:find('[%z\1-\31]'),'新名称不能为空或包含换行')
@@ -1705,12 +1712,15 @@ function M.copy_plan(source,options)
     assert(source and source.timeline and source.timelineId~='','请选择一条源时间线')
     local count=tonumber(options.count)
     assert(count and count==math.floor(count) and count>=1 and count<=999,'复制数量应为 1 至 999')
+    if options.numbers~=nil then
+        assert(type(options.numbers)=='table' and #options.numbers==count,'指定集数与复制数量不一致，请重新预览')
+    end
     local target=assert(options.target,'请选择目标文件夹')
     assert(target.folder and target.path,'请选择有效的目标文件夹')
     local entries={}
     for i=1,count do entries[i]=source end
     local plan=M.rename_plan(entries,{mode=3,sort=3,start=options.start,digits=options.digits,
-        prefix=options.prefix,suffix=options.suffix})
+        prefix=options.prefix,suffix=options.suffix},options.numbers)
     for _,entry in ipairs(plan) do entry.targetFolder=target.folder;entry.targetPath=target.path end
     return plan
 end
