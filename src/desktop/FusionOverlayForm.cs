@@ -16,9 +16,21 @@ namespace Xiaolu.Desktop {
             public override string ToString(){return Label;}
         }
 
-        static string FusionCarrier(int width,int height){
+        sealed class FusionSelection {
+            internal string SourceId,Carrier;
+            internal FusionTitleChoice Choice;
+            internal int Width,Height;
+            internal object PreviewArgs(){
+                return Data.Map("timelineId",SourceId,"clipId",Choice.Id,"width",Width,"height",Height,
+                    "carrier",Carrier);
+            }
+        }
+
+        string OverlayStorage {get{return testMode?Settings.Folder:ResolveBackend.Root;}}
+
+        string FusionCarrier(int width,int height){
             if(width<1||width>8192||height<1||height>8192)throw new InvalidOperationException("模板分辨率无效。");
-            string folder=Path.Combine(ResolveBackend.Root,"overlay-assets");
+            string folder=Path.Combine(OverlayStorage,"overlay-assets");
             Directory.CreateDirectory(folder);
             string path=Path.Combine(folder,"AI 标记 "+width+"x"+height+".png");
             if(File.Exists(path))return path;
@@ -30,12 +42,12 @@ namespace Xiaolu.Desktop {
             return path;
         }
 
-        async Task<object> ReadMarkerSource(string project,string timeline,Action<MarkerArchive> read){
-            string folder=Path.Combine(ResolveBackend.Root,"work");
+        async Task<object> ReadMarkerSource(OverlayCommand call,string timeline,Action<MarkerArchive> read,bool archiveOnly=false){
+            string folder=Path.Combine(OverlayStorage,"work");
             Directory.CreateDirectory(folder);
             string path=Path.Combine(folder,Guid.NewGuid().ToString("N")+".drt");
             try{
-                var result=await Backend.Call("fusion_overlay_sources",project,Data.Map("timelineId",timeline,"archive",path));
+                var result=await call("fusion_overlay_sources",Data.Map("timelineId",timeline,"archive",path,"archiveOnly",archiveOnly));
                 MarkerArchive archive=null;
                 if(Data.Bool(result,"exported")){
                     try{archive=await Task.Run(()=>new MarkerArchive(path));}
@@ -48,43 +60,51 @@ namespace Xiaolu.Desktop {
             }finally{if(File.Exists(path))File.Delete(path);}
         }
 
-        async Task<object> ApplyFusionPlan(string project,string confirmed,Dictionary<string,Size> canvases,FusionTitleChoice choice,string sourceId,object plan){
+        // Keep temporary files alive through the optional frame-rate confirmation.
+        // The standalone and joint actions consume the same prepared template.
+        async Task<object> WithFusionAssets(OverlayCommand call,FusionSelection selection,object plan,Func<object,Task<object>> execute){
+            if(selection==null||Data.Number(plan,"ready")==0)return await execute(null);
+            var choice=selection.Choice;
+            var rows=Data.Items(Data.Get(plan,"rows")).Where(row=>Data.Number(row,"track")>0).ToArray();
             string comp=null;
             var archives=new Dictionary<string,string>();
             try{
-                string folder=Path.Combine(ResolveBackend.Root,"work");
+                string folder=Path.Combine(OverlayStorage,"work");
                 Directory.CreateDirectory(folder);
                 comp=Path.Combine(folder,Guid.NewGuid().ToString("N")+".comp");
                 if(choice.ComboKey!=null){
-                    var sizes=Data.Items(Data.Get(plan,"rows")).Where(row=>Data.Number(row,"track")>0)
+                    var sizes=rows
                         .Select(row=>Data.Number(row,"width")+"x"+Data.Number(row,"height")).Distinct().ToArray();
                     string prefix=choice.Id+"_"+Guid.NewGuid().ToString("N").Substring(0,8)+"_";
                     foreach(string size in sizes)archives.Add(size,Path.Combine(folder,prefix+size+".drt"));
                     MarkerArchive snapshot=null;
-                    var result=await ReadMarkerSource(project,sourceId,a=>snapshot=a);
+                    var result=await ReadMarkerSource(call,selection.SourceId,a=>snapshot=a,true);
                     if(snapshot==null)throw new InvalidOperationException("无法导出组合模板，请重新读取。");
                     double fps=Convert.ToDouble(Data.Get(result,"fps"));
-                    var seconds=Data.Items(Data.Get(plan,"rows")).Where(row=>Data.Number(row,"track")>0)
+                    if(fps<=0)throw new InvalidOperationException("无法读取组合模板帧率，请重新读取。");
+                    var seconds=rows
                         .Max(row=>Data.Number(row,"duration")/Convert.ToDouble(Data.Get(row,"fps")));
                     int frames=checked((int)Math.Ceiling(seconds*fps)+2);
                     await Task.Run(()=>{
                         foreach(string size in sizes)snapshot.Build(choice.ComboKey,archives[size],frames);
                     });
-                    return await Backend.Call("fusion_overlay_apply",project,Data.Map("token",confirmed,"archives",archives,"frames",frames,"tracks",choice.Tracks));
+                    return await execute(Data.Map("archives",archives,"frames",frames,"tracks",choice.Tracks));
                 }
-                var carriers=canvases.ToDictionary(pair=>pair.Key,pair=>FusionCarrier(pair.Value.Width,pair.Value.Height));
-                return await Backend.Call("fusion_overlay_apply",project,Data.Map("token",confirmed,"compPath",comp,"carriers",carriers));
+                var carriers=rows.Where(row=>Data.Bool(row,"adjustCanvas"))
+                    .Select(row=>new Size(Data.Number(row,"width"),Data.Number(row,"height"))).Distinct()
+                    .ToDictionary(size=>size.Width+"x"+size.Height,size=>FusionCarrier(size.Width,size.Height));
+                return await execute(Data.Map("compPath",comp,"carriers",carriers));
             }finally{
                 try{if(comp!=null)File.Delete(comp);foreach(string path in archives.Values)File.Delete(path);}catch(IOException){}catch(UnauthorizedAccessException){}
             }
         }
 
-        Func<bool,Task<object>> BuildFusionOverlayPage(Form dialog,Panel page,List<Timeline> selected,string project,SoftButton mediaTab,SoftButton close){
+        Func<FusionSelection> BuildFusionOverlayPage(Form dialog,Panel page,List<Timeline> selected,OverlayCommand call,SoftButton mediaTab,SoftButton close){
             var layout=UI.Stack(page,48,48,54,0,72,50);
             layout.Padding=Padding.Empty;
-            var source=UI.Combo(370);
+            var source=UI.Combo(370);source.Name="OverlayTemplateSource";
             foreach(var timeline in Timelines.OrderBy(t=>t.Name,new NaturalComparer()))source.Items.Add(timeline);
-            var title=UI.Combo(370);
+            var title=UI.Combo(370);title.Name="OverlayTemplateTitle";
             var grid=UI.Grid();
             UI.Column(grid,"timeline","目标时间线",150);
             UI.Column(grid,"track","目标轨道",134);
@@ -105,7 +125,6 @@ namespace Xiaolu.Desktop {
             int width=0,height=0;
             string token="";
             object currentPlan=null;
-            var targetCanvases=new Dictionary<string,Size>();
             Action update=()=>{
                 close.Enabled=mediaTab.Enabled=!running;
                 source.Enabled=!running;
@@ -116,7 +135,7 @@ namespace Xiaolu.Desktop {
             };
             Action reset=()=>{
                 token="";
-                targetCanvases.Clear();
+                currentPlan=null;
                 foreach(var row in rows.Values){row.Cells[1].Value="";row.Cells[2].Value="待检查";}
                 update();
             };
@@ -125,11 +144,10 @@ namespace Xiaolu.Desktop {
                 if(running||timeline==null)return;
                 reset();running=true;title.Items.Clear();update();
                 try{
-                    CheckContext(project);
                     status.Text="正在读取普通文本组合和静态 Text+…";
                     MarkerArchive archive=null;
                     string warning="";
-                    var result=await ReadMarkerSource(project,timeline.Id,a=>archive=a);
+                    var result=await ReadMarkerSource(call,timeline.Id,a=>archive=a);
                     if(archive!=null){
                         foreach(var c in archive.Choices)title.Items.Add(new FusionTitleChoice{Id="XL_AI_"+c.Key,Label=c.Label,ComboKey=c.Key,Tracks=c.Tracks});
                     }else warning="未能读取普通文本模板，仅列出静态 Text+。";
@@ -146,12 +164,11 @@ namespace Xiaolu.Desktop {
             source.SelectedIndexChanged+=async(s,e)=>await read();
             reload.Click+=async(s,e)=>await read();
             title.SelectedIndexChanged+=(s,e)=>reset();
-            Func<bool,Task<object>> plan=afterVideo=>{
+            Func<FusionSelection> selection=()=>{
                 var timeline=source.SelectedItem as Timeline;
                 var clip=title.SelectedItem as FusionTitleChoice;
                 if(timeline==null||clip==null)throw new InvalidOperationException("请先在「AI 标记」选择模板时间线和标题，再返回视频页。");
-                    return Backend.Call("fusion_overlay_preview",project,Data.Map("timelineId",timeline.Id,"clipId",clip.Id,
-                        "afterVideo",afterVideo,"ids",selected.Select(t=>t.Id).ToArray(),"width",width,"height",height,"carrier",FusionCarrier(width,height)));
+                return new FusionSelection{SourceId=timeline.Id,Choice=clip,Width=width,Height=height,Carrier=FusionCarrier(width,height)};
             };
             preview.Click+=async(s,e)=>{
                 var timeline=source.SelectedItem as Timeline;
@@ -159,9 +176,10 @@ namespace Xiaolu.Desktop {
                 if(running||timeline==null||clip==null)return;
                 reset();running=true;update();
                 try{
-                    CheckContext(project);
                     status.Text="正在检查每集的分辨率、目标轨道和时长…";
-                    var result=await plan(false);
+                    var args=selection().PreviewArgs();
+                    Data.Obj(args)["ids"]=selected.Select(t=>t.Id).ToArray();
+                    var result=await call("fusion_overlay_preview",args);
                     foreach(var item in Data.Items(Data.Get(result,"rows"))){
                         var row=rows[Data.Text(item,"id")];
                         int track=Data.Number(item,"track");
@@ -172,7 +190,6 @@ namespace Xiaolu.Desktop {
                                 :"补 "+Data.Items(Data.Get(item,"gaps")).Count()+" 处，共 "+missing+" 帧";
                             if(Data.Bool(item,"adjustCanvas")){
                                 int w=Data.Number(item,"width"),h=Data.Number(item,"height");
-                                targetCanvases[w+"x"+h]=new Size(w,h);
                                 row.Cells[2].Value+=" · 转为 "+w+"×"+h+"，请核对位置";
                             }
                         }else row.Cells[2].Value=Data.Text(item,"message");
@@ -190,9 +207,11 @@ namespace Xiaolu.Desktop {
                 string confirmed=token;
                 token="";running=true;update();
                 try{
-                    CheckContext(project);
                     status.Text="正在铺满 AI 标记…";
-                    var result=await ApplyFusionPlan(project,confirmed,targetCanvases,(FusionTitleChoice)title.SelectedItem,((Timeline)source.SelectedItem).Id,currentPlan);
+                    var result=await WithFusionAssets(call,selection(),currentPlan,args=>{
+                        Data.Obj(args)["token"]=confirmed;
+                        return call("fusion_overlay_apply",args);
+                    });
                     var applied=Data.Items(Data.Get(result,"results")).ToArray();
                     var processed=new HashSet<string>(applied.Select(x=>Data.Text(x,"id")));
                     foreach(var item in applied)rows[Data.Text(item,"id")].Cells[2].Value=Data.Text(item,"message");
@@ -216,22 +235,7 @@ namespace Xiaolu.Desktop {
             };
             dialog.FormClosing+=(s,e)=>{if(running)e.Cancel=true;};
             update();
-            return async previewOnly=>{
-                var value=await plan(previewOnly);
-                var plans=Data.Items(Data.Get(value,"rows"));
-                var blocked=plans.FirstOrDefault(x=>!Data.Bool(x,"covered")&&Data.Number(x,"track")==0);
-                if(blocked!=null)throw new InvalidOperationException(Data.Text(blocked,"name")+"："+Data.Text(blocked,"message"));
-                if(previewOnly||Data.Number(value,"ready")==0)return value;
-                var canvases=new Dictionary<string,Size>();
-                foreach(var row in plans.Where(x=>Data.Bool(x,"adjustCanvas"))){
-                    var size=new Size(Data.Number(row,"width"),Data.Number(row,"height"));
-                    canvases[size.Width+"x"+size.Height]=size;
-                }
-                var applied=await ApplyFusionPlan(project,Data.Text(value,"token"),canvases,(FusionTitleChoice)title.SelectedItem,((Timeline)source.SelectedItem).Id,value);
-                Data.Obj(applied)["results"]=Data.Items(Data.Get(applied,"results"))
-                    .Concat(plans.Where(x=>Data.Bool(x,"covered"))).ToArray();
-                return applied;
-            };
+            return selection;
         }
     }
 }

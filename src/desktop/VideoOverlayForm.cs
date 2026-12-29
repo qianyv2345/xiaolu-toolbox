@@ -26,7 +26,7 @@ namespace Xiaolu.Desktop {
     internal sealed partial class MainForm {
         sealed class OverlayRow {
             internal Timeline Timeline;
-            internal string Video="",Image="",VideoResult="",ImageResult="",VideoIssue="",ImageIssue="";
+            internal string Video="",Image="",VideoResult="",ImageResult="",MarkerResult="",VideoIssue="",ImageIssue="";
             internal bool ManualVideo,ManualImage;
         }
         async void OpenVideoOverlay(){
@@ -36,9 +36,16 @@ namespace Xiaolu.Desktop {
                 using(var dialog=CreateVideoOverlayDialog())dialog.ShowDialog(this);
             }catch(Exception error){SetStatus(error.Message);Notify("素材上轨",error.Message);}finally{busy=false;}
         }
-        internal Form CreateVideoOverlayDialog(){
+        delegate Task<object> OverlayCommand(string action,object args);
+
+        internal Form CreateVideoOverlayDialog(Func<string,string,object,Task<object>> submit=null){
             var selected=Chosen().OrderBy(t=>t.Name,new NaturalComparer()).ToList();
             string project=CurrentId;
+            if(submit==null)submit=Backend.Call;
+            OverlayCommand call=(action,args)=>{
+                CheckContext(project);
+                return submit(action,project,args);
+            };
             var dialog=UI.Dialog(this,"素材上轨",1120,740);
             dialog.MinimumSize=new Size(900,620);
             var shell=UI.Stack(dialog,54,0);
@@ -61,8 +68,8 @@ namespace Xiaolu.Desktop {
             shell.Controls.Add(content,0,1);
             var mediaClose=UI.Button("关闭",(s,e)=>dialog.Close(),100);
             var markerClose=UI.Button("关闭",(s,e)=>dialog.Close(),100);
-            var overlayMarker=BuildFusionOverlayPage(dialog,markerPage,selected,project,mediaTab,markerClose);
-            BuildMediaOverlayPage(dialog,mediaPage,selected,project,video,image,markerTab,mediaClose,overlayMarker);
+            var overlayMarker=BuildFusionOverlayPage(dialog,markerPage,selected,call,mediaTab,markerClose);
+            BuildMediaOverlayPage(dialog,mediaPage,selected,call,video,image,markerTab,mediaClose,overlayMarker);
             Action<bool> selectMarker=marker=>{
                 mediaTab.Active=!marker;markerTab.Active=marker;
                 mediaPage.Visible=!marker;markerPage.Visible=marker;
@@ -74,8 +81,8 @@ namespace Xiaolu.Desktop {
             markerTab.Click+=(s,e)=>selectMarker(true);
             selectMarker(false);StyleDialog(dialog);return dialog;
         }
-        void BuildMediaOverlayPage(Form dialog,Panel page,List<Timeline> selected,string project,SoftCheckBox video,
-            SoftCheckBox image,SoftButton markerTab,SoftButton close,Func<bool,Task<object>> overlayMarker){
+        void BuildMediaOverlayPage(Form dialog,Panel page,List<Timeline> selected,OverlayCommand call,SoftCheckBox video,
+            SoftCheckBox image,SoftButton markerTab,SoftButton close,Func<FusionSelection> overlayMarker){
             var layout=UI.Stack(page,48,48,48,48,0,48,55,54);
             layout.Padding=Padding.Empty;
             var directory=UI.Text();directory.Name="OverlayDirectory";
@@ -89,17 +96,22 @@ namespace Xiaolu.Desktop {
             var grid=UI.Grid();grid.Name="OverlayGrid";
             UI.Column(grid,"timeline","时间线",100);UI.Column(grid,"video","视频文件",240);UI.Column(grid,"image","图片文件",240);
             UI.Column(grid,"target","目标轨道",140);UI.Column(grid,"result","匹配 / 结果",275);
-            grid.MultiSelect=false;grid.DefaultCellStyle.WrapMode=DataGridViewTriState.True;grid.RowTemplate.Height=48;
+            grid.MultiSelect=false;grid.RowTemplate.Height=48;
+            grid.Columns["target"].DefaultCellStyle.WrapMode=DataGridViewTriState.True;
+            grid.Columns["result"].DefaultCellStyle.WrapMode=DataGridViewTriState.True;
             foreach(var timeline in selected){
                 int index=grid.Rows.Add(timeline.Name,"未选择","未启用","","");
                 grid.Rows[index].Tag=new OverlayRow{Timeline=timeline};
             }
+            var byId=grid.Rows.Cast<DataGridViewRow>().ToDictionary(r=>((OverlayRow)r.Tag).Timeline.Id);
             string token="",sharedImage="",matchedDirectory="";
+            FusionSelection markerSelection=null;
+            object markerPlan=null;
             bool running=false,readingDirectory=false,expanded=false;
             var preview=UI.Button("检查并预览",null,140);preview.Name="OverlayPreview";
-            var apply=UI.Button("执行素材上轨",null,160,true);
-            var status=new Label{Dock=DockStyle.Fill,AutoEllipsis=true};
-            var withMarker=new SoftCheckBox{Text="同时铺 AI 标记",AutoSize=true};
+            var apply=UI.Button("执行素材上轨",null,160,true);apply.Name="OverlayApply";
+            var status=new Label{Name="OverlayStatus",Dock=DockStyle.Fill,AutoEllipsis=true};
+            var withMarker=new SoftCheckBox{Name="OverlayWithMarker",Text="同时铺 AI 标记",AutoSize=true};
             var details=UI.Button("轨道设置 ▸",null,120);
             details.Name="OverlayTrackSettings";details.Ghost=true;
             var videoPosition=UI.Row(UI.Label("视频位置",88),mode,trackLabel,track);
@@ -119,8 +131,12 @@ namespace Xiaolu.Desktop {
                 row.Cells[4].ToolTipText=Convert.ToString(row.Cells[4].Value);
             };
             Action invalidate=()=>{
-                token="";apply.Enabled=false;
-                foreach(DataGridViewRow row in grid.Rows){row.Cells[3].Value="";refresh(row);}
+                token="";markerSelection=null;markerPlan=null;apply.Enabled=false;
+                foreach(DataGridViewRow row in grid.Rows){
+                    row.Cells[3].Value=row.Cells[3].ToolTipText="";
+                    row.Height=UI.RowHeight(dialog,48);
+                    refresh(row);
+                }
             };
             Action showMatchingStatus=()=>{
                 int ready=grid.Rows.Cast<DataGridViewRow>().Count(r=>matched((OverlayRow)r.Tag));
@@ -249,84 +265,118 @@ namespace Xiaolu.Desktop {
                 if(!preview.Enabled)return;
                 invalidate();running=true;update();
                 try{
-                    CheckContext(project);
-                    status.Text="正在检查素材和目标轨道…";
+                    bool joint=video.Checked&&withMarker.Checked;
+                    markerSelection=joint?overlayMarker():null;
+                    status.Text=joint?"正在一起检查素材、AI 标记和目标轨道…":"正在检查素材和目标轨道…";
                     var mappings=new List<object>();
+                    // The bridge checks paths as part of the read-only plan and
+                    // rechecks before import. Avoid probing network shares on the UI thread.
                     foreach(DataGridViewRow row in grid.Rows){
-                        var item=(OverlayRow)row.Tag;item.VideoResult=item.ImageResult="";
+                        var item=(OverlayRow)row.Tag;item.VideoResult=item.ImageResult=item.MarkerResult="";
                         if(video.Checked){
-                            ExplorerImport.Validate(item.Video);
                             mappings.Add(Data.Map("id",item.Timeline.Id,"path",item.Video,"kind","video","mode",OverlayMatching.TrackMode(mode.SelectedIndex,false,video.Checked),"track",(int)track.Value));
                         }
                         if(image.Checked){
-                            ExplorerImport.Validate(item.Image);
                             mappings.Add(Data.Map("id",item.Timeline.Id,"path",item.Image,"kind","image","mode",OverlayMatching.TrackMode(imageMode.SelectedIndex,true,video.Checked),"track",(int)imageTrack.Value));
                         }
                     }
                     var first=(OverlayRow)grid.Rows[0].Tag;
                     string baseName=new DirectoryInfo(matchedDirectory!=""?matchedDirectory:Path.GetDirectoryName(video.Checked?first.Video:first.Image)).Name;
-                    var result=await Backend.Call("video_overlay_preview",project,Data.Map("mappings",mappings.ToArray(),"binBaseName",baseName));
-                    if(video.Checked&&withMarker.Checked)await overlayMarker(true);
+                    var args=Data.Map("mappings",mappings.ToArray(),"binBaseName",baseName);
+                    if(joint)Data.Obj(args)["marker"]=markerSelection.PreviewArgs();
+                    var result=await call("video_overlay_preview",args);
+                    markerPlan=Data.Get(result,"marker");
+                    var markers=Data.Items(Data.Get(markerPlan,"rows")).ToDictionary(x=>Data.Text(x,"id"));
                     var plans=Data.Items(Data.Get(result,"rows")).ToLookup(x=>Data.Text(x,"id"));
-                    foreach(DataGridViewRow row in grid.Rows){
-                        var entries=plans[((OverlayRow)row.Tag).Timeline.Id].ToArray();
-                        row.Cells[3].Value=String.Join("\n",entries.Select(x=>(Data.Text(x,"kind")=="image"?"图片":"视频")+" V"+Data.Number(x,"track")+(Data.Bool(x,"newTrack")?"（新建）":"")));
-                        if(video.Checked&&withMarker.Checked)row.Cells[3].Value+="\nAI 标记在画面上方";
-                        row.Cells[4].Value="覆盖 "+Data.Number(entries[0],"duration")+" 帧，保留原音轨";
-                        row.Cells[4].ToolTipText=Convert.ToString(row.Cells[4].Value);
+                    foreach(var pair in byId){
+                        var row=pair.Value;
+                        var entries=plans[pair.Key].ToArray();
+                        var tracks=entries.Select(x=>(Data.Text(x,"kind")=="image"?"图片":"视频")+" V"+Data.Number(x,"track")+(Data.Bool(x,"newTrack")?"（新建）":"")).ToList();
+                        string info="覆盖 "+Data.Number(entries[0],"duration")+" 帧，保留原音轨";
+                        if(joint){
+                            object mark;
+                            if(!markers.TryGetValue(pair.Key,out mark)||(!Data.Bool(mark,"covered")&&Data.Number(mark,"track")<1))
+                                throw new InvalidOperationException("未收到有效的 AI 标记目标轨道，请重新预览。");
+                            bool skip=Data.Bool(mark,"covered");
+                            tracks.Add(skip?"AI 标记已铺满":"AI 标记 V"+Data.Number(mark,"track")+(Data.Bool(mark,"newTrack")?"（新建）":""));
+                            info+=skip?"\n已有标记保留":"\nAI 标记补 "+Data.Number(mark,"missingFrames")+" 帧";
+                            if(Data.Bool(mark,"adjustCanvas"))info+=" · 转为 "+Data.Number(mark,"width")+"×"+Data.Number(mark,"height");
+                        }
+                        row.Height=UI.RowHeight(dialog,tracks.Count>2?72:48);
+                        row.Cells[3].Value=row.Cells[3].ToolTipText=String.Join("\n",tracks);
+                        row.Cells[4].Value=row.Cells[4].ToolTipText=info;
                     }
                     token=Data.Text(result,"token");
-                    status.Text="预览完成。执行时新建素材目录："+Data.Text(result,"folder");
+                    status.Text=(joint?"预览完成。每集上轨后立即补标，再处理下一集。":"预览完成。")+"执行时新建素材目录："+Data.Text(result,"folder");
                 }catch(Exception error){status.Text=error.Message;}
                 finally{running=false;update();}
+            };
+            Action markPending=()=>{
+                foreach(var row in byId.Values){
+                    var entry=(OverlayRow)row.Tag;
+                    if(entry.VideoResult==""&&entry.ImageResult==""&&entry.MarkerResult=="")
+                        row.Cells[4].Value=row.Cells[4].ToolTipText="未处理";
+                }
+            };
+            Action<object> showResults=value=>{
+                foreach(var item in Data.Items(Data.Get(value,"results"))){
+                    var row=byId[Data.Text(item,"id")];
+                    var entry=(OverlayRow)row.Tag;
+                    string message=Data.Text(item,"message");
+                    switch(Data.Text(item,"kind")){
+                        case "image":entry.ImageResult="图片："+message;break;
+                        case "fusion":entry.MarkerResult="AI 标记："+message;break;
+                        default:entry.VideoResult="视频："+message;break;
+                    }
+                    row.Cells[4].Value=row.Cells[4].ToolTipText=String.Join("\n",
+                        new[]{entry.VideoResult,entry.ImageResult,entry.MarkerResult}.Where(x=>x!=""));
+                }
+                if(Data.Number(value,"failed")>0)markPending();
+                ApplyResults(byId.Values.Where(row=>{
+                    var entry=(OverlayRow)row.Tag;
+                    return entry.VideoResult!=""||entry.ImageResult!=""||entry.MarkerResult!="";
+                }).Select(row=>Data.Map("id",((OverlayRow)row.Tag).Timeline.Id,"message",Convert.ToString(row.Cells[4].Value))).ToArray());
+            };
+            Action<object> report=value=>{
+                if(!running||dialog.IsDisposed)return;
+                DataGridViewRow row;
+                if(!byId.TryGetValue(Data.Text(value,"timelineId"),out row))return;
+                status.Text=Data.Number(value,"index")+" / "+Data.Number(value,"total")+"　"+((OverlayRow)row.Tag).Timeline.Name+" · "+Data.Text(value,"message");
             };
             apply.Click+=async(s,e)=>{
                 if(!apply.Enabled)return;
                 string confirmed=token;token="";running=true;update();
+                OperationProgress+=report;
                 try{
-                    CheckContext(project);
-                    status.Text="正在执行素材上轨…";
-                    var result=await Backend.Call("video_overlay_apply",project,Data.Map("token",confirmed));
-                    Action<object> showResults=value=>{
-                        foreach(var item in Data.Items(Data.Get(value,"results"))){
-                            var row=grid.Rows.Cast<DataGridViewRow>().First(x=>((OverlayRow)x.Tag).Timeline.Id==Data.Text(item,"id"));
-                            var entry=(OverlayRow)row.Tag;
-                            if(Data.Text(item,"kind")=="image")entry.ImageResult="图片："+Data.Text(item,"message");
-                            else entry.VideoResult="视频："+Data.Text(item,"message");
-                            string message=String.Join("\n",new[]{entry.VideoResult,entry.ImageResult}.Where(x=>x!=""));
-                            row.Cells[4].Value=message;row.Cells[4].ToolTipText=message;
-                        }
-                        ApplyResults(grid.Rows.Cast<DataGridViewRow>()
-                            .Where(row=>((OverlayRow)row.Tag).VideoResult!=""||((OverlayRow)row.Tag).ImageResult!="")
-                            .Select(row=>Data.Map("id",((OverlayRow)row.Tag).Timeline.Id,"message",Convert.ToString(row.Cells[4].Value))).ToArray());
-                    };
-                    showResults(result);
-                    if(Data.Bool(result,"needsConfirmation")){
+                    status.Text=markerSelection==null?"正在执行素材上轨…":"正在准备 AI 标记模板…";
+                    var result=await WithFusionAssets(call,markerSelection,markerPlan,async assets=>{
+                        status.Text=markerSelection==null?"正在执行素材上轨…":"正在逐集上轨并铺 AI 标记…";
+                        var args=Data.Map("token",confirmed);
+                        if(assets!=null)Data.Obj(args)["marker"]=assets;
+                        var batch=await call("video_overlay_apply",args);
+                        if(!Data.Bool(batch,"needsConfirmation"))return batch;
+                        showResults(batch);
                         bool proceed;
-                        using(var confirmation=CreateOverlayRateConfirmation(result))proceed=confirmation.ShowDialog(dialog)==DialogResult.OK;
+                        using(var confirmation=CreateOverlayRateConfirmation(batch))proceed=confirmation.ShowDialog(dialog)==DialogResult.OK;
                         if(!proceed){
-                            await Backend.Call("video_overlay_cancel",project,Data.Map("token",confirmed));
-                            status.Text="已取消剩余上轨，保留已完成的 "+Data.Number(result,"completed")+" 项。";
-                            return;
+                            await call("video_overlay_cancel",Data.Map("token",confirmed));
+                            markPending();
+                            status.Text="已取消剩余上轨，保留已完成的 "+Data.Number(batch,"completed")+" 项素材。";
+                            return null;
                         }
-                        CheckContext(project);status.Text="已确认帧率差异，继续上轨…";
-                        result=await Backend.Call("video_overlay_apply",project,Data.Map("token",confirmed,"confirmRateMismatch",true));
-                        showResults(result);
-                    }
+                        status.Text="已确认帧率差异，继续上轨…";
+                        // The bridge revalidates and re-exports a static title on resume.
+                        string comp=Data.Text(assets,"compPath");
+                        if(comp!="")File.Delete(comp);
+                        Data.Obj(args)["confirmRateMismatch"]=true;
+                        return await call("video_overlay_apply",args);
+                    });
+                    if(result==null)return;
+                    showResults(result);
                     status.Text=Data.Text(result,"message");
-                    if(video.Checked&&withMarker.Checked&&Data.Number(result,"failed")==0){
-                        status.Text="超清视频已上轨，正在铺 AI 标记…";
-                        var marks=await overlayMarker(false);
-                        var markRows=Data.Items(Data.Get(marks,"results")).Concat(Data.Items(Data.Get(marks,"rows"))).ToDictionary(x=>Data.Text(x,"id"));
-                        foreach(DataGridViewRow row in grid.Rows){
-                            object mark;var entry=(OverlayRow)row.Tag;
-                            row.Cells[4].Value+="；AI 标记："+(markRows.TryGetValue(entry.Timeline.Id,out mark)?Data.Text(mark,"message"):"未处理");
-                        }
-                        status.Text=Data.Number(marks,"failed")==0?"超清视频和 AI 标记已完成。":"超清视频已上轨，AI 标记未全部完成，请查看逐集结果。";
-                    }
                     Notify("素材上轨",status.Text);
                 }catch(Exception error){status.Text="未确认完成，请检查时间线后重新预览："+error.Message;}
-                finally{running=false;update();}
+                finally{OperationProgress-=report;running=false;update();}
             };
             layout.Controls.Add(UI.FlexRow(new Control[]{UI.Label("素材目录",88),directory,browse},0,100,0),0,0);
             layout.Controls.Add(UI.Row(UI.Label("匹配方式",88),matching,rematch,details,withMarker),0,1);

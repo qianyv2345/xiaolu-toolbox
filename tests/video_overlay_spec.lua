@@ -39,6 +39,7 @@ local function setup()
     function pool:ImportMedia(paths)
         state.imports=state.imports+1
         local out=state.emptyMarks and '' or '124';local mark=state.emptyMarks and {} or {out=124};local clip={GetClipProperty=function(_,key) return key=='File Path' and paths[1] or key=='FPS' and ((state.fpsByPath or {})[paths[1]] or state.fps) or key=='Frames' and state.frames or key=='Type' and ((state.typeByPath or {})[paths[1]] or state.type or 'Video') or key=='Out' and out or key=='In' and (mark['in'] and tostring(mark['in']) or '') or '' end}
+        function clip:GetName() return paths[1]:match('[^/\\]+$') end
         function clip:GetMarkInOut() return {video={['in']=mark['in'],out=mark.out},__flags=0} end
         function clip:SetMarkInOut(first,last,kind) assert(kind=='video');if state.refuseOut then return false end;mark={['in']=first,out=last};out=tostring(last);return true end
         function clip:ClearMarkInOut(kind) assert(kind=='video');mark={};out='';state.lastOut='';return true end
@@ -64,9 +65,9 @@ local function setup()
         return {added,__flags=0}
     end
     local p={current=original,GetUniqueId=function() return 'project' end,GetMediaPool=function() return pool end,GetCurrentTimeline=function(self) return self.current end,SetCurrentTimeline=function(self,value) if state.failActivation and value==t then return false end;state.switches[#state.switches+1]=value:GetUniqueId();self.current=value;state.currentTimeline=value;activeTimeline=value;return true end,IsRenderingInProgress=function() return state.rendering or false end}
-    local M={read_timeline_context=core.read_timeline_context,read_timeline_batch=core.read_timeline_batch,exists=function(path) return path~='D:\\missing.mp4',false end,sync_key=function(path) assert(type(path)=='string');return path:lower() end,media_folders=function() return {{folder=folder,folderId='unique:folder'}} end}
+    local M={read_timeline_context=core.read_timeline_context,read_timeline_batch=core.read_timeline_batch,exists=function(path) return path~='D:\\missing.mp4' and path~=state.removedPath,false end,sync_key=function(path) assert(type(path)=='string');return path:lower() end,media_folders=function() return {{folder=folder,folderId='unique:folder'}} end}
     setmetatable(M,{__index=core})
-    local api=factory(M,function(id) assert(id=='project' and state.active,'wrong project');return p end,function(_,ids) state.catalogCalls=state.catalogCalls+1;local result={};for _,id in ipairs(ids) do local target=assert(state.targets[id],'unknown timeline');result[#result+1]={timeline=target,timelineId=id,name=id=='timeline' and '61' or '62'} end;return result end,function() end)
+    local api=factory(M,function(id) assert(id=='project' and state.active,'wrong project');return p end,function(_,ids) state.catalogCalls=state.catalogCalls+1;local result={};for _,id in ipairs(ids) do local target=assert(state.targets[id],'unknown timeline');result[#result+1]={timeline=target,timelineId=id,name=target:GetName()} end;return result end,function() end)
     local function preview(mode,track,path,kind)
         serial=serial+1;return api.preview({id=tostring(serial),projectId='project',args={mappings={{id='timeline',path=path or 'D:\\61.mp4'}},mode=mode or 'top',track=track,kind=kind}})
     end
@@ -321,6 +322,83 @@ do
     local prior=api.fusion_preview({id='mismatch-existing-carrier',projectId='project',args=args})
     check(prior.covered==1 and prior.ready==0,'existing toolbox mark is recognized across carrier resolutions')
 end
+-- A static Text+ template can also share a single preview with an explicitly
+-- positioned video. Titles above it remain visible; lower titles are masked.
+do
+    local s,t,p,pool,folder,api,_,_,original,item=setup()
+    s.emptyMarks=true
+    local source='D:\\AI.png'
+    local function title(start,count,media)
+        local clip=item(media,start,count)
+        function clip:GetName() return 'AI 横屏' end
+        function clip:GetClipEnabled() return true end
+        function clip:GetUniqueId() return 'text-'..start end
+        function clip:GetFusionCompCount() return 1 end
+        function clip:GetFusionCompByIndex()
+            return {GetToolList=function() return {
+                {GetAttrs=function() return {TOOLS_RegID='TextPlus'} end,GetInputList=function() return {} end,GetInput=function() return 'AI' end},
+                {GetAttrs=function() return {TOOLS_RegID='MediaOut'} end,Input={GetConnectedOutput=function() return true end}}
+            } end,GetAttrs=function() return {COMPN_GlobalStart=0,COMPN_GlobalEnd=count-1} end}
+        end
+        function clip:GetProperty() return {} end
+        function clip:ExportFusionComp() return true end
+        clip.ImportFusionComp=clip.GetFusionCompByIndex
+        return clip
+    end
+    local function settings(_,key)
+        if key=='timelineResolutionWidth' then return '1920' end
+        if key=='timelineResolutionHeight' then return '1080' end
+        return '25'
+    end
+    t.GetSetting=settings
+    local _,template=setup()
+    template.GetUniqueId=function() return 'source' end
+    template.GetSetting=settings
+    template.tracks={{title(100,100)}}
+    s.targets.source=template
+    local args={marker={timelineId='source',clipId='text-100',width=1920,height=1080,carrier=source},
+        mappings={{id='timeline',kind='video',path='D:\\61.mp4',mode='track',track=2}}}
+    local function preview()
+        serial=serial+1
+        return api.preview({id='joint-text-'..serial,projectId='project',args=args})
+    end
+    local function apply(plan)
+        return api.apply({projectId='project',args={token=plan.token,marker={compPath='temp.comp'}}})
+    end
+    local append=pool.AppendToTimeline
+    function pool:AppendToTimeline(list)
+        local info=list[1]
+        if info.trackIndex==2 then
+            local added=append(self,list)
+            added[1].GetClipEnabled=function() return not s.disabledPicture end
+            return added
+        end
+        assert(info.trackIndex==4 and info.recordFrame==140 and info.endFrame==60)
+        local mark=title(140,60,info.mediaPoolItem)
+        t.tracks[4][1]=mark
+        return {mark}
+    end
+    t.tracks={{title(100,100)},{},{title(100,100)}}
+    local complete=preview()
+    check(complete.marker.covered==1 and complete.marker.ready==0,'visible title above explicit video is already covered')
+    t.tracks[3]={title(100,40)}
+    check(apply(complete).failed==1 and s.imports==0,'changed visible title stops before video import')
+    local partial=preview()
+    check(partial.marker.ready==1 and partial.marker.rows[1].track==4 and partial.marker.rows[1].missingFrames==60,
+        'joint plan counts only visible gaps above manually selected video')
+    local done=apply(partial)
+    check(done.failed==0 and #done.results==2 and done.results[2].kind=='fusion' and #t.tracks[4]==1
+        and p.current==original and pool.current==folder,'only missing static Text+ tail placed after video on same timeline')
+    t.tracks[2]={}
+    local skip=preview()
+    local skipped=api.apply({projectId='project',args={token=skip.token}})
+    check(skip.marker.covered==1 and skipped.failed==0 and #t.tracks==4 and #t.tracks[2]==1,
+        'already visible marks need no assets and are not duplicated')
+    t.tracks[2]={};t.tracks[4]={};s.disabledPicture=true
+    local stopped=apply(preview())
+    check(stopped.failed==1 and stopped.results[2].kind=='fusion' and #t.tracks[4]==0 and #t.tracks[2]==1,
+        'a disabled replacement is not assumed to hide lower titles')
+end
 -- Ordinary titles use a separate nested timeline per destination canvas.
 for _,reject in ipairs({false,true}) do
     local s,t,p,pool,folder,api,_,_,original=setup()
@@ -382,5 +460,164 @@ for _,reject in ipairs({false,true}) do
         check(imported.wide:GetSetting('timelineResolutionWidth')=='1920' and imported.wide:GetSetting('timelineResolutionHeight')=='1080' and imported.vertical:GetSetting('timelineResolutionWidth')=='1080','separate sources with verified landscape and portrait dimensions')
         check(preview().covered==2,'both nested marks recognized on repeat preview')
     end
+end
+-- Five-episode joint workflow. In each phase the targets should be visited
+-- in order, with no second batch scan for ordinary text or for images.
+local function joint_fixture(options)
+    local s,template,p,pool,folder,api,_,_,original,item=setup()
+    local ids={'42','43','44','56','57'}
+    local stem='XL_AI_A011'
+    local mappings,targets={},{}
+    local function settings(_,k)
+        if k=='timelineResolutionWidth' then return '1920' end
+        if k=='timelineResolutionHeight' then return '1080' end
+        return '25'
+    end
+    template.GetSetting=settings
+    local marker={timelineId='timeline',clipId=stem,width=1920,height=1080,carrier='D:\\AI.png'}
+    local assets={archives={['1920x1080']='D:\\XL_AI_A011_s1.drt'},frames=100,tracks={4,5}}
+    local function video(id) return 'D:\\'..id..'.mp4' end
+    local image='D:\\still.png'
+    s.typeByPath={[image]='Still'}
+    s.order={};s.nested=0;s.reads={}
+    for i,id in ipairs(ids) do
+        local state,t=setup()
+        state.name=id
+        t.GetUniqueId=function() return id end
+        t.GetSetting=settings
+        occupied(t,4,options.empty or 4,item)
+        -- Lower tracks are intentionally unreadable as titles. They are masked.
+        local lower=t.tracks[4][1]
+        lower.GetClipEnabled=function() error('unexpected scan of masked content') end
+        if options.locked then t.locked[6]=true;t.disabled[7]=true end
+        targets[i]=t;s.targets[id]=t;s.reads[i]=state.trackReads
+        mappings[#mappings+1]={id=id,kind='video',path=video(id),mode='first'}
+        if options.image then mappings[#mappings+1]={id=id,kind='image',path=image,mode='first'} end
+    end
+    if options.mismatch then s.fpsByPath={[video(ids[2])]='30'} end
+    function pool:ImportTimelineFromFile(path)
+        assert(path==assets.archives['1920x1080'] and self.current:GetName()=='AI 标记素材')
+        s.nested=s.nested+1
+        local _,nested=setup()
+        nested.GetSetting=settings
+        nested.GetUniqueId=function() return 'nested' end
+        nested.GetName=function() return stem..'_s1' end
+        local layer={GetDuration=function() return 100 end,GetClipEnabled=function() return true end}
+        nested.tracks={{},{},{},{layer},{layer}};nested.audio={}
+        nested.GetMediaPoolItem=function()
+            return {GetName=nested.GetName,GetMarkInOut=function() return {} end,
+                GetClipProperty=function(_,key) return key=='FPS' and '25' or '' end}
+        end
+        return nested
+    end
+    local append=pool.AppendToTimeline
+    function pool:AppendToTimeline(infos)
+        local info=infos[1]
+        local id=p.current:GetUniqueId()
+        local path=info.mediaPoolItem:GetClipProperty('File Path')
+        assert(path=='' or path==video(id) or path==image,'wrong media for current timeline')
+        if path=='' and options.failMark then error('simulated marker failure') end
+        local list=append(self,infos)
+        list[1].GetClipEnabled=function() return true end
+        list[1].GetFusionCompCount=function() return 0 end
+        s.order[#s.order+1]=id..':V'..info.trackIndex
+        return list
+    end
+    local function preview()
+        serial=serial+1
+        return api.preview({id='joint-'..serial,projectId='project',args={marker=marker,mappings=mappings}})
+    end
+    local function apply(plan,confirm)
+        return api.apply({projectId='project',args={token=plan.token,confirmRateMismatch=confirm,marker=assets}})
+    end
+    return s,targets,api,preview,apply,function() return p.current==original and pool.current==folder end,assets
+end
+do
+    local s,targets,api,preview,apply,restored=joint_fixture({})
+    local plan=preview()
+    check(plan.rows[1].track==5 and plan.marker.rows[1].track==6 and plan.marker.rows[1].trackCount==5
+        and plan.marker.rows[1].newTrack and plan.marker.ready==5,'joint plan reserves V5 and V6 even when both must be created')
+    check(table.concat(s.switches,',')=='timeline,42,43,44,56,57,original' and s.catalogCalls==1
+        and s.imports==0 and s.nested==0 and s.appends==0 and restored(),'one catalog lookup and one read-only joint preview pass')
+    for _,reads in ipairs(s.reads) do
+        assert(reads.video1==1 and reads.video2==1 and reads.video3==1 and reads.video4==1)
+    end
+    s.switches={}
+    local done=apply(plan)
+    check(done.completed==5 and done.failed==0 and #done.results==10 and restored() and s.nested==1 and s.imports==5,
+        'joint batch reuses one editable nested template and restores the folder and timeline')
+    check(table.concat(s.order,',')=='42:V5,42:V6,43:V5,43:V6,44:V5,44:V6,56:V5,56:V6,57:V5,57:V6',
+        'each episode gets its picture and title before the next episode')
+    check(table.concat(s.switches,',')=='timeline,42,nested,42,43,44,56,57,original',
+        'no second target sweep on apply, only the first carrier import activates a new timeline')
+    for _,reads in ipairs(s.reads) do assert(reads.video1==1 and reads.video4==1,'lower tracks reread on apply') end
+    check(not pcall(apply,plan) and s.appends==10,'joint plan cannot be replayed')
+end
+do
+    local s,targets,api,preview,apply,restored=joint_fixture({empty=8,locked=true})
+    local plan=preview()
+    check(plan.marker.rows[1].track==8 and not plan.marker.rows[1].newTrack and s.reads[1].video8==1,
+        'joint preview skips locked and disabled tracks, reuses read-only track lists')
+    targets[1].locked[8]=true
+    local done=apply(plan)
+    check(done.failed==1 and s.appends==0 and s.imports==0 and restored(),'marker track locked after preview stops before video import')
+end
+do
+    local s,targets,api,preview,apply,restored=joint_fixture({image=true})
+    local plan=preview()
+    check(plan.rows[2].track==6 and plan.marker.rows[1].track==7 and plan.marker.rows[1].trackCount==6,
+        'joint video, image and marker have independent sequential tracks')
+    local done=apply(plan)
+    check(done.failed==0 and #done.results==15 and s.imports==6 and s.nested==1 and s.appends==15 and restored()
+        and #targets[5].tracks[7]==1,'joint image source shared and AI above both layers for all five episodes')
+end
+do
+    local s,targets,api,preview,apply,restored=joint_fixture({mismatch=true})
+    local plan=preview()
+    local paused=apply(plan)
+    check(paused.needsConfirmation and paused.completed==1 and #paused.results==2 and s.appends==2 and restored(),
+        'rate confirmation pauses with the previous episode fully marked')
+    s.switches={}
+    local done=apply(plan,true)
+    check(done.failed==0 and done.completed==5 and s.imports==5 and s.appends==10 and s.nested==1
+        and not table.concat(s.switches,','):find('42',1,true) and restored(),'resume keeps first result and imported template without revisiting the finished episode')
+end
+do
+    local s,targets,api,preview,apply,restored=joint_fixture({mismatch=true})
+    local plan=preview()
+    apply(plan)
+    local cancelled=api.cancel({projectId='project',args={token=plan.token}})
+    check(cancelled.completed==1 and s.appends==2 and not pcall(apply,plan,true) and restored(),
+        'cancel leaves only the first complete pair, invalidates the remaining joint plan')
+end
+do
+    local s,targets,api,preview,apply,restored=joint_fixture({failMark=true})
+    local done=apply(preview())
+    check(done.failed==1 and done.results[2].kind=='fusion' and done.results[2].message:find('simulated marker failure',1,true)
+        and s.appends==1 and #targets[1].tracks[5]==1 and #targets[2].tracks==4 and restored(),
+        'marker failure reports the retained video, leaves later episodes untouched and restores selection')
+end
+do
+    local s,targets,api,preview,apply,restored,assets=joint_fixture({})
+    local plan=preview()
+    s.removedPath=assets.archives['1920x1080']
+    local ok,err=pcall(apply,plan)
+    check(not ok and tostring(err):find('找不到 1920x1080 组合模板',1,true) and s.imports==0 and s.nested==0
+        and s.appends==0 and restored() and not pcall(apply,plan),'missing joint DRT stops before imports and consumes the stale preview')
+end
+do
+    local s,targets,api,preview,apply,restored=joint_fixture({})
+    local plan=preview()
+    targets[1].GetSetting=function(_,k) return k=='timelineFrameRate' and '25' or '720' end
+    local done=apply(plan)
+    check(done.failed==1 and done.results[1].message:find('目标时间线分辨率已更改',1,true) and s.imports==0
+        and s.appends==0 and s.nested==0 and restored(),'changed target canvas stops before importing that episode')
+end
+do
+    local s,targets,api,preview,apply,restored=joint_fixture({})
+    local first=preview()
+    targets[5].GetSetting=function(_,k) return k=='timelineFrameRate' and '25' or '720' end
+    check(not pcall(preview) and not pcall(apply,first) and s.imports==0 and s.appends==0 and restored(),
+        'incompatible final episode invalidates old token and prevents all media writes')
 end
 print('PASS '..checks..' video/image overlay checks; simulated Resolve only')

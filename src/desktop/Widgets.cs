@@ -309,6 +309,7 @@ namespace Xiaolu.Desktop {
         }
     }
     internal sealed class SplitToolbarPanel:Panel {
+        bool rowLayoutPending;
         internal readonly FlowLayoutPanel LeftBar=new FlowLayoutPanel{WrapContents=true,Margin=Padding.Empty,Padding=Padding.Empty};
         internal readonly FlowLayoutPanel RightBar=new FlowLayoutPanel{WrapContents=true,Margin=Padding.Empty,Padding=Padding.Empty};
         internal Palette Palette;internal int BaseRowHeight=54;internal bool ShowDivider=true;
@@ -330,6 +331,18 @@ namespace Xiaolu.Desktop {
         }
         protected override void OnLayout(LayoutEventArgs levent){base.OnLayout(levent);Arrange();}
         protected override void OnSizeChanged(EventArgs e){base.OnSizeChanged(e);Arrange();}
+        protected override void OnHandleDestroyed(EventArgs e){
+            rowLayoutPending=false;
+            base.OnHandleDestroyed(e);
+        }
+        void SyncRowAfterLayout(){
+            rowLayoutPending=false;
+            var table=Parent as TableLayoutPanel;
+            if(IsDisposed||Disposing||table==null||table.IsDisposed||table.Disposing)return;
+            int row=table.GetRow(this);
+            if(row>=0&&row<table.RowStyles.Count&&table.RowStyles[row].SizeType==SizeType.Absolute
+                &&Math.Abs(Height-table.RowStyles[row].Height)>1)table.PerformLayout();
+        }
         void Arrange(){
             int w=ClientSize.Width;if(w<=16)return;
             float scale=UI.ScaleFor(this);
@@ -353,6 +366,12 @@ namespace Xiaolu.Desktop {
                 int row=table.GetRow(this);
                 if(row>=0&&row<table.RowStyles.Count&&table.RowStyles[row].SizeType==SizeType.Absolute&&Math.Abs(table.RowStyles[row].Height-needed)>1){
                     table.RowStyles[row].Height=needed;
+                    // The parent may already be arranging this row (notably on restore).
+                    // Recheck the latest height once when that layout pass has unwound.
+                    if(IsHandleCreated&&!Disposing&&!rowLayoutPending&&Math.Abs(Height-needed)>1){
+                        rowLayoutPending=true;
+                        BeginInvoke((Action)SyncRowAfterLayout);
+                    }
                 }
             }
         }

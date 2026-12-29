@@ -4,6 +4,7 @@ using System.ComponentModel;
 using System.Drawing;
 using System.Drawing.Imaging;
 using System.IO;
+using System.IO.Compression;
 using System.Linq;
 using System.Reflection;
 using System.Runtime.InteropServices;
@@ -271,13 +272,175 @@ namespace Xiaolu.Desktop {
             ExpectWorkspace(primary.Visible && primary.Width >= UI.Px(this, 104) &&
                 primary.Parent.ClientRectangle.Contains(primary.Bounds), "delivery is accessible at startup");
             SaveWorkspaceWindow("02-时间线");
+            await ExerciseResolveToolbarRestore();
             await ExerciseToolSearch();
             await ExerciseSyncBinding();
             await ExerciseCommandLifetime();
             await ExerciseHistory();
             if (mode == "native") await ExerciseDisplayMove();
             await ExerciseDesktopLayout();
+            await ExerciseJointOverlay();
             Console.WriteLine("PASS " + mode + " " + workspaceChecks + " workspace checks");
+        }
+
+        async Task ExerciseResolveToolbarRestore() {
+            var bar = (SplitToolbarPanel)scriptOverlayBtn.Parent.Parent;
+            var table = (TableLayoutPanel)bar.Parent;
+            SetStatus("正在启动星酱声幕…");
+            await Task.Delay(60);
+            int initial = bar.Height;
+            int top = resolveContent.Top;
+            bool onOneLine = bar.LeftBar.Top == bar.RightBar.Top;
+            for (int pass = 0; pass < 2; pass++) {
+                WindowState = FormWindowState.Minimized;
+                if (pass == 0) await Task.Delay(80);
+                WindowState = FormWindowState.Normal;
+                await Task.Delay(100);
+                ExpectWorkspace(bar.Height == initial && resolveContent.Top == top &&
+                    Math.Abs(bar.Height - table.RowStyles[0].Height) <= 1 &&
+                    (bar.LeftBar.Top == bar.RightBar.Top) == onOneLine,
+                    "restore toolbar and content without a stale row " + pass);
+            }
+            SaveWorkspaceWindow("20-还原后时间线");
+            SetStatus("");
+        }
+
+        static void WriteOverlayTemplate(string path) {
+            using (var zip = ZipFile.Open(path, ZipArchiveMode.Create)) {
+                Action<string, string> put = (file, xml) => {
+                    using (var writer = new StreamWriter(zip.CreateEntry(file).Open())) writer.Write(xml);
+                };
+                put("project.xml", "<Project/>");
+                put("MediaPool/Master/MpFolder.xml", "<Sm2MpFolder><MediaVec><Element><Sm2MpTimelineClip>" +
+                    "<Name>A</Name><CurPlayheadPosition>0</CurPlayheadPosition><Sm2Timeline><Name>A</Name></Sm2Timeline>" +
+                    "</Sm2MpTimelineClip></Element></MediaVec></Sm2MpFolder>");
+                string track = "<Element><Sm2TiTrack><Items><Element><Sm2TiGenerator><FieldsBlob>1</FieldsBlob>" +
+                    "<PrettyType>Rich</PrettyType><Flags>0</Flags><Start>10</Start><Duration>72</Duration>" +
+                    "<EffectFiltersBA>11</EffectFiltersBA></Sm2TiGenerator></Element></Items></Sm2TiTrack></Element>";
+                put("SeqContainer/1.xml", "<Sm2SequenceContainer><VideoTrackVec>" + track + track +
+                    "</VideoTrackVec></Sm2SequenceContainer>");
+            }
+        }
+
+        async Task ExerciseJointOverlay() {
+            string[] ids = { "42", "43", "44", "56", "57" };
+            var input = Directory.CreateDirectory(Path.Combine(Settings.Folder, "超清视频")).FullName;
+            foreach (var id in ids) File.WriteAllText(Path.Combine(input, id + ".mp4"), "matching fixture");
+            var data = WorkspaceExample("joint");
+            Data.Obj(data)["timelines"] = ids.Concat(new[] { "标记模板" }).Select((id, index) =>
+                Data.Map("id", id, "name", id, "index", index + 1, "tracks", 1, "folder", "Master")).ToArray();
+            ApplySnapshot(data);
+            foreach (var t in Timelines) t.Checked = ids.Contains(t.Id);
+            BuildTimelineRows();
+            Navigate("达芬奇");
+            SelectResolveView("时间线");
+            var calls = new List<string>();
+            string archive = null;
+            bool pause = false;
+            Func<string, string, object, Task<object>> submit = (action, project, args) => {
+                calls.Add(action);
+                args = Data.Parse(Data.Serialize(args));
+                ExpectWorkspace(project == "joint", "joint overlay stays in its project");
+                if (action == "fusion_overlay_sources") {
+                    ExpectWorkspace(Data.Bool(args, "archiveOnly") == (calls.Count > 1), "only read title candidates on selection");
+                    WriteOverlayTemplate(Data.Text(args, "archive"));
+                    return Task.FromResult(Data.Map("exported", true, "width", 1920, "height", 1080, "fps", 25));
+                }
+                var marker = Data.Get(args, "marker");
+                if (action == "video_overlay_preview") {
+                    ExpectWorkspace(Data.Text(marker, "clipId").StartsWith("XL_AI_") &&
+                        Data.Text(marker, "timelineId") == "标记模板" && Data.Items(Data.Get(args, "mappings")).Length == 5,
+                        "selected combo and media in a single preview");
+                    var rows = ids.Select(id => Data.Map("id", id, "track", 5, "kind", "video", "duration", 1441)).ToArray();
+                    var marks = ids.Select(id => Data.Map("id", id, "track", 6, "width", 1920, "height", 1080,
+                        "duration", 1441, "fps", 25, "missingFrames", 1441, "newTrack", true)).ToArray();
+                    return Task.FromResult(Data.Map("token", "shared", "rows", rows, "folder", "Master / 超清视频_12345678",
+                        "marker", Data.Map("rows", marks, "ready", ids.Length)));
+                }
+                if (action == "video_overlay_cancel") return Task.FromResult(Data.Map("completed", 1));
+                if (action != "video_overlay_apply") throw new InvalidOperationException("unexpected action " + action);
+                var prior = archive;
+                archive = Data.Text(Data.Get(marker, "archives"), "1920x1080");
+                ExpectWorkspace(File.Exists(archive) && Data.Text(args, "token") == "shared" &&
+                    Data.Number(marker, "frames") == 1443 && new MarkerArchive(archive).Choices.Any(c => c.Tracks.Length == 2),
+                    "the shared apply receives a live two-track marker archive " + Data.Serialize(args));
+                var results = ids.SelectMany(id => new[] {
+                    Data.Map("id", id, "kind", "video", "message", "已放入 V5，仅视频"),
+                    Data.Map("id", id, "kind", "fusion", "message", "已铺满 V6，1441 帧")
+                }).ToArray();
+                if (pause && !Data.Bool(args, "confirmRateMismatch"))
+                    return Task.FromResult(Data.Map("needsConfirmation", true, "completed", 1, "results", results.Take(2).ToArray(),
+                        "rateMismatch", Data.Map("name", "43", "path", Path.Combine(input, "43.mp4"), "sourceFps", 30, "timelineFps", 25)));
+                if (pause) ExpectWorkspace(prior == archive, "resume reuses the prepared marker file");
+                return Task.FromResult(Data.Map("results", results, "message", "已完成 5 集素材上轨和 AI 标记。"));
+            };
+            using (var dialog = CreateVideoOverlayDialog(submit)) {
+                dialog.Show(this);
+                Func<string, Control> find = name => dialog.Controls.Find(name, true).Single();
+                Func<string, SoftButton> button = text => Descendants(dialog).OfType<SoftButton>().Single(b => b.Text == text);
+                var preview = (SoftButton)find("OverlayPreview");
+                var apply = (SoftButton)find("OverlayApply");
+                var grid = (DataGridView)find("OverlayGrid");
+                var status = find("OverlayStatus");
+                var joint = (SoftCheckBox)find("OverlayWithMarker");
+                find("OverlayDirectory").Text = input;
+                button("匹配目录").PerformClick();
+                for (int i = 0; i < 150 && !preview.Enabled; i++) await Task.Delay(20);
+                joint.Checked = true;
+                preview.PerformClick();
+                ExpectWorkspace(!apply.Enabled && calls.Count == 0 && status.Text.Contains("请先"), "missing template blocks preview locally");
+                button("AI 标记").PerformClick();
+                var source = (ComboBox)find("OverlayTemplateSource");
+                source.SelectedItem = Timelines.Single(t => t.Id == "标记模板");
+                var titles = (ComboBox)find("OverlayTemplateTitle");
+                for (int i = 0; i < 150 && !titles.Enabled; i++) await Task.Delay(20);
+                titles.SelectedIndex = 0;
+                button("视频／图片").PerformClick();
+                preview.PerformClick();
+                ExpectWorkspace(apply.Enabled && grid.Rows.Count == 5 &&
+                    Convert.ToString(grid.Rows[0].Cells[3].Value) == "视频 V5\nAI 标记 V6（新建）", "joint track numbers " + status.Text);
+                SaveWorkspaceWindow("21-联动预览", dialog);
+                apply.PerformClick();
+                for (int i = 0; i < 250 && !preview.Enabled; i++) await Task.Delay(20);
+                ExpectWorkspace(calls.SequenceEqual(new[] { "fusion_overlay_sources", "video_overlay_preview",
+                    "fusion_overlay_sources", "video_overlay_apply" }) && !apply.Enabled && archive != null && !File.Exists(archive),
+                    "no separate marker sweep, token consumed and archive cleaned up " + String.Join(",", calls) + " " + status.Text);
+                ExpectWorkspace(grid.Rows.Cast<DataGridViewRow>().All(r => r.Cells[4].ToolTipText.Contains("\nAI 标记：已铺满")) &&
+                    Timelines.Where(t => t.Checked).All(t => t.Result.Contains("V5") && t.Result.Contains("V6")) &&
+                    !Backend.IsRunning, "combined results shown on both grids, no editor process " + status.Text);
+                SaveWorkspaceWindow("22-联动结果", dialog);
+                dialog.Size = dialog.MinimumSize;
+                await Task.Delay(50);
+                SaveWorkspaceWindow("23-联动最小窗口", dialog);
+                pause = true;
+                foreach (bool accept in new[] { true, false }) {
+                    int start = calls.Count;
+                    preview.PerformClick();
+                    using (var choose = new Timer { Interval = 25 }) {
+                        choose.Tick += (sender, args) => {
+                            var rate = Application.OpenForms.Cast<Form>().FirstOrDefault(f => f.Text == "素材上轨 · 帧率确认");
+                            if (rate == null) return;
+                            choose.Stop();
+                            Descendants(rate).OfType<SoftButton>().Single(b => b.Text ==
+                                (accept ? "确认并继续上轨" : "取消剩余上轨")).PerformClick();
+                        };
+                        choose.Start();
+                        apply.PerformClick();
+                        for (int i = 0; i < 250 && !preview.Enabled; i++) await Task.Delay(20);
+                        ExpectWorkspace(!choose.Enabled && preview.Enabled && !apply.Enabled && !File.Exists(archive) &&
+                            calls.Skip(start).SequenceEqual(new[] { "video_overlay_preview", "fusion_overlay_sources",
+                                "video_overlay_apply", accept ? "video_overlay_apply" : "video_overlay_cancel" }),
+                            "confirmation keeps its assets and does not repeat preview " + status.Text);
+                        ExpectWorkspace(grid.Rows[0].Cells[4].ToolTipText.Contains("已铺满") &&
+                            (accept ? grid.Rows[1].Cells[4].ToolTipText.Contains("已铺满") : grid.Rows[1].Cells[4].ToolTipText == "未处理"),
+                            "confirm or cancel presents partial results " + status.Text);
+                    }
+                }
+                preview.PerformClick();
+                joint.Checked = false;
+                ExpectWorkspace(!apply.Enabled && String.IsNullOrEmpty(grid.Rows[0].Cells[3].ToolTipText), "options invalidate joint plan");
+                dialog.Close();
+            }
         }
 
         async Task ExerciseToolSearch() {
